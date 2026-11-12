@@ -265,7 +265,7 @@ export async function readBrowserHostRecord(options: Pick<InstallerOptions, "os"
 }
 
 export async function installBrowserHost(options: InstallerOptions): Promise<string[]> {
-  if (!options.extensionId) throw new Error("Usage: agent-hands install-browser-host <extension-id> [--browser chrome,brave,edge,chromium|all]");
+  if (!options.extensionId) throw new Error("Usage: agent-hands install-browser-host <extension-id> [--browser chrome,brave,edge,chromium|all] [--node-path <node>]");
   validateExtensionId(options.extensionId);
   const hostPath = await resolveStableHostPath(options);
   const nodePath = options.nodePath ?? process.execPath;

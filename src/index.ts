@@ -84,9 +84,10 @@ async function main() {
   await server.run();
 }
 
-function parseBrowserHostOptions(args: string[], allowHostPath: boolean): { browser?: BrowserSelection; hostPath?: string } {
+function parseBrowserHostOptions(args: string[], allowHostPath: boolean): { browser?: BrowserSelection; hostPath?: string; nodePath?: string } {
   let browser: BrowserSelection | undefined;
   let hostPath: string | undefined;
+  let nodePath: string | undefined;
   for (let index = 0; index < args.length; index += 2) {
     const flag = args[index];
     const value = args[index + 1];
@@ -99,11 +100,14 @@ function parseBrowserHostOptions(args: string[], allowHostPath: boolean): { brow
     } else if (flag === "--host-path") {
       if (!allowHostPath) throw new Error(`Unknown argument: ${flag}`);
       hostPath = value;
+    } else if (flag === "--node-path") {
+      if (!allowHostPath) throw new Error(`Unknown argument: ${flag}`);
+      nodePath = value;
     } else {
       throw new Error(`Unknown argument: ${flag}`);
     }
   }
-  return { browser, hostPath };
+  return { browser, hostPath, nodePath };
 }
 
 main().catch((err) => {
