@@ -70,6 +70,10 @@ const defaultRootConnectionDeps: RootConnectionDeps = {
   },
 };
 
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
 export async function selectRootConnection(
   mode: string | undefined,
   deps: RootConnectionDeps = defaultRootConnectionDeps,
@@ -84,8 +88,12 @@ export async function selectRootConnection(
   try {
     const connection = await deps.connectExtension(AUTO_EXTENSION_TIMEOUT_MS);
     return { client: connection.client, extensionConnection: connection };
-  } catch {
-    return { client: await deps.connectTcp(), extensionConnection: null };
+  } catch (extensionError) {
+    try {
+      return { client: await deps.connectTcp(), extensionConnection: null };
+    } catch (tcpError) {
+      throw new Error(`The Chrome extension did not connect: ${errorMessage(extensionError)} The remote-debugging fallback also failed: ${errorMessage(tcpError)}`, { cause: extensionError });
+    }
   }
 }
 

@@ -4,6 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createExtensionConnection } from "../src/browser/cdp/extension.js";
+import { selectRootConnection } from "../src/browser/surface.js";
 
 function frame(value: unknown): Buffer {
   const body = Buffer.from(JSON.stringify(value));
@@ -73,7 +74,19 @@ describe("extension broker transport", () => {
     process.env.AGENT_HANDS_BROWSER_BROKER_SOCKET = join(directory, "missing.sock");
     process.env.AGENT_HANDS_BROWSER_CONTROLLER_DIR = join(directory, "controllers");
     cleanups.push(() => rm(directory, { recursive: true, force: true }));
-    await expect(createExtensionConnection(20)).rejects.toThrow();
+    await expect(createExtensionConnection(20)).rejects.toThrow(/may not be running.*at least one window open in the profile that has the extension.*reload the extension/);
+  });
+
+  it("explains an unreachable extension in auto mode when the TCP fallback also fails", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "agent-hands-broker-"));
+    process.env.AGENT_HANDS_BROWSER_BROKER_SOCKET = join(directory, "missing.sock");
+    process.env.AGENT_HANDS_BROWSER_CONTROLLER_DIR = join(directory, "controllers");
+    cleanups.push(() => rm(directory, { recursive: true, force: true }));
+    await expect(selectRootConnection(undefined, {
+      hasManifest: async () => true,
+      connectExtension: () => createExtensionConnection(20),
+      connectTcp: async () => { throw new Error("no debugging port"); },
+    })).rejects.toThrow(/at least one window open.*no debugging port/);
   });
 
   it("waits for a broker that starts while the extension host is reconnecting", async () => {
