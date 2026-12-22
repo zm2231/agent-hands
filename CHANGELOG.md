@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.5](https://github.com/zm2231/agent-hands/compare/agent-hands-v0.7.4...agent-hands-v0.7.5) (2026-12-22)
+
+
+### Bug Fixes
+
+* **extension:** reconnect when Chrome or its profile starts again ([#51](https://github.com/zm2231/agent-hands/issues/51)) ([12420ff](https://github.com/zm2231/agent-hands/commit/12420ff579111cad79c67af3a8998f55cc4dc151))
+
 ## [0.7.4](https://github.com/zm2231/agent-hands/compare/agent-hands-v0.7.3...agent-hands-v0.7.4) (2026-11-09)
 
 
