@@ -76,6 +76,17 @@ describe("browser transport selection", () => {
     expect(d.tcpCalls()).toBe(1);
   });
 
+  it("reports both failures when the auto extension probe and the TCP fallback fail", async () => {
+    const d = deps(true, async () => {
+      throw new Error("extension unavailable");
+    });
+    d.connectTcp = async () => {
+      throw new Error("no debugging port");
+    };
+
+    await expect(selectRootConnection(undefined, d)).rejects.toThrow(/extension unavailable.*no debugging port/);
+  });
+
   it("does not fall back from a forced extension connection", async () => {
     let timeout = 0;
     const d = deps(false, async (value) => {

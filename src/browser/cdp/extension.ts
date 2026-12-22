@@ -225,7 +225,7 @@ export async function createExtensionConnection(timeoutMs = CONNECTION_TIMEOUT_M
         candidate!.write(encode({ kind: "auth", controllerId, token }));
       });
     };
-    const timer = setTimeout(() => { candidate?.destroy(); finish(new Error(`Timed out waiting for the agent-hands Chrome broker at ${path}. Reload the extension and verify its native host installation.`)); }, timeoutMs);
+    const timer = setTimeout(() => { candidate?.destroy(); finish(new Error(`Timed out waiting for the agent-hands Chrome broker at ${path}. The extension may not be running. Chrome must be running with at least one window open in the profile that has the extension. If one is open, reload the extension at chrome://extensions. If that does not help, run agent-hands browser-host-status to check the native host.`)); }, timeoutMs);
     attempt();
     });
     const transport = new ExtensionTransport(socket, controllerId);

@@ -180,4 +180,6 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === RECONNECT_ALARM) reconnect();
 });
 
+chrome.runtime.onStartup.addListener(reconnect);
+
 reconnect();

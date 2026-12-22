@@ -25,6 +25,7 @@ interface Harness {
   backoffTimers: () => Timer[];
   alarms: Map<string, unknown>;
   fireAlarm: (name: string) => Promise<void>;
+  fireStartup: () => Promise<void>;
   runStableTimer: () => Promise<void>;
   currentPort: () => FakePort | undefined;
   offscreenClosed: () => number;
@@ -42,6 +43,7 @@ async function loadBackground(existingAlarms = new Map<string, unknown>()): Prom
   let timerId = 0;
   const alarms = existingAlarms;
   const alarmListeners: Listener[] = [];
+  const startupListeners: Listener[] = [];
   const ports: FakePort[] = [];
   let connectNativeCalls = 0;
   let offscreenClosed = 0;
@@ -80,6 +82,7 @@ async function loadBackground(existingAlarms = new Map<string, unknown>()): Prom
       },
       connect: (_opts: unknown) => makePort("agent-hands-offscreen"),
       onConnect: { addListener: (_l: Listener) => {} },
+      onStartup: { addListener: (l: Listener) => startupListeners.push(l) },
     },
     offscreen: {
       createDocument: async () => {
@@ -145,6 +148,11 @@ async function loadBackground(existingAlarms = new Map<string, unknown>()): Prom
     alarms,
     fireAlarm: async (name: string) => {
       alarmListeners.forEach((l) => l({ name }));
+      await flush();
+    },
+    fireStartup: async () => {
+      if (startupListeners.length === 0) throw new Error("no startup listener");
+      startupListeners.forEach((l) => l());
       await flush();
     },
     runStableTimer: async () => {
@@ -246,6 +254,26 @@ describe("extension native reconnect backoff (real background.js)", () => {
     await woken.fireAlarm("agent-hands-reconnect");
     expect(woken.offscreenCreated()).toBe(1);
     expect(woken.connectNativeCalls).toBe(1);
+  });
+
+  it("opens one offscreen document and one native port when browser startup wakes the worker", async () => {
+    const woken = await loadBackground();
+    await woken.fireStartup();
+    expect(woken.offscreenCreated()).toBe(1);
+    expect(woken.connectNativeCalls).toBe(1);
+  });
+
+  it("connects the native host on browser startup when no connection is open", async () => {
+    for (let cycle = 0; cycle < 5; cycle++) {
+      h.currentPort()!.onDisconnect.fire();
+      await h.flush();
+      if (h.backoffTimers().length > 0) await h.runNextTimer();
+    }
+    expect(h.backoffTimers()).toEqual([]);
+    const calls = h.connectNativeCalls;
+
+    await h.fireStartup();
+    expect(h.connectNativeCalls).toBe(calls + 1);
   });
 
   it("resets the attempt count after a connection stays up, without any host message", async () => {
