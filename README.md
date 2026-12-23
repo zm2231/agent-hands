@@ -168,7 +168,7 @@ lines: 1-3
 + - text: 1 item in your cart
 ```
 
-The last 5 revisions of a tab are kept. With an older one, or when most of the page changed, you get the whole page. In your Chrome an element keeps its number for as long as the page is open, and a number from a page the tab has left is refused.
+The last 5 revisions of a tab are kept. With an older one, or when most of the page changed, you get the whole page. In your Chrome an element keeps its number while its page stays open, and a number from a page the tab has left is refused. After 20 minutes without a call to the tab, open it again for new numbers and revisions.
 
 ### Browser via extension (no debug port)
 
