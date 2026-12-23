@@ -14,6 +14,7 @@ import { fitLines, renderSnapshot } from "./snapshot.js";
 const IDLE_MS = 30 * 60_000;
 const WHOLE_RESULT_BYTES = 64 << 20;
 const LINE_CHARS = 2_000;
+const RESULT_CHARS = 1_000;
 const NAME = /^[a-z][a-z0-9_-]{0,31}$/i;
 const RESERVED = new Set(["user", "chrome", "default"]);
 
@@ -77,11 +78,9 @@ export class HeadlessBrowsers {
     });
   }
 
-  async tabs(name: string, offset = 0): Promise<Result> {
-    return this.use(name, async (tabs) => {
-      const all = (await tabs.list({ owner: name })).tabs;
-      return { offset, tabs: all.slice(offset).map(({ tab, title, url }) => ({ ref_id: `${name}/${tab}`, title, url })) };
-    });
+  async tabs(name: string): Promise<Array<Record<string, unknown>>> {
+    return this.use(name, async (tabs) =>
+      (await tabs.list({ owner: name })).tabs.map(({ tab, title, url }) => ({ ref_id: `${name}/${tab}`, title, url })));
   }
 
   async run(action: string, refId: string, fields: Fields): Promise<Result> {
@@ -207,7 +206,7 @@ export class HeadlessBrowsers {
   }
 
   private landed(name: string, state: Landed, result: string): Record<string, unknown> {
-    return this.answer(name, state, { result, ...this.arrival(name, state) });
+    return this.answer(name, state, { result: result.length > RESULT_CHARS ? `${result.slice(0, RESULT_CHARS)}…` : result, ...this.arrival(name, state) });
   }
 
   private async act(tabs: Tabs, name: string, action: Omit<Action, "owner">, done: string): Promise<Result> {

@@ -334,6 +334,19 @@ function requireRefId(fields: Record<string, unknown>, action: string): string {
   return refId;
 }
 
+function fitTabs(all: Array<Record<string, unknown>>, from: unknown, more: Record<string, unknown> = {}): Record<string, unknown> {
+  const offset = typeof from === "number" && Number.isFinite(from) && from >= 0 ? Math.floor(from) : 0;
+  const tabs = all.slice(offset);
+  const result: Record<string, unknown> = { offset, tabs, ...more };
+  while (Buffer.byteLength(JSON.stringify(result), "utf8") > OUTPUT_BUDGET_BYTES && tabs.length > 0) {
+    tabs.pop();
+    result.truncated = true;
+    result.omitted_tabs = all.length - offset - tabs.length;
+    result.next_offset = offset + tabs.length;
+  }
+  return result;
+}
+
 async function handleHeadless(action: string, fields: Record<string, unknown>): Promise<Record<string, unknown> | string> {
   const { browser, ref_id: refId } = fields as { browser?: string; ref_id?: string };
   if (browser !== undefined && refId !== undefined) throw new Error("Give browser or ref_id, not both: a ref_id already says which browser it is in.");
@@ -342,7 +355,7 @@ async function handleHeadless(action: string, fields: Record<string, unknown>): 
     return headless.run(action, refId!, fields);
   }
   if (action === "start") return { result: `Nothing to start: a headless browser starts when you open a page in it, with {"action":"open","browser":"${browser}","url":"..."}.` };
-  if (action === "tabs") return headless.tabs(browser, Math.max(0, (fields.offset as number) ?? 0));
+  if (action === "tabs") return fitTabs(await headless.tabs(browser), fields.offset);
   if (action === "stop") {
     if (!headless.list().includes(browser)) throw new Error(`No headless browser named "${browser}" is open.`);
     await headless.close(browser);
@@ -409,26 +422,12 @@ async function handleSingleAction(
         (p) => p.title.toLowerCase().includes(lower) || p.url.toLowerCase().includes(lower)
       );
     }
-    const rawOffset = (fields.offset as number) ?? 0;
-    const offset = Number.isFinite(rawOffset) && rawOffset >= 0 ? Math.floor(rawOffset) : 0;
-    const tabs = filtered.slice(offset).map((p) => ({
+    const names = headless.list();
+    return fitTabs(filtered.map((p) => ({
       ref_id: computeRefId(p.targetId, allIds),
       title: p.title.slice(0, 500),
       url: p.url.slice(0, 8000),
-    }));
-
-    const names = headless.list();
-    const result: Record<string, unknown> = { offset, tabs, ...(names.length ? { headless_browsers: names } : {}) };
-    // Byte budget.
-    let serialized = JSON.stringify(result);
-    while (Buffer.byteLength(serialized, "utf8") > OUTPUT_BUDGET_BYTES && (result.tabs as any[]).length > 0) {
-      (result.tabs as any[]).pop();
-      result.truncated = true;
-      result.omitted_tabs = filtered.length - offset - (result.tabs as any[]).length;
-      result.next_offset = offset + (result.tabs as any[]).length;
-      serialized = JSON.stringify(result);
-    }
-    return result;
+    })), fields.offset, names.length ? { headless_browsers: names } : {});
   }
 
   if (action === "stop") {

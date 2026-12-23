@@ -29,7 +29,7 @@ beforeAll(async () => {
     if (request.url === "/opener") return void response.end("<title>Opener</title><script>window.open('/next')</script>");
     if (request.url === "/asks") return void response.end("<title>Asks</title><script>window.open('/next'); fetch('/never'); setTimeout(() => alert('Hi'), 500)</script>");
     if (request.url === "/asks-first") return void response.end("<title>Asks</title><script>window.open('/next'); alert('Hi')</script>");
-    if (request.url === "/many") return void response.end(`<title>Many</title><script>for (let n = 0; n < 14; n++) window.open('/next?' + n + 'x'.repeat(6000))</script>${"<p>a line of text that fills the answer</p>".repeat(900)}`);
+    if (request.url === "/many") return void response.end(`<title>Many</title><script>for (let n = 0; n < 30; n++) window.open('/next?' + n + 'x'.repeat(6000))</script>${"<p>a line of text that fills the answer</p>".repeat(900)}`);
     if (request.url?.startsWith("/next?")) return void response.end("<title>Next</title>");
     if (request.url === "/tabs") return void response.end(`<title>Tabs</title><a href="/next" target="_blank">New tab</a>`);
     if (request.url === "/next") return void response.end("<title>Next</title><h1>Next page</h1>");
@@ -199,8 +199,20 @@ describe("named headless browsers", () => {
     const many = await ok({ action: "open", browser: "many", url: `${base}/many`, response_length: "long" });
     expect(Buffer.byteLength(many)).toBeLessThanOrEqual(38_000);
     expect(many.match(/^opened: many\/t/gm)).toHaveLength(10);
-    expect(many).toContain("opened_more: 4 (use tabs to list them)");
-    expect(JSON.parse(await ok({ action: "tabs", browser: "many" })).tabs).toHaveLength(15);
+    expect(many).toContain("opened_more: 20 (use tabs to list them)");
+    const listed = new Set<string>();
+    let answers = 0;
+    for (let offset: number | undefined = 0; offset !== undefined; answers++) {
+      const text = await ok({ action: "tabs", browser: "many", offset });
+      expect(Buffer.byteLength(text)).toBeLessThanOrEqual(38_000);
+      const page = JSON.parse(text);
+      for (const tab of page.tabs) listed.add(tab.ref_id);
+      offset = page.next_offset;
+    }
+    expect(answers).toBeGreaterThan(1);
+    expect(listed.size).toBe(31);
+    const long = await ok({ action: "navigate", ref_id: [...listed][0], url: `data:text/html,${"x".repeat(60_000)}` });
+    expect(Buffer.byteLength(long)).toBeLessThanOrEqual(38_000);
     await close();
   }, 60_000);
 
