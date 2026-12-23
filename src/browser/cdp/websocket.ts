@@ -2,10 +2,13 @@ import { WebSocket } from "ws";
 import { createCDPClient as createClient } from "./client.js";
 import type { CDPClient, CDPMessage, CDPTransport } from "./types.js";
 
-export function createCDPClient(wsUrl: string): Promise<CDPClient> {
+export function createCDPClient(wsUrl: string, signal?: AbortSignal): Promise<CDPClient> {
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(wsUrl);
     let closed = false;
+    const abort = () => ws.terminate();
+    if (signal?.aborted) abort();
+    signal?.addEventListener("abort", abort, { once: true });
     const messageHandlers = new Set<(message: CDPMessage) => void>();
     const closeHandlers = new Set<(error?: Error) => void>();
 
@@ -17,6 +20,7 @@ export function createCDPClient(wsUrl: string): Promise<CDPClient> {
     };
 
     ws.on("open", () => {
+      signal?.removeEventListener("abort", abort);
       resolve(createClient(transport));
     });
 
@@ -32,6 +36,7 @@ export function createCDPClient(wsUrl: string): Promise<CDPClient> {
 
     ws.on("close", () => {
       closed = true;
+      signal?.removeEventListener("abort", abort);
       for (const handler of closeHandlers) handler();
     });
   });

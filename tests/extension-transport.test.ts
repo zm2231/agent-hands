@@ -1,10 +1,10 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createServer, type Socket } from "node:net";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createExtensionConnection } from "../src/browser/cdp/extension.js";
-import { selectRootConnection } from "../src/browser/surface.js";
+import { closeBrowserConnection, ensureRoot, selectRootConnection } from "../src/browser/surface.js";
 
 function frame(value: unknown): Buffer {
   const body = Buffer.from(JSON.stringify(value));
@@ -38,6 +38,72 @@ describe("extension broker transport", () => {
     else process.env.AGENT_HANDS_BROWSER_BROKER_SOCKET = prior;
     if (priorControllerDirectory === undefined) delete process.env.AGENT_HANDS_BROWSER_CONTROLLER_DIR;
     else process.env.AGENT_HANDS_BROWSER_CONTROLLER_DIR = priorControllerDirectory;
+  });
+
+  async function connectToFakeBroker() {
+    const directory = await mkdtemp(join(tmpdir(), "agent-hands-broker-"));
+    const path = join(directory, "broker.sock");
+    const controllers = join(directory, "controllers");
+    process.env.AGENT_HANDS_BROWSER_BROKER_SOCKET = path;
+    process.env.AGENT_HANDS_BROWSER_CONTROLLER_DIR = controllers;
+    cleanups.push(() => rm(directory, { recursive: true, force: true }));
+    const sockets: Socket[] = [];
+    const server = createServer((socket) => {
+      sockets.push(socket);
+      frames(socket, (message) => { if (message.kind === "auth") socket.write(frame({ kind: "auth", controllerId: message.controllerId, ok: true })); });
+    });
+    cleanups.push(() => new Promise<void>((resolve) => { server.close(() => resolve()); for (const socket of sockets) socket.destroy(); }));
+    await new Promise<void>((resolve) => server.listen(path, resolve));
+    const rejections: unknown[] = [];
+    const onRejection = (error: unknown) => { rejections.push(error); };
+    process.on("unhandledRejection", onRejection);
+    cleanups.push(() => { process.off("unhandledRejection", onRejection); });
+    cleanups.push(() => closeBrowserConnection().catch(() => {}));
+    const client = await ensureRoot(async (signal) => {
+      const connection = await createExtensionConnection(1_000, signal);
+      return { client: connection.client, extensionConnection: connection };
+    });
+    return { client, controllers, rejections, broker: sockets[0] };
+  }
+
+  it.each(["stop", "broker exit"])("removes its token without an unhandled rejection after %s", async (cause) => {
+    const { controllers, rejections, broker } = await connectToFakeBroker();
+
+    if (cause === "stop") await closeBrowserConnection();
+    else broker.end();
+    await vi.waitFor(async () => expect(await readdir(controllers)).toEqual([]));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    expect(rejections).toEqual([]);
+  });
+
+  it.each(["stop", "broker exit"])("reports a token it cannot remove instead of failing on %s", async (cause) => {
+    const { controllers, rejections, broker } = await connectToFakeBroker();
+    const [token] = await readdir(controllers);
+    await rm(join(controllers, token));
+    await mkdir(join(controllers, token));
+    const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    cleanups.push(() => stderr.mockRestore());
+
+    if (cause === "stop") await closeBrowserConnection();
+    else broker.end();
+
+    await vi.waitFor(() => expect(stderr).toHaveBeenCalledWith(expect.stringContaining("Browser extension cleanup failed")));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(rejections).toEqual([]);
+  });
+
+  it("stops within a bound when the broker no longer reads", async () => {
+    const { client, controllers, broker } = await connectToFakeBroker();
+    broker.pause();
+    const unanswered = Array.from({ length: 20 }, () => client.send("Runtime.evaluate", { expression: "x".repeat(900_000) }, "s1").catch(() => {}));
+
+    const began = Date.now();
+    await closeBrowserConnection();
+
+    expect(Date.now() - began).toBeLessThan(2_000);
+    expect(await readdir(controllers)).toEqual([]);
+    await Promise.all(unanswered);
   });
 
   it("routes two controllers independently and releases only the closing controller", async () => {

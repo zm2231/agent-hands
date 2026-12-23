@@ -8,7 +8,7 @@ import { hasNativeMessagingHostManifest } from "./cdp/manifest.js";
 import { warnIfBrowserHostVersionDrift } from "./host-installer.js";
 import type { CDPClient } from "./cdp/types.js";
 import { TabBridge } from "./tab-bridge.js";
-import { takeSnapshot } from "./snapshot.js";
+import { renderSnapshot, takeSnapshot } from "./snapshot.js";
 import { storeText, readResult, discardResult } from "./artifacts.js";
 import {
   clickAction, typeAction, pressKeyAction, parseKey, closeTabAction, screenshotAction, navigateAction,
@@ -54,19 +54,20 @@ let extensionConnection: Awaited<ReturnType<typeof createExtensionConnection>> |
 const bridges = new Map<string, TabBridge>(); // targetId -> TabBridge
 
 const AUTO_EXTENSION_TIMEOUT_MS = 3_000;
+const STOP_PENDING_MS = 2_000;
 
 type RootConnection = { client: CDPClient; extensionConnection: Awaited<ReturnType<typeof createExtensionConnection>> | null };
 type RootConnectionDeps = {
   hasManifest(): Promise<boolean>;
-  connectExtension(timeoutMs: number): ReturnType<typeof createExtensionConnection>;
-  connectTcp(): Promise<CDPClient>;
+  connectExtension(timeoutMs: number, signal?: AbortSignal): ReturnType<typeof createExtensionConnection>;
+  connectTcp(signal?: AbortSignal): Promise<CDPClient>;
 };
 
 const defaultRootConnectionDeps: RootConnectionDeps = {
   hasManifest: hasNativeMessagingHostManifest,
   connectExtension: createExtensionConnection,
-  async connectTcp() {
-    return createCDPClient(await discoverEndpoint());
+  async connectTcp(signal) {
+    return createCDPClient(await discoverEndpoint(), signal);
   },
 };
 
@@ -77,53 +78,101 @@ function errorMessage(error: unknown): string {
 export async function selectRootConnection(
   mode: string | undefined,
   deps: RootConnectionDeps = defaultRootConnectionDeps,
+  signal?: AbortSignal,
 ): Promise<RootConnection> {
-  if (mode === "tcp") return { client: await deps.connectTcp(), extensionConnection: null };
+  if (mode === "tcp") return { client: await deps.connectTcp(signal), extensionConnection: null };
   if (mode === "extension") {
-    const connection = await deps.connectExtension(60_000);
+    const connection = await deps.connectExtension(60_000, signal);
     return { client: connection.client, extensionConnection: connection };
   }
   if (mode !== undefined) throw new Error("AGENT_HANDS_BROWSER_TRANSPORT must be tcp or extension.");
-  if (!await deps.hasManifest()) return { client: await deps.connectTcp(), extensionConnection: null };
+  if (!await deps.hasManifest()) return { client: await deps.connectTcp(signal), extensionConnection: null };
   try {
-    const connection = await deps.connectExtension(AUTO_EXTENSION_TIMEOUT_MS);
+    const connection = await deps.connectExtension(AUTO_EXTENSION_TIMEOUT_MS, signal);
     return { client: connection.client, extensionConnection: connection };
   } catch (extensionError) {
+    signal?.throwIfAborted();
     try {
-      return { client: await deps.connectTcp(), extensionConnection: null };
+      return { client: await deps.connectTcp(signal), extensionConnection: null };
     } catch (tcpError) {
       throw new Error(`The Chrome extension did not connect: ${errorMessage(extensionError)} The remote-debugging fallback also failed: ${errorMessage(tcpError)}`, { cause: extensionError });
     }
   }
 }
 
-async function ensureRoot(): Promise<CDPClient> {
+type PendingRoot = { controller: AbortController; work: Promise<CDPClient>; client: Promise<CDPClient> };
+let pendingRoot: PendingRoot | null = null;
+
+export async function ensureRoot(connect: (signal: AbortSignal) => Promise<RootConnection> = connectDefaultRoot): Promise<CDPClient> {
   if (rootCDP) return rootCDP;
-  const selected = await selectRootConnection(process.env.AGENT_HANDS_BROWSER_TRANSPORT);
-  rootCDP = selected.client;
-  extensionConnection = selected.extensionConnection;
-  if (extensionConnection) await warnIfBrowserHostVersionDrift();
-  rootCDP.on("close", () => {
-    rootCDP = null;
-    const connection = extensionConnection;
-    extensionConnection = null;
+  if (pendingRoot) return pendingRoot.client;
+  const controller = new AbortController();
+  const { signal } = controller;
+  const work = connect(signal).then(async (connected) => {
+    if (signal.aborted) {
+      try {
+        await connected.extensionConnection?.close();
+      } finally {
+        connected.client.close();
+      }
+      throw signal.reason;
+    }
+    adoptRoot(connected);
+    if (connected.extensionConnection) await warnIfBrowserHostVersionDrift();
+    return connected.client;
+  });
+  const stopped = new Promise<never>((_, reject) => {
+    signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+  });
+  const pending: PendingRoot = { controller, work, client: Promise.race([work, stopped]) };
+  pendingRoot = pending;
+  try {
+    return await pending.client;
+  } finally {
+    if (pendingRoot === pending) pendingRoot = null;
+  }
+}
+
+function connectDefaultRoot(signal: AbortSignal): Promise<RootConnection> {
+  return selectRootConnection(process.env.AGENT_HANDS_BROWSER_TRANSPORT, defaultRootConnectionDeps, signal);
+}
+
+function adoptRoot({ client, extensionConnection: connection }: RootConnection): void {
+  rootCDP = client;
+  extensionConnection = connection;
+  client.on("close", () => {
     void connection?.close();
-    // Close all stale bridges on root disconnect.
+    if (rootCDP !== client) return;
+    rootCDP = null;
+    extensionConnection = null;
     for (const b of bridges.values()) b.close();
     bridges.clear();
   });
-  return rootCDP;
 }
 
 export async function closeBrowserConnection(): Promise<void> {
   const cdp = rootCDP;
   const connection = extensionConnection;
+  const pending = pendingRoot;
+  pendingRoot = null;
   rootCDP = null;
   extensionConnection = null;
   for (const bridge of bridges.values()) bridge.close();
   bridges.clear();
-  await connection?.close();
-  cdp?.close();
+  pending?.controller.abort(new Error("The browser connection was stopped while it was starting."));
+  try {
+    await connection?.close();
+  } finally {
+    cdp?.close();
+    if (pending) await settledWithin(pending.work, STOP_PENDING_MS);
+  }
+}
+
+async function settledWithin(work: Promise<unknown>, ms: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<void>((resolve) => { timer = setTimeout(resolve, ms); });
+  await Promise.race([work.then(() => {}, () => {}), expired]);
+  clearTimeout(timer);
 }
 
 async function getPages(cdp: CDPClient): Promise<Array<{ targetId: string; title: string; url: string }>> {
@@ -134,7 +183,10 @@ async function getPages(cdp: CDPClient): Promise<Array<{ targetId: string; title
     .map((t: any) => ({ targetId: t.targetId, title: t.title ?? "", url: t.url ?? "" }));
 }
 
-function computeRefId(targetId: string, allTargetIds: string[]): string {
+const EXTENSION_TAB_ID = /^\d+$/;
+
+export function computeRefId(targetId: string, allTargetIds: string[]): string {
+  if (EXTENSION_TAB_ID.test(targetId)) return targetId;
   let len = MIN_TARGET_PREFIX_LENGTH;
   while (len < targetId.length) {
     const prefix = targetId.slice(0, len);
@@ -144,10 +196,10 @@ function computeRefId(targetId: string, allTargetIds: string[]): string {
   return targetId.slice(0, len);
 }
 
-function resolveTargetId(refId: string, pages: Array<{ targetId: string }>): string {
+export function resolveTargetId(refId: string, pages: Array<{ targetId: string }>): string {
   const exact = pages.find((p) => p.targetId === refId);
   if (exact) return exact.targetId;
-  const matches = pages.filter((p) => p.targetId.startsWith(refId));
+  const matches = pages.filter((p) => !EXTENSION_TAB_ID.test(p.targetId) && p.targetId.startsWith(refId));
   if (matches.length === 0) throw new Error(`No target matching prefix ${refId}. Call tabs to see open tabs.`);
   if (matches.length > 1) throw new Error(`Ambiguous prefix ${refId}. Use more characters.`);
   return matches[0].targetId;
@@ -242,7 +294,7 @@ function requireRefId(fields: Record<string, unknown>, action: string): string {
 async function handleSingleAction(
   args: Record<string, unknown>,
   signal?: AbortSignal
-): Promise<Record<string, unknown>> {
+): Promise<Record<string, unknown> | string> {
   const { action, fields } = validateAction(args);
 
   // Actions that don't need CDP / ref_id.
@@ -273,6 +325,11 @@ async function handleSingleAction(
           "Reload the agent-hands extension and install its browser host, or start Chrome with --remote-debugging-port=9222."
       );
     }
+  }
+
+  if (action === "stop" && !fields.ref_id) {
+    await closeBrowserConnection();
+    return { result: "All tab bridges closed." };
   }
 
   // All remaining actions need CDP.
@@ -311,18 +368,10 @@ async function handleSingleAction(
   }
 
   if (action === "stop") {
-    const refId = fields.ref_id as string | undefined;
-    if (refId) {
-      const pages = await getPages(cdp);
-      const targetId = resolveTargetId(refId, pages);
-      const bridge = bridges.get(targetId);
-      if (bridge) bridge.close();
-      return { ref_id: refId, result: "Tab bridge closed." };
-    }
-    for (const b of bridges.values()) b.close();
-    bridges.clear();
-    await closeBrowserConnection();
-    return { result: "All tab bridges closed." };
+    const refId = fields.ref_id as string;
+    const targetId = resolveTargetId(refId, await getPages(cdp));
+    bridges.get(targetId)?.close();
+    return { ref_id: refId, result: "Tab bridge closed." };
   }
 
   // Tab-scoped actions.
@@ -344,7 +393,7 @@ async function handleSingleAction(
         lineno: fields.lineno as number | undefined,
         responseLength: fields.response_length as string | undefined,
       });
-      return snapshot as unknown as Record<string, unknown>;
+      return renderSnapshot(snapshot);
     });
   }
 
@@ -368,7 +417,7 @@ async function handleSingleAction(
     }
   }
 
-  return bridge.enqueue(async () => {
+  return bridge.enqueue(async (): Promise<Record<string, unknown> | string> => {
     if (signal?.aborted) throw new Error("Request aborted.");
     switch (action) {
       case "open": {
@@ -376,7 +425,7 @@ async function handleSingleAction(
           lineno: fields.lineno as number | undefined,
           responseLength: fields.response_length as string | undefined,
         });
-        return snapshot as unknown as Record<string, unknown>;
+        return renderSnapshot(snapshot);
       }
       case "find": {
         const snapshot = await takeSnapshot(cdp, bridge.sessionId, computedRefId, bridge.elementRefs, {
@@ -384,7 +433,7 @@ async function handleSingleAction(
           lineno: fields.lineno as number | undefined,
           responseLength: fields.response_length as string | undefined,
         });
-        return snapshot as unknown as Record<string, unknown>;
+        return renderSnapshot(snapshot);
       }
       case "click": {
         const result = await clickAction(cdp, bridge.sessionId, bridge.elementRefs, fields);
@@ -521,7 +570,7 @@ export function createBrowserSurface(): SurfaceDescriptor {
       try {
         const result = await handleSingleAction(args, ctx.signal);
         return {
-          content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+          content: [{ type: "text", text: typeof result === "string" ? result : JSON.stringify(result) }],
           isError: false,
         };
       } catch (e: unknown) {

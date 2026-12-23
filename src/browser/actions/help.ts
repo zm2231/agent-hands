@@ -2,7 +2,7 @@
 
 export function helpAction(): Record<string, unknown> {
   return {
-    input: "JSON object with an action field. Batch: top-level array.",
+    input: "JSON object with an action field.",
     actions: {
       help: {},
       start: {},
@@ -24,6 +24,7 @@ export function helpAction(): Record<string, unknown> {
       close: { ref_id: "string" },
       stop: { ref_id: "string?" },
     },
+    pages: "open and find return plain text: a header, then the page. A line starting with [n] is an element; pass n as id.",
     continuation: "Use next_lineno/next_offset for pagination. response_length: short (60 lines), medium (140), long (300).",
   };
 }

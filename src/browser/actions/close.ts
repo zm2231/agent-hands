@@ -7,7 +7,14 @@ export async function closeTabAction(
   timeoutMs = 3_000,
   pollMs = 100
 ): Promise<string> {
-  await cdp.send("Page.close", {}, sessionId);
+  try {
+    await cdp.send("Page.close", {}, sessionId);
+  } catch (error) {
+    if (!String(error).includes("Not attached to an active page")) throw error;
+    // Chrome refuses Page.close on its own error page, so leave that page first.
+    await cdp.send("Page.navigate", { url: "about:blank" }, sessionId);
+    await cdp.send("Page.close", {}, sessionId);
+  }
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (!(await isOpen())) return "Tab closed.";

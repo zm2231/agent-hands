@@ -130,6 +130,18 @@ describe("close action", () => {
     await expect(closeTabAction(cdp, "s1", async () => true, 20, 1)).rejects.toThrow("leave-page prompt");
   });
 
+  it("leaves Chrome's error page first when it refuses to close", async () => {
+    const cdp = createFakeCDP([{ method: "Page.close", error: { code: -32000, message: "Not attached to an active page" } }]);
+    const sent: string[] = [];
+    const send = cdp.send.bind(cdp);
+    cdp.send = async (method, params, sessionId) => {
+      sent.push(method);
+      return send(method, params, sessionId);
+    };
+    expect(await closeTabAction(cdp, "s1", async () => false)).toBe("Tab closed.");
+    expect(sent).toEqual(["Page.close", "Page.navigate", "Page.close"]);
+  });
+
   it("propagates a failed Page.close", async () => {
     const cdp = createFakeCDP([{ method: "Page.close", error: { code: -32000, message: "Target closed" } }]);
     await expect(closeTabAction(cdp, "s1", async () => false)).rejects.toThrow("Target closed");
@@ -143,6 +155,21 @@ describe("navigate action", () => {
     ]);
     const result = await navigateAction(cdp, "s1", { url: "https://example.com" });
     expect(result).toContain("Navigated to https://example.com");
+  });
+
+  it("waits for its own tab to load, not another one", async () => {
+    const cdp = createFakeCDP() as ReturnType<typeof createFakeCDP> & { emit(event: string, params: object, sessionId?: string): void };
+    let done = false;
+    const navigating = navigateAction(cdp, "s1", { url: "https://example.com" }).then(() => { done = true; });
+    await new Promise((r) => setTimeout(r, 20));
+
+    cdp.emit("Page.loadEventFired", {}, "s2");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(done).toBe(false);
+
+    cdp.emit("Page.loadEventFired", {}, "s1");
+    await navigating;
+    expect(done).toBe(true);
   });
 
   it("rejects non-http URLs", async () => {

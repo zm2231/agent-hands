@@ -8,6 +8,7 @@ import type { CDPClient, CDPMessage, CDPTransport } from "./types.js";
 
 const MAX_HOST_TO_EXTENSION_BYTES = 1024 * 1024;
 const MAX_EXTENSION_TO_HOST_BYTES = 64 * 1024 * 1024;
+const DISCONNECT_TIMEOUT_MS = 1_000;
 export const CONNECTION_TIMEOUT_MS = 60_000;
 
 type HostMessage = {
@@ -195,13 +196,14 @@ class ExtensionTransport implements CDPTransport {
   }
 }
 
-export async function createExtensionConnection(timeoutMs = CONNECTION_TIMEOUT_MS): Promise<ExtensionConnection> {
+export async function createExtensionConnection(timeoutMs = CONNECTION_TIMEOUT_MS, signal?: AbortSignal): Promise<ExtensionConnection> {
   const path = brokerSocketPath();
   const controllerId = randomBytes(16).toString("hex");
   const token = randomBytes(32).toString("hex");
   await writeControllerToken(controllerId, token);
   let socket!: Socket;
   try {
+    signal?.throwIfAborted();
     socket = await new Promise<Socket>((resolve, reject) => {
     let settled = false;
     let candidate: Socket | undefined;
@@ -209,6 +211,7 @@ export async function createExtensionConnection(timeoutMs = CONNECTION_TIMEOUT_M
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      signal?.removeEventListener("abort", abort);
       if (error) reject(error);
       else resolve(connected!);
     };
@@ -226,19 +229,28 @@ export async function createExtensionConnection(timeoutMs = CONNECTION_TIMEOUT_M
       });
     };
     const timer = setTimeout(() => { candidate?.destroy(); finish(new Error(`Timed out waiting for the agent-hands Chrome broker at ${path}. The extension may not be running. Chrome must be running with at least one window open in the profile that has the extension. If one is open, reload the extension at chrome://extensions. If that does not help, run agent-hands browser-host-status to check the native host.`)); }, timeoutMs);
+    const abort = () => { candidate?.destroy(); finish(signal?.reason); };
+    signal?.addEventListener("abort", abort, { once: true });
     attempt();
     });
     const transport = new ExtensionTransport(socket, controllerId);
+    let closing: Promise<void> | undefined;
+    const disconnect = async () => {
+      if (socket.writable) {
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(() => socket.destroy(), DISCONNECT_TIMEOUT_MS);
+          const done = () => { clearTimeout(timer); resolve(); };
+          socket.once("close", done);
+          socket.end(encode({ kind: "control", op: "disconnect", controllerId }), done);
+        });
+      }
+      await removeControllerToken(controllerId).catch((error: unknown) => {
+        process.stderr.write(`Browser extension cleanup failed: ${error instanceof Error ? error.message : String(error)}\n`);
+      });
+    };
     return {
       client: createCDPClient(transport),
-      async close() {
-        try {
-          await new Promise<void>((resolve, reject) => socket.write(encode({ kind: "control", op: "disconnect", controllerId }), (error) => error ? reject(error) : resolve()));
-          await new Promise<void>((resolve) => socket.end(resolve));
-        } finally {
-          await removeControllerToken(controllerId);
-        }
-      },
+      close: () => closing ??= disconnect(),
     };
   } catch (error) {
     socket?.destroy();

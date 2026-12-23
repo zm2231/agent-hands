@@ -15,24 +15,26 @@ export async function navigateAction(
 
   await cdp.send("Page.enable", {}, sessionId);
 
-  const loadPromise = new Promise<void>((resolve) => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const cleanup = () => {
-      cdp.off("Page.loadEventFired", handler);
-      if (timer) clearTimeout(timer);
+  let stopWaiting = () => {};
+  const loaded = new Promise<void>((resolve) => {
+    const handler = (_params: Record<string, unknown>, eventSessionId?: string) => {
+      if (eventSessionId === sessionId) stopWaiting();
     };
-    const handler = () => { cleanup(); resolve(); };
+    const timer = setTimeout(() => stopWaiting(), NAVIGATION_TIMEOUT_MS);
+    stopWaiting = () => {
+      cdp.off("Page.loadEventFired", handler);
+      clearTimeout(timer);
+      resolve();
+    };
     cdp.on("Page.loadEventFired", handler);
-    timer = setTimeout(() => { cleanup(); resolve(); }, NAVIGATION_TIMEOUT_MS);
   });
 
-  const result = await cdp.send("Page.navigate", { url }, sessionId);
-  if ((result as any).errorText) {
-    throw new Error((result as any).errorText);
-  }
-
-  if ((result as any).loaderId) {
-    await loadPromise;
+  try {
+    const result = await cdp.send("Page.navigate", { url }, sessionId);
+    if (result.errorText) throw new Error(String(result.errorText));
+    if (result.loaderId) await loaded;
+  } finally {
+    stopWaiting();
   }
 
   const deadline = Date.now() + 5000;
