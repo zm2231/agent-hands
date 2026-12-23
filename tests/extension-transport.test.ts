@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createServer, type Socket } from "node:net";
+import { connect, createServer, type AddressInfo, type Socket } from "node:net";
 import { mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createExtensionConnection } from "../src/browser/cdp/extension.js";
+import { attachFrames, createExtensionConnection } from "../src/browser/cdp/extension.js";
 import { closeBrowserConnection, ensureRoot, selectRootConnection } from "../src/browser/surface.js";
 
 function frame(value: unknown): Buffer {
@@ -133,6 +133,25 @@ describe("extension broker transport", () => {
     expect(active.size).toBe(1);
     await expect(second.client.send("Target.getTargets")).resolves.toMatchObject({ targetInfos: [{ url: "https://example.test" }] });
     await second.close();
+  });
+
+  it("keeps messages that arrive together with the sign-in reply, or right after it", async () => {
+    const seen: number[] = [];
+    const [near, far] = await new Promise<[Socket, Socket]>((resolve) => {
+      const server = createServer((socket) => { server.close(); resolve([client, socket]); });
+      let client: Socket;
+      server.listen(0, () => { client = connect((server.address() as AddressInfo).port); });
+    });
+    const second = frame({ id: 2 });
+    const auth = new Promise<void>((resolve) => attachFrames(near, () => { resolve(); return true; }, () => {}));
+    far.write(Buffer.concat([frame({ kind: "auth", ok: true }), frame({ id: 1 }), second.subarray(0, 2)]));
+    await auth;
+    far.write(Buffer.concat([second.subarray(2), frame({ id: 3 })]));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    attachFrames(near, ({ id }) => { seen.push(id!); }, () => {});
+    await vi.waitFor(() => expect(seen).toEqual([1, 2, 3]));
+    near.destroy();
+    far.destroy();
   });
 
   it("reports a missing broker without creating a config rendezvous", async () => {
