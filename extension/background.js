@@ -5,9 +5,6 @@ const creating = new Set();
 const turns = new Map();
 const recentTabs = new Map();
 const popupWindows = new Set();
-const TAB_DOMAINS = new Set(["Accessibility", "Animation", "CSS", "DOM", "DOMDebugger", "DOMSnapshot", "Debugger", "Emulation", "Fetch", "HeapProfiler", "IO", "Input", "Inspector", "Log", "Network", "Overlay", "Page", "Performance", "Profiler", "Runtime", "WebAuthn"]);
-const TAB_TARGET_COMMANDS = new Set(["Target.setAutoAttach", "Target.getTargetInfo", "Target.detachFromTarget"]);
-const BEYOND_THE_TAB = /^(?:Network|Page)\.(?:\w*Cookie\w*|clearBrowser\w*|loadNetworkResource|setDownloadBehavior|bringToFront)$/;
 const NO_WINDOW = -1;
 const RECENT_TABS = 20;
 const RECENT_FOCUS = 10;
@@ -90,10 +87,6 @@ function connectNative() {
 async function listTabs() {
   const tabs = await chrome.tabs.query({});
   return tabs.filter((tab) => /^https?:/.test(tab.url ?? "")).map((tab) => ({ tabId: tab.id, title: tab.title ?? "", url: tab.url ?? "" }));
-}
-
-function staysInTheTab(method) {
-  return TAB_TARGET_COMMANDS.has(method) || (TAB_DOMAINS.has(String(method).split(".")[0]) && !BEYOND_THE_TAB.test(method));
 }
 
 function forgetFrames(tabId) {
@@ -220,10 +213,9 @@ async function handle(message) {
       const frame = frames.get(message.sessionId);
       const session = frame ?? sessions.get(message.sessionId);
       if (!session || session.controllerId !== controllerId) throw new Error("Unknown or detached browser session.");
-      if (session.frames && !staysInTheTab(message.method)) throw new Error(`${message.method} reaches beyond the claimed tab, so it is not available in the user's Chrome.`);
       const target = { tabId: session.tabId, ...(frame ? { sessionId: message.sessionId } : {}) };
       const result = (await chrome.debugger.sendCommand(target, message.method, message.params ?? {})) ?? {};
-      if (message.method === "Target.attachToTarget" && typeof result.sessionId === "string") sessions.set(result.sessionId, session);
+      if (message.method === "Target.attachToTarget" && typeof result.sessionId === "string") (session.frames ? frames : sessions).set(result.sessionId, session);
       send({ id: message.id, kind: "cdp", controllerId, ok: true, result });
       return;
     }

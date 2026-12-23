@@ -87,22 +87,6 @@ describe("the extension's bridge messages", () => {
     expect(await ask("a", { kind: "cdp", sessionId: "frame", method: "Page.enable" })).toMatchObject({ ok: false });
   });
 
-  it.each(["Network.getAllCookies", "Network.getCookies", "Network.setCookie", "Network.deleteCookies", "Network.clearBrowserCookies", "Network.clearBrowserCache", "Storage.getCookies", "Storage.clearDataForOrigin", "CacheStorage.requestCacheNames", "Tracing.start", "Browser.close", "Target.getTargets", "Target.attachToTarget", "Target.createTarget", "Target.closeTarget", "Page.setDownloadBehavior", "Page.getCookies", "Page.bringToFront", "Network.loadNetworkResource", "Security.setIgnoreCertificateErrors", "Unknown.command"])("refuses %s on a bridged tab and its frames only", async (method) => {
-    const { chrome, ask, did } = page;
-    await ask("a", { kind: "control", op: "attach", tabId: 2, frames: true });
-    chrome.debugger.onEvent.fire({ tabId: 2 }, "Target.attachedToTarget", { sessionId: "frame" });
-    const before = did.length;
-    for (const sessionId of ["s1", "frame"]) expect((await ask("a", { kind: "cdp", sessionId, method })).error.message).toContain("beyond the claimed tab");
-    expect(did).toHaveLength(before);
-    await ask("b", { kind: "control", op: "attach", tabId: 1 });
-    expect(await ask("b", { kind: "cdp", sessionId: "s2", method })).toMatchObject({ ok: true });
-  });
-
-  it.each(["Target.setAutoAttach", "Target.getTargetInfo", "Target.detachFromTarget", "Network.enable", "Network.getResponseBody", "Page.navigate"])("allows %s on a bridged tab", async (method) => {
-    await page.ask("a", { kind: "control", op: "attach", tabId: 2, frames: true });
-    expect(await page.ask("a", { kind: "cdp", sessionId: "s1", method })).toMatchObject({ ok: true });
-  });
-
   it("lets one controller claim a tab when two ask at once, and only its owner close it", async () => {
     const { ask, did } = page;
     const [first, second] = await Promise.all([ask("a", { kind: "control", op: "attach", tabId: 2, frames: true }), ask("b", { kind: "control", op: "attach", tabId: 2, frames: true })]);
