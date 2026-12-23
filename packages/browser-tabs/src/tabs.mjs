@@ -239,11 +239,14 @@ export class Tabs {
   }
 
   adopt(owner, page, attaching) {
-    const tab = { id: `t${randomBytes(6).toString('hex')}`, owner, page, session: null, dialog: null, console: [], dropped: 0, opened: [] };
+    const tab = { id: `t${randomBytes(6).toString('hex')}`, owner, page, session: null, dialog: null, dialogs: 0, console: [], dropped: 0, opened: [] };
     page.on('dialog', dialog => {
       const reply = this.answer?.(owner, { type: dialog.type(), message: dialog.message() });
       if (reply) (reply.accept ? dialog.accept(reply.text) : dialog.dismiss()).catch(() => {});
-      else tab.dialog = dialog;
+      else {
+        tab.dialog = dialog;
+        tab.dialogs++;
+      }
     });
     page.on('close', () => {
       tab.gone ??= 'closed itself';
@@ -603,11 +606,16 @@ export class Tabs {
     throw new Error(message);
   }
 
+  async stoppable(tab) {
+    await tab.attached;
+    if (!tab.session) throw failure('action_failed', 'Chrome did not attach to this tab, so a script stuck in it could not be stopped; open its URL in a new tab to run one');
+  }
+
   // A script stuck in a loop would hang every later call on its tab, so one
   // still holding the page BLOCKED_MS past its time limit is ended. Chrome only
   // does that through a session opened before the loop began.
   async unblock(tab) {
-    if (tab.gone || tab.dialog || !tab.session) return false;
+    if (tab.gone || tab.dialog) return false;
     const send = (method, params) => within(tab.session.send(method, params), BLOCKED_MS, 'busy');
     const blocked = await send('Runtime.evaluate', { expression: '1' }).then(() => false, error => error.code === 'timeout');
     if (!blocked || tab.gone || tab.dialog) return false;
@@ -625,8 +633,9 @@ export class Tabs {
         await within(work, WAIT_POLL_MS, 'running').catch(() => {});
         continue;
       }
+      const { dialogs } = tab;
       await within(work, timeout, 'running').catch(() => {});
-      if (!done && !tab.dialog && (await this.unblock(tab) || !tab.dialog)) return;
+      if (!done && !tab.dialog && tab.dialogs === dialogs && (await this.unblock(tab) || !tab.dialog)) return;
     }
   }
 
@@ -664,6 +673,7 @@ export class Tabs {
     try {
       await this.guarded(tab, async () => {
         await this.present(tab, ref);
+        await this.stoppable(tab);
         work = ref ? this.locate(tab, ref).evaluate(call) : call ? tab.page.evaluate(call) : this.script(tab, expression);
         body = (params.json ? json : shown)(await within(work, timeout, `the expression did not finish within ${timeout} ms; what it started may still be running in the page`));
       }, timeout + RESPOND_MS);
@@ -841,6 +851,7 @@ export class Tabs {
 
   // Playwright's waitForFunction takes a promise for true, and calls no function given as text.
   async becomesTrue(tab, expression, timeout, polling) {
+    await this.stoppable(tab);
     const call = asFunction(expression);
     const holds = call && new AsyncFunction(`return Boolean(await (${call})());`);
     const deadline = Date.now() + timeout;

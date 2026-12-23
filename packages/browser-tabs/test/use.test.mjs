@@ -237,12 +237,28 @@ test('a close the browser refuses is reported, and one refused because the brows
   page.close = closePage;
 });
 
-test('a script a dialog interrupts in a tab with no debugging session fails quietly', async t => {
+test('a pop-up Chrome did not attach to runs no scripts, and everything else on it works', { timeout: 30_000 }, async t => {
+  const { tabs, at, ref } = await open(t);
+  const context = tabs.tabs.get(at.tab).page.context();
+  context.newCDPSession = async () => { throw new Error('no session'); };
+  const { opened: [{ tab }] } = await tabs.act({ ...at, kind: 'click', ref: ref('Open') });
+  const popup = { owner: at.owner, tab };
+  for (const expression of ['() => { for (;;) {} }', 'const n = 1; n']) {
+    await assert.rejects(tabs.wait({ ...popup, expression, timeoutMs: 1000 }), { code: 'action_failed', message: /did not attach/ });
+    await assert.rejects(tabs.evaluate({ ...popup, limit: 9999, expression }), { code: 'action_failed', message: /did not attach/ });
+  }
+  await tabs.wait({ ...popup, selector: '#out', timeoutMs: 3000 });
+  assert.match((await tabs.text({ ...popup, limit: 9999 })).text, /idle/);
+});
+
+test('each dialog a script opens gives it its time limit again', { timeout: 30_000 }, async t => {
   const { tabs, at } = await open(t);
-  await tabs.evaluate({ ...at, limit: 9999, expression: "() => { confirm('Go?'); return new Promise(() => {}) }", timeoutMs: 200 });
-  tabs.tabs.get(at.tab).session = null;
+  const spin = ms => `{ const end = Date.now() + ${ms}; while (Date.now() < end); }`;
+  await tabs.evaluate({ ...at, limit: 9999, expression: `() => { confirm('One'); ${spin(900)} confirm('Two'); ${spin(4600)} window.finished = true; }`, timeoutMs: 2000 });
   await tabs.dialog({ ...at, accept: true });
-  await new Promise(resolve => setTimeout(resolve, 600));
+  await until(() => tabs.tabs.get(at.tab).dialog);
+  await tabs.dialog({ ...at, accept: true });
+  await tabs.wait({ ...at, expression: 'window.finished', timeoutMs: 8000 });
 });
 
 test('a session whose setup never ends fails to open and is closed', { timeout: 30_000 }, async t => {
