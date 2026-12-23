@@ -253,6 +253,13 @@ test('a pop-up Chrome did not attach to runs no scripts, and everything else on 
   }
 });
 
+test('a ref that is never found on a tab Chrome did not attach to is a timeout', { timeout: 30_000 }, async t => {
+  const { tabs, at, ref } = await open(t);
+  tabs.tabs.get(at.tab).session = null;
+  tabs.present = () => new Promise(() => {});
+  await assert.rejects(tabs.evaluate({ ...at, limit: 9999, ref: ref('Ask'), expression: 'element => 1', timeoutMs: 1 }), { code: 'timeout' });
+});
+
 test('each dialog a script opens gives it its time limit again', { timeout: 40_000 }, async t => {
   for (const first of [900, 3000]) await twoDialogs(t, first);
 });

@@ -615,7 +615,7 @@ export class Tabs {
   // still holding the page BLOCKED_MS past its time limit is ended. Chrome only
   // does that through a session opened before the loop began.
   async unblock(tab) {
-    if (tab.gone || tab.dialog) return false;
+    if (tab.gone || tab.dialog || !tab.session) return false;
     const { dialogs } = tab;
     const send = (method, params) => within(tab.session.send(method, params), BLOCKED_MS, 'busy');
     const blocked = await send('Runtime.evaluate', { expression: '1' }).then(() => false, error => error.code === 'timeout');
