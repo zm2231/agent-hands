@@ -412,8 +412,12 @@ export class Tabs {
     }
   }
 
-  keep(tab, extension, data) {
+  stillOpen(tab) {
     if (this.tabs.get(tab.id) !== tab) throw failure('not_found', `tab ${tab.id} was closed while this ran`);
+  }
+
+  keep(tab, extension, data) {
+    this.stillOpen(tab);
     return this.output.write(tab.owner, tab.id, extension, data);
   }
 
@@ -512,16 +516,16 @@ export class Tabs {
   // paged returns a page-text result whole when it fits under limit, and
   // otherwise its head with the file that keeps all of it.
   paged(tab, out, { extension, field, noun, note = '' }, body, limit) {
-    const file = this.keep(tab, extension, body);
+    this.stillOpen(tab);
     const bytes = Buffer.byteLength(body);
     const lines = body === '' ? 0 : body.split('\n').length;
+    const whole = { ...out, bytes, lines, truncated: false, [field]: body };
+    if (encodedBytes(JSON.stringify(whole)) <= limit) return whole;
+    const file = this.keep(tab, extension, body);
     const full = `The whole ${noun} is in ${file} (${bytes} bytes, ${lines} lines); read it there.${note}`;
     const rest = { ...out, file, bytes, lines, truncated: true, full, [field]: '' };
     if (encodedBytes(JSON.stringify(rest)) > limit) throw failure('invalid', `limit is too small for this result: ${limit} bytes`);
-    const { text, truncated } = excerpt(body, limit - encodedBytes(JSON.stringify(rest)));
-    if (truncated) return { ...rest, [field]: text };
-    delete rest.full;
-    return { ...rest, truncated: false, [field]: text };
+    return { ...rest, [field]: excerpt(body, limit - encodedBytes(JSON.stringify(rest))).text };
   }
 
   root(tab, { ref, selector }) {
@@ -914,7 +918,7 @@ export class Tabs {
       }, timeout + RESPOND_MS);
     } catch (error) {
       const late = params.expression && error.code === 'timeout';
-      if (late && await this.unblock(tab)) throw failure('timeout', `the expression held the page past the ${timeout} ms limit, so it was stopped partway`);
+      if (late && await this.unblock(tab)) throw failure('timeout', `the expression held the page for ${BLOCKED_MS} ms past the ${timeout} ms limit, so it was stopped partway`);
       if (late || error.name === 'TimeoutError') {
         const [sought, value] = ['text', 'ref', 'selector', 'expression', 'url'].map(name => [name, params[name]]).find(([, given]) => given) ?? ['network', 'idle'];
         throw failure('timeout', `waited ${timeout} ms for ${sought} ${clipText(JSON.stringify(value), MESSAGE_BYTES)}, which did not come`);

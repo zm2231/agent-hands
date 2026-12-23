@@ -53,8 +53,15 @@ test('evaluate and settling work on a page whose policy forbids eval', async t =
   assert.equal((await run('act', { kind: 'click', ref: ref(snapshot, 'button "Go"') })).settled, undefined);
 });
 
-test('a long evaluate result keeps the whole value in a file', async t => {
+test('a wait on a script that never ends says how long that took and leaves the tab usable', async t => {
+  const { run } = await open(t, { '/': '<title>Busy</title>' });
+  await assert.rejects(run('wait', { expression: '(() => { for (;;); })()', timeoutMs: 500 }), /held the page for 3000 ms past the 500 ms limit, so it was stopped partway/);
+  assert.equal((await run('evaluate', { expression: 'document.title' })).result, 'Busy');
+});
+
+test('a long evaluate result keeps the whole value in a file, and a short one writes none', async t => {
   const { run } = await open(t, { '/': '<p>x</p>' });
+  assert.equal((await run('evaluate', { expression: '"y"' })).file, undefined);
   const out = await run('evaluate', { expression: '"y".repeat(50_000)' });
   assert.equal(out.truncated, true);
   assert.equal(fs.readFileSync(out.file, 'utf8'), 'y'.repeat(50_000));

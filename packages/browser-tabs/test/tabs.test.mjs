@@ -238,7 +238,8 @@ test('a snapshot too long to return whole fits the limit, names the file that ho
   const whole2 = await ok(host, 'tabs.snapshot', { limit: LIMIT, owner, tab: small.tab });
   assert.equal(whole2.truncated, false);
   assert.equal(whole2.full, undefined);
-  assert.equal(fs.readFileSync(whole2.file, 'utf8'), whole2.snapshot);
+  assert.equal(whole2.file, undefined);
+  assert.equal(Buffer.byteLength(whole2.snapshot), whole2.bytes);
 });
 
 test('a screenshot saves the view, the whole page or one element, for its owner only', { timeout: 30_000 }, async t => {
@@ -324,7 +325,7 @@ test('text scrolls a lazy page to its end first and returns all of its text, cut
   assert.equal(loaded.loaded.complete, true);
   assert.equal(loaded.truncated, false);
   assert.match(loaded.text, /Row 99/);
-  assert.equal(fs.readFileSync(loaded.file, 'utf8'), loaded.text);
+  assert.equal(loaded.file, undefined);
 
   const long = await ok(host, 'tabs.open', { owner, url: `${url}/long` });
   const cut = await ok(host, 'tabs.text', { limit: LIMIT, owner, tab: long.tab });
