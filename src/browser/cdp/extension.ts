@@ -11,17 +11,20 @@ const MAX_EXTENSION_TO_HOST_BYTES = 64 * 1024 * 1024;
 const DISCONNECT_TIMEOUT_MS = 1_000;
 export const CONNECTION_TIMEOUT_MS = 60_000;
 
-type HostMessage = {
+export type HostMessage = {
   id?: number;
-  kind?: "auth" | "cdp" | "control" | "event" | "detached";
+  kind?: "auth" | "cdp" | "control" | "event" | "detached" | "opened";
   method?: string;
   params?: Record<string, unknown>;
   result?: Record<string, unknown>;
   error?: { code?: number | string; message: string };
   ok?: boolean;
-  op?: "listTabs" | "attach" | "detach" | "createTarget" | "disconnect";
+  op?: "listTabs" | "attach" | "detach" | "createTarget" | "closeTab" | "disconnect" | "version";
   sessionId?: string;
   tabId?: number;
+  openerTabId?: number;
+  frames?: boolean;
+  background?: boolean;
   token?: string;
   controllerId?: string;
   url?: string;
@@ -61,7 +64,7 @@ async function removeControllerToken(controllerId: string): Promise<void> {
   await rm(controllerPath(controllerId), { force: true });
 }
 
-function encode(message: HostMessage): Buffer {
+export function encode(message: HostMessage): Buffer {
   const body = Buffer.from(JSON.stringify(message));
   if (body.length > MAX_HOST_TO_EXTENSION_BYTES) throw new Error("Extension message exceeds the 1 MB native-messaging limit.");
   const frame = Buffer.allocUnsafe(4 + body.length);
@@ -70,7 +73,7 @@ function encode(message: HostMessage): Buffer {
   return frame;
 }
 
-function attachFrames(socket: Socket, onMessage: (message: HostMessage) => boolean | void, onClose: () => void): void {
+export function attachFrames(socket: Socket, onMessage: (message: HostMessage) => boolean | void, onClose: () => void): void {
   let buffered = Buffer.alloc(0);
   const onData = (chunk: Buffer | string) => {
     buffered = Buffer.concat([buffered, typeof chunk === "string" ? Buffer.from(chunk) : chunk]);
@@ -196,7 +199,13 @@ class ExtensionTransport implements CDPTransport {
   }
 }
 
-export async function createExtensionConnection(timeoutMs = CONNECTION_TIMEOUT_MS, signal?: AbortSignal): Promise<ExtensionConnection> {
+export interface Broker {
+  socket: Socket;
+  controllerId: string;
+  close(): Promise<void>;
+}
+
+export async function connectBroker(timeoutMs = CONNECTION_TIMEOUT_MS, signal?: AbortSignal): Promise<Broker> {
   const path = brokerSocketPath();
   const controllerId = randomBytes(16).toString("hex");
   const token = randomBytes(32).toString("hex");
@@ -233,7 +242,6 @@ export async function createExtensionConnection(timeoutMs = CONNECTION_TIMEOUT_M
     signal?.addEventListener("abort", abort, { once: true });
     attempt();
     });
-    const transport = new ExtensionTransport(socket, controllerId);
     let closing: Promise<void> | undefined;
     const disconnect = async () => {
       if (socket.writable) {
@@ -248,13 +256,15 @@ export async function createExtensionConnection(timeoutMs = CONNECTION_TIMEOUT_M
         process.stderr.write(`Browser extension cleanup failed: ${error instanceof Error ? error.message : String(error)}\n`);
       });
     };
-    return {
-      client: createCDPClient(transport),
-      close: () => closing ??= disconnect(),
-    };
+    return { socket, controllerId, close: () => closing ??= disconnect() };
   } catch (error) {
     socket?.destroy();
     await removeControllerToken(controllerId);
     throw error;
   }
+}
+
+export async function createExtensionConnection(timeoutMs = CONNECTION_TIMEOUT_MS, signal?: AbortSignal): Promise<ExtensionConnection> {
+  const { socket, controllerId, close } = await connectBroker(timeoutMs, signal);
+  return { client: createCDPClient(new ExtensionTransport(socket, controllerId)), close };
 }

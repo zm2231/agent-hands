@@ -109,7 +109,15 @@ async function loadBackground(existingAlarms = new Map<string, unknown>()): Prom
     tabs: {
       query: async () => [],
       create: async () => ({ id: 1 }),
+      onActivated: { addListener: (_l: Listener) => {} },
+      onRemoved: { addListener: (_l: Listener) => {} },
     },
+    windows: {
+      getAll: async () => [],
+      onRemoved: { addListener: (_l: Listener) => {} },
+      onFocusChanged: { addListener: (_l: Listener) => {} },
+    },
+    webNavigation: { onCreatedNavigationTarget: { addListener: (_l: Listener) => {} } },
   };
 
   const context = createContext({
