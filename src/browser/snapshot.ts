@@ -38,6 +38,7 @@ export interface SnapshotResult {
   title: string;
   url: string;
   settled?: false;
+  opened?: Array<{ ref_id: string; url: string }>;
   lineno: number;
   content: ContentLine[];
   pattern?: string;
@@ -76,6 +77,7 @@ export function renderSnapshot(result: SnapshotResult): string {
     `url: ${result.url}`,
   ];
   if (result.settled === false) header.push("settled: false (still loading after 2 seconds; open this ref_id again to see the rest)");
+  for (const tab of result.opened ?? []) header.push(`opened: ${tab.ref_id} ${tab.url}`);
   if (result.pattern) header.push(`pattern: ${oneLine(result.pattern)}`);
   const last = result.content.at(-1);
   header.push(last ? `lines: ${result.content[0].line}-${last.line}` : "lines: none");

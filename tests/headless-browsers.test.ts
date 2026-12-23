@@ -26,6 +26,7 @@ beforeAll(async () => {
     if (request.url === "/who") return void response.end(`<p>cookie:${request.headers.cookie ?? "none"}</p>`);
     if (request.url === "/never") return;
     if (request.url === "/pending") return void response.end("<title>Pending</title><p>Loading</p><script>fetch('/never')</script>");
+    if (request.url === "/opener") return void response.end("<title>Opener</title><script>window.open('/next')</script>");
     if (request.url === "/tabs") return void response.end(`<title>Tabs</title><a href="/next" target="_blank">New tab</a>`);
     if (request.url === "/next") return void response.end("<title>Next</title><h1>Next page</h1>");
     if (request.url === "/long") return void response.end(`<title>Long</title>${"<p>line</p>".repeat(400)}`);
@@ -175,6 +176,11 @@ describe("named headless browsers", () => {
     const { opened } = JSON.parse(await ok({ action: "click", ref_id: refOf(page), ref: element(page, "New tab") }));
     expect(opened).toEqual([{ ref_id: expect.stringMatching(/^qa\/t/), url: `${base}/next` }]);
     expect(await ok({ action: "open", ref_id: opened[0].ref_id })).toContain("Next page");
+    const opener = await ok({ action: "open", browser: "other", url: `${base}/opener` });
+    const popup = opener.match(/^opened: (other\/t\w+) (\S+)$/m)!;
+    expect(popup[2]).toBe(`${base}/next`);
+    expect(await ok({ action: "tabs", browser: "other" })).toContain(popup[1]);
+    expect(await ok({ action: "open", ref_id: popup[1] })).toContain("Next page");
     await close();
   }, 60_000);
 

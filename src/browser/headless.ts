@@ -67,9 +67,9 @@ export class HeadlessBrowsers {
       let tab: string | undefined;
       try {
         ({ tab } = await tabs.open({ owner: name }));
-        const { settled } = await tabs.navigate({ owner: name, tab, url: String(fields.url) });
+        const landed = await tabs.navigate({ owner: name, tab, url: String(fields.url) });
         entry.opened = true;
-        return await this.page(tabs, name, tab, fields, undefined, settled);
+        return await this.page(tabs, name, tab, fields, undefined, landed);
       } catch (error) {
         if (tab) await tabs.close({ owner: name, tab }).catch(() => {});
         throw error;
@@ -180,12 +180,12 @@ export class HeadlessBrowsers {
     }
   }
 
-  private async page(tabs: Tabs, name: string, tab: string, fields: Fields, pattern?: string, settled?: false): Promise<Result> {
+  private async page(tabs: Tabs, name: string, tab: string, fields: Fields, pattern?: string, landed?: Landed): Promise<Result> {
     const state = await tabs.snapshot({ owner: name, tab, limit: WHOLE_RESULT_BYTES });
     if (state.snapshot === undefined) return this.answer(name, state, { result: "A dialog is open, so the page cannot be read. Answer it with the dialog action." });
     const lines = state.snapshot.split("\n").filter(Boolean)
       .map((text) => ({ text: text.length > LINE_CHARS ? `${text.slice(0, LINE_CHARS)}… (cut; use the text action)` : text }));
-    return renderSnapshot({ settled, ...fitLines(`${name}/${tab}`, state.title, state.url, lines, {
+    return renderSnapshot({ settled: landed?.settled, opened: this.opened(name, landed), ...fitLines(`${name}/${tab}`, state.title, state.url, lines, {
       pattern,
       lineno: fields.lineno as number | undefined,
       responseLength: fields.response_length as string | undefined,
@@ -197,8 +197,12 @@ export class HeadlessBrowsers {
     return { ref_id: `${name}/${tab}`, ...more, url, title, ...(dialog ? { dialog } : {}) };
   }
 
+  private opened(name: string, state?: Landed): Array<{ ref_id: string; url: string }> | undefined {
+    return state?.opened?.map(({ tab, url }) => ({ ref_id: `${name}/${tab}`, url }));
+  }
+
   private landed(name: string, state: Landed, result: string): Record<string, unknown> {
-    const opened = state.opened?.map(({ tab, url }) => ({ ref_id: `${name}/${tab}`, url }));
+    const opened = this.opened(name, state);
     return this.answer(name, state, { result, ...(state.settled === false ? { settled: false } : {}), ...(opened ? { opened } : {}) });
   }
 

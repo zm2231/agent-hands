@@ -207,7 +207,7 @@ export class Tabs {
     }
     const tab = this.adopt(owner, page, Promise.resolve(session));
     await tab.attached;
-    return this.state(tab, url ? await this.goto(tab, url) : undefined);
+    return url ? this.state(tab, await this.goto(tab, url)) : this.describe(tab);
   }
 
   adopt(owner, page, attaching) {
@@ -304,7 +304,7 @@ export class Tabs {
   }
 
   async state(tab, settled) {
-    const opened = tab.opened.splice(0).filter(({ gone }) => !gone).map(({ id, page }) => ({ tab: id, url: clipText(page.url(), URL_BYTES) }));
+    const opened = tab.opened.filter(({ gone }) => !gone).map(({ id, page }) => ({ tab: id, url: clipText(page.url(), URL_BYTES) }));
     return { ...await this.describe(tab), ...(settled === false ? { settled } : {}), ...(opened.length > 0 ? { opened } : {}) };
   }
 
@@ -353,6 +353,7 @@ export class Tabs {
     const { page } = tab;
     let loading = null;
     let opening = 0;
+    tab.opened = [];
     const fetching = new Set();
     const own = request => {
       try {
@@ -377,7 +378,7 @@ export class Tabs {
     const busy = () => loading || fetching.size > 0 || opening > 0;
     const { session } = tab;
     session?.on('Page.windowOpen', windowOpened);
-    const listeners = { request: started, requestfailed: ended, requestfinished: request => fetching.delete(request), response: answered, load: loaded, popup: () => { opening--; } };
+    const listeners = { request: started, requestfailed: ended, requestfinished: request => fetching.delete(request), response: answered, load: loaded, popup: () => { opening = Math.max(opening - 1, 0); } };
     for (const [event, listener] of Object.entries(listeners)) page.on(event, listener);
     try {
       await run();
