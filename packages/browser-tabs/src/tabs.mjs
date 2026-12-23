@@ -945,7 +945,9 @@ export class Tabs {
       if (late && await this.unblock(tab)) throw failure('timeout', `the expression held the page for ${BLOCKED_MS} ms past the ${timeout} ms limit, so it was stopped partway`);
       if (late || error.name === 'TimeoutError') {
         const [sought, value] = ['text', 'ref', 'selector', 'expression', 'url'].map(name => [name, params[name]]).find(([, given]) => given) ?? ['network', 'idle'];
-        throw failure('timeout', `waited ${timeout} ms for ${sought} ${clipText(JSON.stringify(value), MESSAGE_BYTES)}, which did not come`);
+        const same = { text: () => tab.page.getByText(value), selector: () => tab.page.locator(value), ref: () => this.locate(tab, value) }[sought];
+        const hidden = same && !tab.gone && !tab.dialog && await within(same().count(), RESPOND_MS, 'busy').then(count => count > 0, () => false);
+        throw failure('timeout', `waited ${timeout} ms for ${sought} ${clipText(JSON.stringify(value), MESSAGE_BYTES)}, ${hidden ? 'which is on the page but hidden' : 'which did not come'}`);
       }
       throw this.explain(tab, error);
     } finally {

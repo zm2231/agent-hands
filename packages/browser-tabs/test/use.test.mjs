@@ -88,7 +88,8 @@ test('wait finds a visible match behind a hidden one', async t => {
   await tabs.wait({ ...at, text: 'Ready', timeoutMs: 2000 });
   await tabs.wait({ ...at, selector: 'p', timeoutMs: 2000 });
   await tabs.use(at, page => page.evaluate(() => { document.body.innerHTML = '<p hidden>Ready</p>'; }));
-  await assert.rejects(tabs.wait({ ...at, text: 'Ready', timeoutMs: 300 }), /did not come/);
+  await assert.rejects(tabs.wait({ ...at, text: 'Ready', timeoutMs: 300 }), /on the page but hidden/);
+  await assert.rejects(tabs.wait({ ...at, selector: '#nope', timeoutMs: 300 }), /did not come/);
 });
 
 test('a wait whose expression never returns is stopped, and the tab still works', { timeout: 30_000 }, async t => {

@@ -42,7 +42,7 @@ interface Session {
   announced: Set<string>;
   requests: Seen[];
   messages: Array<{ type: string; text: string; at: string; page: string }>;
-  errors: Array<{ message: string; page: string }>;
+  errors: Array<{ message: string; at: string; page: string }>;
   siteHeaders: Map<string, Record<string, string>>;
   siteSessions: Map<Page, CDPSession>;
   calls: number;
@@ -168,7 +168,7 @@ export class Sessions {
     };
     this.sessions.set(name, session);
     session.engine.sessions.add(session);
-    if (session.state && launch.persist && !statePath) session.notes.push(`Session "${name}" starts with the logins it saved last time, because of --persist or AGENT_BROWSER_PERSIST. Use another --session name to start without them.`);
+    if (launch.persist && !statePath && session.state && session.state.cookies.length + session.state.origins.length > 0) session.notes.push(`Session "${name}" starts with the logins it saved last time, because of --persist or AGENT_BROWSER_PERSIST. Use another --session name to start without them.`);
     return session;
   }
 
@@ -240,7 +240,11 @@ export class Sessions {
       const { url, lineNumber } = message.location();
       keep(session.messages, { type: message.type(), text: message.text(), at: url ? `${url}:${lineNumber + 1}` : "", page: message.page()?.url() ?? "" });
     });
-    context.on("weberror", (error) => keep(session.errors, { message: error.error()?.message ?? String(error.error()), page: error.page()?.url() ?? "" }));
+    context.on("weberror", (error) => {
+      const thrown = error.error();
+      const at = /(?:\(|at )((?:https?|file|blob|data):.*?:\d+):\d+\)?$/m.exec(thrown?.stack ?? "")?.[1] ?? "";
+      keep(session.errors, { message: thrown?.message ?? String(thrown), at, page: error.page()?.url() ?? "" });
+    });
     context.on("page", (page) => {
       page.on("close", () => {
         session.siteSessions.delete(page);
@@ -269,7 +273,7 @@ export class Sessions {
   private async finish(session: Session): Promise<void> {
     const { engine, launch, context, name } = session;
     try {
-      if (launch.persist && context) writePrivate(this.statePath(name, launch), await this.lastState(context));
+      if (launch.persist && context) writePrivate(this.statePath(name, launch), await this.lastState(session, context));
     } catch (error) {
       console.error(`The logins of session "${name}" were not saved: ${withoutSecrets(error)}`);
     } finally {
@@ -284,14 +288,14 @@ export class Sessions {
   }
 
   // storageState runs a script in every page and has no time limit of its own.
-  private async lastState(context: BrowserContext): Promise<StorageState> {
+  private async lastState({ state }: Session, context: BrowserContext): Promise<StorageState> {
     try {
       return await inTime(context.storageState());
     } catch (error) {
       if (!(error instanceof Late)) throw error;
     }
-    await Promise.all(context.pages().map((page) => inTime(page.evaluate("1"), STUCK_MS).catch((error) => error instanceof Late ? inTime(page.close()) : undefined)));
-    return inTime(context.storageState());
+    await Promise.all(context.pages().map((page) => inTime(page.evaluate("1"), STUCK_MS).catch((error) => error instanceof Late ? inTime(page.close()).catch(() => {}) : undefined)));
+    return inTime(context.storageState()).catch(async () => ({ cookies: await inTime(context.cookies()), origins: state?.origins ?? [] }));
   }
 
   private async sendSiteHeaders(session: Session, page: Page): Promise<void> {

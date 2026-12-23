@@ -146,7 +146,7 @@ describe.concurrent("the z-agent-browser command", { timeout: 60_000 }, () => {
     });
     for (const example of examples) {
       if (example.startsWith("wait ")) {
-        await expect(asPrinted(`${example} --timeout 300`)).rejects.toThrow("did not come");
+        await expect(asPrinted(`${example} --timeout 300`)).rejects.toThrow(/did not come|on the page but hidden/);
         await ok("eval", example.includes("--text") ? "note.textContent = 'Saved'" : "history.pushState(0, '', '/done')");
       }
       said[example.split(" ")[0]] = await asPrinted(example);
@@ -215,6 +215,8 @@ describe.concurrent("the z-agent-browser command", { timeout: 60_000 }, () => {
     const lines = await ok("console");
     expect(lines).toContain(`On ${base}/broken:`);
     expect(lines).toContain(`On ${base}/:`);
+    await ok("eval", "setTimeout(() => { throw new Error('broken till') }); 1");
+    expect(await ok("errors")).toContain("broken till (");
     const several = await run("click", "button");
     expect(several.code).toBe(1);
     expect(several.err).toContain("1) <button");

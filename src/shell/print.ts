@@ -5,6 +5,8 @@ type Data = Record<string, any>;
 const list = (lines: string[], none: string) => lines.length > 0 ? lines.join("\n") : none;
 const asText = (value: unknown) => typeof value === "string" ? value : value === null || value === undefined ? "" : JSON.stringify(value, null, 2);
 
+const from = ({ at, page }: Data) => at || page ? ` (${at || page})` : "";
+
 function byPage(entries: Data[], line: (entry: Data) => string): string[] {
   const several = new Set(entries.map(({ page }) => page)).size > 1;
   return entries.flatMap((entry, index) => [...(several && entry.page !== entries[index - 1]?.page ? [`On ${entry.page || "a closed page"}:`] : []), line(entry)]);
@@ -31,8 +33,8 @@ export function print(command: Command, data: Data, session: string): string {
     case "is visible": return String(data.visible);
     case "is enabled": return String(data.enabled);
     case "is checked": return String(data.checked);
-    case "console": return list(byPage(data.messages, (entry) => `[${entry.type}] ${entry.text}${entry.at ? ` (${entry.at})` : ""}`), "No console messages");
-    case "errors": return list(byPage(data.errors, (entry) => `✗ ${entry.message}`), "No page errors");
+    case "console": return list(byPage(data.messages, (entry) => `[${entry.type}] ${entry.text}${from(entry)}`), "No console messages");
+    case "errors": return list(byPage(data.errors, (entry) => `✗ ${entry.message}${from(entry)}`), "No page errors");
     case "cookies get": return list(data.cookies.map((cookie: Data) => `${cookie.name}=${cookie.value}`), "No cookies");
     case "storage":
       if (data.done) return "✓ Done";

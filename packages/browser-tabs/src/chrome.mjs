@@ -23,8 +23,6 @@ while IFS= read -r line; do
     (*) sockets=$line ;;
   esac
 done
-[ -z "$sockets" ] && sockets=$(readlink "$TEMP/profile/SingletonSocket")
-sockets=\${sockets%/*}
 for _ in 1 2 3 4 5 6 7 8 9 10; do
   ps -axww -o pid=,args= | while read -r pid args; do
     case $args in (*"${OWNED}=$FILES"*)
@@ -33,8 +31,9 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do
       esac
     esac
   done
+  link=$(readlink "$TEMP/profile/SingletonSocket") && sockets=$link
   rm -rf -- "$FILES" "$TEMP"
-  case $sockets in (*/com.google.Chrome.*|*/org.chromium.Chromium.*) rm -rf -- "$sockets" ;; esac
+  case $sockets in (*/com.google.Chrome.*/*|*/org.chromium.Chromium.*/*) rm -rf -- "\${sockets%/*}" ;; esac
   [ -z "$keep" ] && rm -rf -- "$DIR"
   sleep 0.2
 done`;
