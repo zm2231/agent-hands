@@ -104,6 +104,7 @@ export class Sessions {
     if (command.name === "start" || command.name === "state load") {
       if (session && (command.name === "state load" || !sameLaunch(session.launch, launch))) {
         const url = session.tab ? session.context?.pages().at(-1)?.url() : undefined;
+        if (command.name === "state load") launch = { ...session.launch, ...launch };
         await this.end(session);
         session = undefined;
         if (command.name === "state load" && url?.startsWith("http")) command = { ...command, url };

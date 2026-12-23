@@ -41,6 +41,19 @@ test('use runs Playwright code with the rules of act', async t => {
   await assert.rejects(tabs.use(at, () => assert.fail('ran')), { code: 'dialog_open' });
 });
 
+test('a prepare that fails leaves no context, and the next open works', async t => {
+  let fails = false;
+  const { tabs } = await open(t, { prepare: async () => { if (fails) throw new Error('not ready'); } });
+  const contexts = () => tabs.browser.browser.contexts().length;
+  const before = contexts();
+  fails = true;
+  await assert.rejects(tabs.open({ owner: 'b' }), /not ready/);
+  assert.equal(contexts(), before);
+  fails = false;
+  await tabs.open({ owner: 'b' });
+  assert.equal(contexts(), before + 1);
+});
+
 test('context, prepare, answer, args and json do what they say', async t => {
   const prepared = [];
   const { tabs, at, ref } = await open(t, {

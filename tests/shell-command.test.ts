@@ -157,6 +157,12 @@ describe.concurrent("the z-agent-browser command", { timeout: 60_000 }, () => {
     await ok("open", `${base}/plain`);
     expect(await ok("eval", "navigator.webdriver")).toBe("false");
     expect(heard.find(({ url }) => url === "/plain")!.agent).toMatch(/ Chrome\/\d+\.0\.0\.0 /);
+    await ok("cookies", "set", "kept", "yes");
+    await ok("state", "save", "auth.json");
+    await ok("cookies", "clear");
+    expect(await ok("state", "load", "auth.json")).toBe(`✓ State loaded\n  ${base}/plain`);
+    expect(await ok("cookies")).toBe("kept=yes");
+    expect(await ok("status")).toBe("✓ Browser running (headless + stealth)");
     expect((await run("--proxy", "http://127.0.0.1:1", "open", base)).err).toContain('proxy had no effect: session "default" is already open');
     await end();
   });

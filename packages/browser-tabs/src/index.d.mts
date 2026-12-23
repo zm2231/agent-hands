@@ -74,7 +74,7 @@ export class Tabs {
   snapshot(params: Limited & Part & { depth?: number; interactive?: boolean }): Promise<TabState & Paged & { snapshot?: string }>;
   text(params: Limited & Part & { scroll?: boolean }): Promise<TabState & Paged & { text?: string; loaded?: { complete: boolean; idle: boolean; scrollHeight: number } }>;
   links(params: Limited & Part): Promise<TabState & Paged & { links?: string }>;
-  /** With `json`, `result` is JSON, so a string comes back quoted. */
+  /** With `json`, `result` is JSON, so a string comes back quoted. For a value JSON has no form for, such as undefined or a function, it is the bare word `undefined`. */
   evaluate(params: Limited & { expression: string; ref?: string; timeoutMs?: number; json?: boolean }): Promise<TabState & Paged & { result?: string }>;
   console(params: Limited & { errors?: boolean; clear?: boolean }): Promise<TabState & Paged & { console: string; entries: number; dropped?: number }>;
   screenshot(params: OwnedTab & Part & { fullPage?: boolean }): Promise<TabState & { file?: string; bytes?: number; width?: number; height?: number }>;

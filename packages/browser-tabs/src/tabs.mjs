@@ -272,11 +272,18 @@ export class Tabs {
       pending.launched = true;
       return this.browser.browser.newContext({ viewport: { width: 1280, height: 720 }, ...this.contextOptions?.(owner) });
     }).then(async context => {
-      context.on('close', () => {
+      const closed = () => {
         pending.closed = true;
         forgetIt();
-      });
-      await this.prepare?.(owner, context);
+      };
+      context.on('close', closed);
+      try {
+        await this.prepare?.(owner, context);
+      } catch (error) {
+        context.off('close', closed);
+        await context.close().catch(() => {});
+        throw error;
+      }
       return context;
     });
     pending.catch(forgetIt);
