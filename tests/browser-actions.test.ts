@@ -145,6 +145,21 @@ describe("navigate action", () => {
     expect(result).toContain("Navigated to https://example.com");
   });
 
+  it("waits for its own tab to load, not another one", async () => {
+    const cdp = createFakeCDP() as ReturnType<typeof createFakeCDP> & { emit(event: string, params: object, sessionId?: string): void };
+    let done = false;
+    const navigating = navigateAction(cdp, "s1", { url: "https://example.com" }).then(() => { done = true; });
+    await new Promise((r) => setTimeout(r, 20));
+
+    cdp.emit("Page.loadEventFired", {}, "s2");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(done).toBe(false);
+
+    cdp.emit("Page.loadEventFired", {}, "s1");
+    await navigating;
+    expect(done).toBe(true);
+  });
+
   it("rejects non-http URLs", async () => {
     const cdp = createFakeCDP();
     await expect(navigateAction(cdp, "s1", { url: "ftp://bad" })).rejects.toThrow(
