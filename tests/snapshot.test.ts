@@ -1,3 +1,4 @@
+import { changesBetween } from "../src/browser/page-history.js";
 import { describe, it, expect } from "vitest";
 import { renderSnapshot, takeSnapshot, readPage } from "../src/browser/snapshot.js";
 import { ElementRefs } from "../src/browser/element-refs.js";
@@ -105,6 +106,12 @@ describe("renderSnapshot", () => {
   it("does not let page text pass for a change marker", async () => {
     for (const text of ["+ approved", "- removed", "@ line 4"]) expect((await read(["StaticText", text]))[0].text).toBe(`\\${text}`);
     expect((await read(["StaticText", "+1 555 0100"]))[0].text).toBe("+1 555 0100");
+    const rest: Array<[string, string]> = [["heading", "One"], ["heading", "Two"], ["heading", "Three"]];
+    const marker = await read(["StaticText", "+ approved"], ...rest);
+    const escaped = await read(["StaticText", "\\+ approved"], ...rest);
+    for (const [before, after] of [[marker, escaped], [escaped, marker]]) {
+      expect(changesBetween(before, after)?.map(({ sign }) => sign)).toEqual(["@", "-", "+"]);
+    }
   });
 
   it("reads in page order, keeps a sentence together and says nothing twice", async () => {

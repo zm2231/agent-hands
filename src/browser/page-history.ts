@@ -22,7 +22,7 @@ export interface Change {
 const KEPT = 5;
 const MOST_CHANGES = 1_000;
 
-const compared = (line: PageLine) => line.compare ?? line.text;
+const compared = (line: PageLine) => `${line.elementId ?? ""}\n${line.compare ?? line.text}`;
 
 export class PageHistory {
   private readonly reads: Array<{ revision: string; lines: PageLine[] }> = [];

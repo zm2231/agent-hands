@@ -271,6 +271,11 @@ export async function takeSnapshot(
   return showPage(refId, await readPage(cdp, sessionId, elementRefs), options);
 }
 
+function asPageText({ text, compare }: PageLine): PageLine {
+  const plain = text.trim();
+  return cutLine(plain.replace(CHANGE_MARKER, "\\$&"), compare ?? plain);
+}
+
 function cutLine(text: string, whole: string): PageLine {
   return whole === text ? { text } : { text, compare: whole };
 }
@@ -364,5 +369,5 @@ export async function readPage(cdp: CDPClient, sessionId: string, elementRefs: E
     }
   }
 
-  return { title, url, lines: allLines.map((line) => line.elementId == null ? { ...line, text: line.text.trim().replace(CHANGE_MARKER, "\\$&") } : line) };
+  return { title, url, lines: allLines.map((line) => line.elementId == null ? asPageText(line) : line) };
 }
