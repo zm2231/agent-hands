@@ -53,8 +53,18 @@ test('evaluate and settling work on a page whose policy forbids eval', async t =
   assert.equal((await run('act', { kind: 'click', ref: ref(snapshot, 'button "Go"') })).settled, undefined);
 });
 
-test('a long evaluate result keeps the whole value in a file', async t => {
+test('a wait on a script that never ends says how long that took and leaves the tab usable', async t => {
+  const { run } = await open(t, { '/': '<title>Busy</title>' });
+  await assert.rejects(run('wait', { expression: '(() => { for (;;); })()', timeoutMs: 500 }), /held the page for 3000 ms past the 500 ms limit, so it was stopped partway/);
+  assert.equal((await run('evaluate', { expression: 'document.title' })).result, 'Busy');
+});
+
+test('a long evaluate result keeps the whole value in a file, and a short one writes none', async t => {
   const { run } = await open(t, { '/': '<p>x</p>' });
+  for (const [text, size] of [['y', 1], ['"', 7_000]]) {
+    const short = await run('evaluate', { expression: `${JSON.stringify(text)}.repeat(${size})` });
+    assert.deepEqual([short.result, short.truncated, short.file], [text.repeat(size), false, undefined]);
+  }
   const out = await run('evaluate', { expression: '"y".repeat(50_000)' });
   assert.equal(out.truncated, true);
   assert.equal(fs.readFileSync(out.file, 'utf8'), 'y'.repeat(50_000));
@@ -81,7 +91,7 @@ test('console keeps messages, uncaught errors and failed requests across navigat
   await run('wait', { expression: 'true' });
   const many = await run('console');
   assert.deepEqual([many.entries, many.dropped], [500, 200]);
-  assert.match(fs.readFileSync(many.file, 'utf8'), /n699/);
+  assert.match(many.console, /n699/);
 });
 
 test('a message that arrives while the console is read and cleared is not lost', async t => {
