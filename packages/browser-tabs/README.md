@@ -3,16 +3,10 @@
 Headless browser tabs for agents, on Playwright. Each owner gets its own cookies and tabs.
 
 ```js
-import { chromium } from 'playwright-core';
-import { Output, Tabs } from '@zmerchant/browser-tabs';
+import { Chrome, Output, Tabs } from '@zmerchant/browser-tabs';
 
-const source = {
-  browser: null,
-  async launch() {
-    if (!this.browser?.isConnected()) this.browser = await chromium.launch({ channel: 'chrome' });
-  },
-};
-const tabs = new Tabs({ browser: source, output: new Output('/tmp/my-agent-output') });
+const chrome = new Chrome({ dir: '/tmp/my-agent', disconnected: () => tabs.forget() });
+const tabs = new Tabs({ browser: chrome, output: new Output('/tmp/my-agent/out') });
 
 const { tab } = await tabs.open({ owner: 'agent-1', url: 'https://example.com' });
 const { snapshot } = await tabs.snapshot({ owner: 'agent-1', tab, limit: 16_384 });
@@ -27,4 +21,4 @@ await tabs.act({ owner: 'agent-1', tab, kind: 'click', ref: 'e6' });
 - Results over `limit` bytes are cut, and `file` holds the whole result.
 - A dialog is never answered for you. Results carry `dialog` until you call `dialog`.
 
-Your code launches the browser, closes it, and calls `tabs.forget()` when it disconnects.
+`Chrome` runs the installed Google Chrome and ends with your process, even when that crashes. It needs macOS or Linux. To use another browser, pass any object with `browser` and `launch()`, and call `tabs.forget()` when it disconnects.

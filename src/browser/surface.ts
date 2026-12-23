@@ -9,7 +9,8 @@ import { warnIfBrowserHostVersionDrift } from "./host-installer.js";
 import type { CDPClient } from "./cdp/types.js";
 import { TabBridge } from "./tab-bridge.js";
 import { renderSnapshot, takeSnapshot } from "./snapshot.js";
-import { storeText, readResult, discardResult } from "./artifacts.js";
+import { storedResult, readResult, discardResult } from "./artifacts.js";
+import { HEADLESS_HINT, HeadlessBrowsers, parseHeadlessRef } from "./headless.js";
 import {
   clickAction, typeAction, pressKeyAction, parseKey, closeTabAction, screenshotAction, navigateAction,
   evaluateAction, htmlAction, networkAction, rawAction,
@@ -20,13 +21,7 @@ const OUTPUT_BUDGET_BYTES = 38_000;
 const MIN_TARGET_PREFIX_LENGTH = 8;
 const HANDLE_RE = /^[a-f0-9-]{36}$/;
 
-const VALID_ACTIONS = new Set([
-  "help", "start", "tabs", "open", "find", "click", "type", "press_key", "close",
-  "screenshot", "html", "navigate", "evaluate", "network",
-  "load_all", "raw", "read_result", "discard_result", "stop",
-]);
-
-const ACTION_FIELDS: Record<string, Set<string>> = {
+const USER_FIELDS: Record<string, Set<string>> = {
   help: new Set([]),
   start: new Set([]),
   tabs: new Set(["query", "offset"]),
@@ -47,6 +42,35 @@ const ACTION_FIELDS: Record<string, Set<string>> = {
   discard_result: new Set(["handle"]),
   stop: new Set(["ref_id"]),
 };
+
+const HEADLESS_FIELDS: Record<string, Set<string>> = {
+  tabs: new Set(["browser", "offset"]),
+  open: new Set(["browser", "ref_id", "url", "lineno", "response_length"]),
+  find: new Set(["ref_id", "pattern", "lineno", "response_length"]),
+  text: new Set(["ref_id", "ref", "selector"]),
+  links: new Set(["ref_id", "ref", "selector"]),
+  html: new Set(["ref_id", "ref", "selector"]),
+  click: new Set(["ref_id", "ref", "selector", "x", "y"]),
+  hover: new Set(["ref_id", "ref", "selector", "x", "y"]),
+  type: new Set(["ref_id", "ref", "selector", "text"]),
+  press_key: new Set(["ref_id", "ref", "selector", "key"]),
+  select: new Set(["ref_id", "ref", "selector", "values"]),
+  drag: new Set(["ref_id", "ref", "selector", "target"]),
+  upload: new Set(["ref_id", "ref", "selector", "files"]),
+  scroll: new Set(["ref_id", "ref", "to", "by"]),
+  wait: new Set(["ref_id", "ref", "selector", "text", "url", "expression", "ms", "timeout_ms"]),
+  dialog: new Set(["ref_id", "accept", "text"]),
+  resize: new Set(["ref_id", "width", "height"]),
+  screenshot: new Set(["ref_id", "ref", "selector", "full_page"]),
+  navigate: new Set(["ref_id", "url"]),
+  evaluate: new Set(["ref_id", "ref", "expression", "timeout_ms"]),
+  console: new Set(["ref_id", "errors", "clear"]),
+  network: new Set(["ref_id"]),
+  close: new Set(["ref_id"]),
+  stop: new Set(["browser"]),
+};
+
+const headless = new HeadlessBrowsers();
 
 // Session state.
 let rootCDP: CDPClient | null = null;
@@ -133,8 +157,13 @@ export async function ensureRoot(connect: (signal: AbortSignal) => Promise<RootC
   }
 }
 
-function connectDefaultRoot(signal: AbortSignal): Promise<RootConnection> {
-  return selectRootConnection(process.env.AGENT_HANDS_BROWSER_TRANSPORT, defaultRootConnectionDeps, signal);
+async function connectDefaultRoot(signal: AbortSignal): Promise<RootConnection> {
+  try {
+    return await selectRootConnection(process.env.AGENT_HANDS_BROWSER_TRANSPORT, defaultRootConnectionDeps, signal);
+  } catch (error) {
+    if (signal.aborted) throw error;
+    throw new Error(`${errorMessage(error)} ${HEADLESS_HINT}`, { cause: error });
+  }
 }
 
 function adoptRoot({ client, extensionConnection: connection }: RootConnection): void {
@@ -148,6 +177,10 @@ function adoptRoot({ client, extensionConnection: connection }: RootConnection):
     for (const b of bridges.values()) b.close();
     bridges.clear();
   });
+}
+
+export async function closeBrowsers(): Promise<void> {
+  await Promise.all([closeBrowserConnection(), headless.closeAll()]);
 }
 
 export async function closeBrowserConnection(): Promise<void> {
@@ -261,12 +294,19 @@ async function ensureBridge(cdp: CDPClient, targetId: string): Promise<TabBridge
   }
 }
 
-function validateAction(args: Record<string, unknown>): { action: string; fields: Record<string, unknown> } {
+function validateAction(args: Record<string, unknown>, inHeadless: boolean): { action: string; fields: Record<string, unknown> } {
   const action = args.action as string;
-  if (!action || !VALID_ACTIONS.has(action)) {
-    throw new Error(`Unknown action: ${action}. Valid: ${[...VALID_ACTIONS].join(", ")}`);
+  const own = inHeadless ? HEADLESS_FIELDS : USER_FIELDS;
+  const other = inHeadless ? USER_FIELDS : HEADLESS_FIELDS;
+  if (!Object.hasOwn(own, action ?? "")) {
+    if (Object.hasOwn(other, action ?? "")) {
+      throw new Error(inHeadless
+        ? `unsupported: ${action} works only in the user's Chrome.`
+        : `unsupported: ${action} works only in a headless browser. ${HEADLESS_HINT}`);
+    }
+    throw new Error(`Unknown action: ${action}. Valid: ${[...new Set([...Object.keys(USER_FIELDS), ...Object.keys(HEADLESS_FIELDS)])].join(", ")}`);
   }
-  const allowed = ACTION_FIELDS[action]!;
+  const allowed = own[action]!;
   const fields: Record<string, unknown> = {};
   const unknown: string[] = [];
   for (const [k, v] of Object.entries(args)) {
@@ -278,7 +318,9 @@ function validateAction(args: Record<string, unknown>): { action: string; fields
     }
   }
   if (unknown.length > 0) {
-    throw new Error(`unknown ${action} field(s): ${unknown.join(", ")}`);
+    const wrongId = inHeadless && unknown.includes("id") ? ' Headless pages use ref, such as "ref":"e12".'
+      : !inHeadless && unknown.includes("ref") ? " In the user's Chrome use id, the number in [n]." : "";
+    throw new Error(`unknown ${action} field(s): ${unknown.join(", ")}.${wrongId}`);
   }
   return { action, fields };
 }
@@ -291,11 +333,30 @@ function requireRefId(fields: Record<string, unknown>, action: string): string {
   return refId;
 }
 
+async function handleHeadless(action: string, fields: Record<string, unknown>): Promise<Record<string, unknown> | string> {
+  const { browser, ref_id: refId } = fields as { browser?: string; ref_id?: string };
+  if (browser !== undefined && refId !== undefined) throw new Error("Give browser or ref_id, not both: a ref_id already says which browser it is in.");
+  if (browser === undefined) {
+    if (action === "open" && fields.url) throw new Error("To open a url in this tab use navigate. To open another tab use open with browser and url.");
+    return headless.run(action, refId!, fields);
+  }
+  if (action === "tabs") return headless.tabs(browser, Math.max(0, (fields.offset as number) ?? 0));
+  if (action === "stop") {
+    if (!headless.list().includes(browser)) throw new Error(`No headless browser named "${browser}" is open.`);
+    await headless.close(browser);
+    return { result: `Headless browser "${browser}" closed, with its tabs and cookies.` };
+  }
+  if (typeof fields.url !== "string" || !fields.url) throw new Error("open with browser requires a url.");
+  return headless.open(browser, fields);
+}
+
 async function handleSingleAction(
   args: Record<string, unknown>,
   signal?: AbortSignal
 ): Promise<Record<string, unknown> | string> {
-  const { action, fields } = validateAction(args);
+  const inHeadless = args.browser !== undefined || parseHeadlessRef(args.ref_id) !== null;
+  const { action, fields } = validateAction(args, inHeadless);
+  if (inHeadless) return handleHeadless(action, fields);
 
   // Actions that don't need CDP / ref_id.
   if (action === "help") return helpAction();
@@ -328,8 +389,8 @@ async function handleSingleAction(
   }
 
   if (action === "stop" && !fields.ref_id) {
-    await closeBrowserConnection();
-    return { result: "All tab bridges closed." };
+    await closeBrowsers();
+    return { result: "All tab bridges and headless browsers closed." };
   }
 
   // All remaining actions need CDP.
@@ -354,7 +415,8 @@ async function handleSingleAction(
       url: p.url.slice(0, 8000),
     }));
 
-    const result: Record<string, unknown> = { offset, tabs };
+    const names = headless.list();
+    const result: Record<string, unknown> = { offset, tabs, ...(names.length ? { headless_browsers: names } : {}) };
     // Byte budget.
     let serialized = JSON.stringify(result);
     while (Buffer.byteLength(serialized, "utf8") > OUTPUT_BUDGET_BYTES && (result.tabs as any[]).length > 0) {
@@ -453,15 +515,7 @@ async function handleSingleAction(
       }
       case "html": {
         const raw = await htmlAction(cdp, bridge.sessionId, bridge.elementRefs, fields);
-        const stored = await storeText(raw);
-        const result: Record<string, unknown> = { ref_id: computedRefId, html: stored.inline };
-        if (stored.truncated) {
-          result.truncated = true;
-          result.omitted_chars = stored.omittedChars;
-          result.result_handle = stored.handle;
-          result.next_offset = stored.nextOffset;
-        }
-        return result;
+        return { ref_id: computedRefId, ...await storedResult("html", raw) };
       }
       case "navigate": {
         const result = await navigateAction(cdp, bridge.sessionId, fields, signal);
@@ -469,39 +523,15 @@ async function handleSingleAction(
       }
       case "evaluate": {
         const raw = await evaluateAction(cdp, bridge.sessionId, fields);
-        const stored = await storeText(raw);
-        const result: Record<string, unknown> = { ref_id: computedRefId, value: stored.inline };
-        if (stored.truncated) {
-          result.truncated = true;
-          result.omitted_chars = stored.omittedChars;
-          result.result_handle = stored.handle;
-          result.next_offset = stored.nextOffset;
-        }
-        return result;
+        return { ref_id: computedRefId, ...await storedResult("value", raw) };
       }
       case "network": {
         const raw = await networkAction(cdp, bridge.sessionId);
-        const stored = await storeText(raw);
-        const result: Record<string, unknown> = { ref_id: computedRefId, network: stored.inline };
-        if (stored.truncated) {
-          result.truncated = true;
-          result.omitted_chars = stored.omittedChars;
-          result.result_handle = stored.handle;
-          result.next_offset = stored.nextOffset;
-        }
-        return result;
+        return { ref_id: computedRefId, ...await storedResult("network", raw) };
       }
       case "raw": {
         const raw = await rawAction(cdp, bridge.sessionId, fields);
-        const stored = await storeText(raw);
-        const result: Record<string, unknown> = { ref_id: computedRefId, raw: stored.inline };
-        if (stored.truncated) {
-          result.truncated = true;
-          result.omitted_chars = stored.omittedChars;
-          result.result_handle = stored.handle;
-          result.next_offset = stored.nextOffset;
-        }
-        return result;
+        return { ref_id: computedRefId, ...await storedResult("raw", raw) };
       }
       case "load_all": {
         if (typeof fields.selector !== "string" || !fields.selector) throw new Error("load_all requires a selector.");
@@ -518,17 +548,20 @@ export function createBrowserSurface(): SurfaceDescriptor {
   const browserTool: ToolDefinition = {
     name: "browser",
     description:
-      "Control the user's Chrome browser. Send a JSON object with an \"action\" field. " +
-      "Call help for the full action list. Call tabs to see open tabs and get ref_ids.",
+      "Control the user's Chrome browser, with its real logins, or a private headless one for pages that need no login, such as testing a local app. " +
+      "Send a JSON object with an \"action\" field. Call help for the full action list. Call tabs to see the user's open tabs and get ref_ids. " +
+      "For headless, call open with a url and a browser name you choose, such as \"qa\".",
     inputSchema: {
       type: "object",
       properties: {
         action: { type: "string", description: "Action to perform." },
+        browser: { type: "string", description: "Name of a private headless browser. Leave out for the user's Chrome." },
         ref_id: { type: "string" },
         url: { type: "string" },
         query: { type: "string" },
         pattern: { type: "string" },
-        id: { type: "integer" },
+        id: { type: "integer", description: "Element number in the user's Chrome." },
+        ref: { type: "string", description: "Element ref in a headless browser, such as e12." },
         selector: { type: "string" },
         x: { type: "number" },
         y: { type: "number" },
@@ -542,6 +575,19 @@ export function createBrowserSurface(): SurfaceDescriptor {
         lineno: { type: "integer" },
         response_length: { type: "string", enum: ["short", "medium", "long"] },
         interval_ms: { type: "integer" },
+        values: { type: "array", items: { type: "string" } },
+        files: { type: "array", items: { type: "string" } },
+        target: { type: "string" },
+        to: { type: "string", enum: ["top", "bottom"] },
+        by: { type: "number" },
+        ms: { type: "integer" },
+        timeout_ms: { type: "integer" },
+        width: { type: "integer" },
+        height: { type: "integer" },
+        accept: { type: "boolean" },
+        errors: { type: "boolean" },
+        clear: { type: "boolean" },
+        full_page: { type: "boolean" },
       },
       required: ["action"],
       additionalProperties: false,
@@ -586,6 +632,7 @@ export function createBrowserSurface(): SurfaceDescriptor {
       return {
         attached: rootCDP != null,
         activeBridges: bridges.size,
+        headlessBrowsers: headless.list(),
       };
     },
   };

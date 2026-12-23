@@ -631,13 +631,14 @@ export class Tabs {
 
   async screenshot(params) {
     const tab = this.tab(params);
-    if (params.fullPage && params.ref) throw failure('invalid', 'fullPage and ref cannot be combined: a ref captures one element');
+    if (params.fullPage && (params.ref || params.selector)) throw failure('invalid', 'fullPage captures the page; leave out ref and selector');
     let image;
     try {
       await this.guarded(tab, async () => {
         await this.present(tab, params.ref);
-        image = params.ref
-          ? await this.locate(tab, params.ref).screenshot({ timeout: ACTION_TIMEOUT_MS })
+        const part = this.root(tab, params);
+        image = part
+          ? await part.screenshot({ timeout: ACTION_TIMEOUT_MS })
           : await tab.page.screenshot({ fullPage: Boolean(params.fullPage), timeout: ACTION_TIMEOUT_MS });
       });
     } catch (error) {
@@ -667,7 +668,7 @@ export class Tabs {
   }
 
   locate(tab, ref) {
-    if (!ref) throw failure('invalid', 'ref is required: take a snapshot and pass an element ref such as e5');
+    if (!ref) throw failure('invalid', 'an element is required: take a snapshot and pass its ref, such as e5');
     return tab.page.getByRef(ref);
   }
 
@@ -683,18 +684,23 @@ export class Tabs {
     }
   }
 
-  async perform(tab, { kind, ref, target, text, key, values, files }) {
+  async perform(tab, params) {
+    const { kind, target, text, key, values, files, x, y } = params;
     const timeout = ACTION_TIMEOUT_MS;
+    const named = this.root(tab, params);
+    const element = () => named ?? this.locate(tab);
+    const at = Number.isFinite(x) && Number.isFinite(y);
+    if (at && named) throw failure('invalid', 'give an element or x and y, not both');
     switch (kind) {
-      case 'click': return this.locate(tab, ref).click({ timeout, noWaitAfter: true });
-      case 'hover': return this.locate(tab, ref).hover({ timeout });
-      case 'type': return this.locate(tab, ref).fill(text ?? '', { timeout });
-      case 'select': return this.locate(tab, ref).selectOption(values ?? [], { timeout, noWaitAfter: true });
-      case 'upload': return this.locate(tab, ref).setInputFiles(files ?? [], { timeout });
-      case 'drag': return this.locate(tab, ref).dragTo(this.locate(tab, target), { timeout });
+      case 'click': return at ? tab.page.mouse.click(x, y) : element().click({ timeout, noWaitAfter: true });
+      case 'hover': return at ? tab.page.mouse.move(x, y) : element().hover({ timeout });
+      case 'type': return named ? named.fill(text ?? '', { timeout }) : tab.page.keyboard.insertText(text ?? '');
+      case 'select': return element().selectOption(values ?? [], { timeout, noWaitAfter: true });
+      case 'upload': return element().setInputFiles(files ?? [], { timeout });
+      case 'drag': return element().dragTo(this.locate(tab, target), { timeout });
       case 'press':
         if (!key) throw failure('invalid', 'key is required, for example Enter');
-        return ref ? this.locate(tab, ref).press(key, { timeout, noWaitAfter: true }) : tab.page.keyboard.press(key);
+        return named ? named.press(key, { timeout, noWaitAfter: true }) : tab.page.keyboard.press(key);
     }
   }
 
@@ -704,13 +710,14 @@ export class Tabs {
     try {
       await this.guarded(tab, async () => {
         await this.present(tab, params.ref);
-        if (params.text) await tab.page.getByText(params.text).first().waitFor({ timeout });
+        if (params.ms) await tab.page.waitForTimeout(Math.min(Number(params.ms), MAX_WAIT_MS));
+        else if (params.text) await tab.page.getByText(params.text).first().waitFor({ timeout });
         else if (params.ref) await this.locate(tab, params.ref).waitFor({ timeout });
         else if (params.selector) await tab.page.locator(params.selector).first().waitFor({ timeout });
         else if (params.expression) await tab.page.waitForFunction(params.expression, undefined, { timeout });
         else if (params.url) await tab.page.waitForURL(url => url.href.includes(params.url), { timeout });
         else if (params.idle) await tab.page.waitForLoadState('networkidle', { timeout });
-        else throw failure('invalid', 'wait needs text, ref, selector, expression, url or idle');
+        else throw failure('invalid', 'wait needs text, ref, selector, expression, url, idle or ms');
       }, timeout + RESPOND_MS);
     } catch (error) {
       if (error.name === 'TimeoutError') throw failure('timeout', error.message.split('\n')[0]);

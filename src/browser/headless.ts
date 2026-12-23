@@ -1,0 +1,301 @@
+// Named headless browsers: one Chrome per agent-hands process, private cookies and tabs per name.
+
+import { mkdtempSync, rmSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Chrome, Output, Tabs, type Action, type TabState } from "@zmerchant/browser-tabs";
+import { parseKey } from "./actions/press-key.js";
+import { NETWORK_EXPRESSION, formatNetwork } from "./actions/network.js";
+import { saveScreenshot, storedResult } from "./artifacts.js";
+import { fitLines, renderSnapshot } from "./snapshot.js";
+
+const IDLE_MS = 30 * 60_000;
+const WHOLE_RESULT_BYTES = 64 << 20;
+const LINE_CHARS = 2_000;
+const NAME = /^[a-z][a-z0-9_-]{0,31}$/i;
+const RESERVED = new Set(["user", "chrome", "default"]);
+
+type Fields = Record<string, unknown>;
+type Result = Record<string, unknown> | string;
+type Engine = { chrome: Chrome; tabs: Tabs; dir: string };
+type Entry = { calls: number; timer?: ReturnType<typeof setTimeout> };
+
+export const HEADLESS_HINT =
+  'For a page that needs no login, you can open a private headless browser instead: {"action":"open","browser":"qa","url":"..."}.';
+
+export function parseHeadlessRef(refId: unknown): { name: string; tab: string } | null {
+  if (typeof refId !== "string") return null;
+  const cut = refId.indexOf("/");
+  return cut > 0 ? { name: refId.slice(0, cut), tab: refId.slice(cut + 1) } : null;
+}
+
+function checkName(name: string): void {
+  if (RESERVED.has(name.toLowerCase())) throw new Error(`browser "${name}" is reserved. Leave browser out to use the user's Chrome, or pick another name for a headless one.`);
+  if (!NAME.test(name)) throw new Error("browser must be a name such as qa: a letter, then up to 31 letters, digits, - or _.");
+}
+
+function playwrightKey(key: string): string {
+  const { def, modifiers } = parseKey(key);
+  const held = ["Alt", "Control", "Meta", "Shift"].filter((_, bit) => modifiers & (1 << bit));
+  return [...held, def.key === " " ? "Space" : def.key].join("+");
+}
+
+function named(fields: Fields): string {
+  if (fields.ref) return String(fields.ref);
+  if (fields.selector) return String(fields.selector);
+  return fields.x !== undefined ? `at ${fields.x}, ${fields.y}` : "the focused element";
+}
+
+export class HeadlessBrowsers {
+  private readonly names = new Map<string, Entry>();
+  private readonly ended = new Map<string, string>();
+  private readonly queues = new Map<string, Promise<unknown>>();
+  private engine: Engine | null = null;
+
+  constructor(private readonly options: { idleMs?: number; executablePath?: string } = {}) {}
+
+  list(): string[] {
+    return [...this.names.keys()];
+  }
+
+  async open(name: string, fields: Fields): Promise<Result> {
+    checkName(name);
+    const isNew = this.enter(name);
+    return this.use(name, async (tabs) => {
+      let tab: string | undefined;
+      try {
+        ({ tab } = await tabs.open({ owner: name }));
+        await tabs.navigate({ owner: name, tab, url: String(fields.url) });
+        return await this.page(tabs, name, tab, fields);
+      } catch (error) {
+        if (tab) await tabs.close({ owner: name, tab }).catch(() => {});
+        if (isNew && this.names.get(name)?.calls === 1 && (await tabs.list({ owner: name })).tabs.length === 0) await this.close(name);
+        throw error;
+      }
+    });
+  }
+
+  async tabs(name: string, offset = 0): Promise<Result> {
+    return this.use(name, async (tabs) => {
+      const all = (await tabs.list({ owner: name })).tabs;
+      return { offset, tabs: all.slice(offset).map(({ tab, title, url }) => ({ ref_id: `${name}/${tab}`, title, url })) };
+    });
+  }
+
+  async run(action: string, refId: string, fields: Fields): Promise<Result> {
+    const { name, tab } = parseHeadlessRef(refId)!;
+    return this.use(name, (tabs) => this.queued(refId, () => this.perform(tabs, name, tab, action, fields)));
+  }
+
+  async close(name: string, why?: string): Promise<void> {
+    const entry = this.names.get(name);
+    if (!entry || !this.engine) return;
+    clearTimeout(entry.timer);
+    this.names.delete(name);
+    this.ended.set(name, why ?? `Headless browser "${name}" was closed.`);
+    const { chrome, tabs, dir } = this.engine;
+    if (this.names.size > 0) {
+      await tabs.closeOwner({ owner: name });
+      return;
+    }
+    this.engine = null;
+    await tabs.closeOwner({ owner: name });
+    await chrome.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  async closeAll(): Promise<void> {
+    await Promise.all(this.list().map((name) => this.close(name)));
+  }
+
+  private enter(name: string): boolean {
+    if (this.names.has(name)) return false;
+    this.names.set(name, { calls: 0 });
+    this.ended.delete(name);
+    return true;
+  }
+
+  private started(): Engine {
+    if (this.engine) return this.engine;
+    const dir = mkdtempSync(join(tmpdir(), "agent-hands-browsers-"));
+    const chrome = new Chrome({
+      dir,
+      executablePath: this.options.executablePath,
+      disconnected: () => {
+        tabs.forget();
+        if (this.engine?.chrome !== chrome) return;
+        this.engine = null;
+        rmSync(dir, { recursive: true, force: true });
+        for (const [name, entry] of this.names) {
+          clearTimeout(entry.timer);
+          this.ended.set(name, `Headless browser "${name}" was lost because Chrome stopped. Its tabs and cookies are gone.`);
+        }
+        this.names.clear();
+      },
+    });
+    const tabs = new Tabs({ browser: chrome, output: new Output(join(dir, "out")) });
+    this.engine = { chrome, tabs, dir };
+    return this.engine;
+  }
+
+  private async use<T>(name: string, work: (tabs: Tabs) => Promise<T>): Promise<T> {
+    const entry = this.names.get(name);
+    if (!entry) {
+      throw new Error(`${this.ended.get(name) ?? `No headless browser named "${name}" is open.`} Open a page in it with {"action":"open","browser":"${name}","url":"..."}.`);
+    }
+    clearTimeout(entry.timer);
+    entry.calls++;
+    try {
+      return await work(this.started().tabs);
+    } finally {
+      entry.calls--;
+      if (entry.calls === 0 && this.names.get(name) === entry) this.rest(name, entry);
+    }
+  }
+
+  private rest(name: string, entry: Entry): void {
+    const idleMs = this.options.idleMs ?? IDLE_MS;
+    entry.timer = setTimeout(() => {
+      void this.close(name, `Headless browser "${name}" was closed after ${Math.round(idleMs / 60_000)} minutes without use. Its tabs and cookies are gone.`);
+    }, idleMs);
+    entry.timer.unref();
+  }
+
+  private async queued<T>(refId: string, work: () => Promise<T>): Promise<T> {
+    const before = this.queues.get(refId) ?? Promise.resolve();
+    const turn = before.then(work, work);
+    const settled = turn.then(() => {}, () => {});
+    this.queues.set(refId, settled);
+    try {
+      return await turn;
+    } finally {
+      if (this.queues.get(refId) === settled) this.queues.delete(refId);
+    }
+  }
+
+  private async page(tabs: Tabs, name: string, tab: string, fields: Fields, pattern?: string): Promise<Result> {
+    const state = await tabs.snapshot({ owner: name, tab, limit: WHOLE_RESULT_BYTES });
+    if (state.snapshot === undefined) return this.answer(name, state, { result: "A dialog is open, so the page cannot be read. Answer it with the dialog action." });
+    const lines = state.snapshot.split("\n").filter(Boolean)
+      .map((text) => ({ text: text.length > LINE_CHARS ? `${text.slice(0, LINE_CHARS)}… (cut; use the text action)` : text }));
+    return renderSnapshot(fitLines(`${name}/${tab}`, state.title, state.url, lines, {
+      pattern,
+      lineno: fields.lineno as number | undefined,
+      responseLength: fields.response_length as string | undefined,
+    }));
+  }
+
+  private answer(name: string, state: TabState, more: Record<string, unknown>): Record<string, unknown> {
+    const { tab, url, title, dialog } = state;
+    return { ref_id: `${name}/${tab}`, ...more, url, title, ...(dialog ? { dialog } : {}) };
+  }
+
+  private async act(tabs: Tabs, name: string, action: Omit<Action, "owner">, done: string): Promise<Result> {
+    const outcome = await tabs.act({ owner: name, ...action });
+    if (outcome.closed) return { ref_id: `${name}/${outcome.tab}`, result: `${done}. The page closed its own tab.`, closed: true };
+    return this.answer(name, outcome, { result: done, ...(outcome.settled === false ? { settled: false } : {}) });
+  }
+
+  private async evaluated(tabs: Tabs, at: { owner: string; tab: string }, expression: string, ref?: string, timeoutMs?: number): Promise<{ state: TabState; value: string }> {
+    const { result, ...state } = await tabs.evaluate({ ...at, limit: WHOLE_RESULT_BYTES, expression, ref, timeoutMs });
+    if (result === undefined) throw new Error("A dialog opened before the script finished. Answer it with the dialog action.");
+    return { state, value: result };
+  }
+
+  private async perform(tabs: Tabs, name: string, tab: string, action: string, fields: Fields): Promise<Result> {
+    const at = { owner: name, tab };
+    const part = { ref: fields.ref as string | undefined, selector: fields.selector as string | undefined };
+    const point = { x: fields.x as number | undefined, y: fields.y as number | undefined };
+    const text = fields.text as string | undefined;
+    const refId = `${name}/${tab}`;
+    switch (action) {
+      case "open":
+        return this.page(tabs, name, tab, fields);
+      case "find":
+        if (typeof fields.pattern !== "string" || !fields.pattern) throw new Error("find requires a pattern.");
+        return this.page(tabs, name, tab, fields, fields.pattern);
+      case "click":
+        return this.act(tabs, name, { tab, kind: "click", ...part, ...point }, `Clicked ${named(fields)}`);
+      case "hover":
+        return this.act(tabs, name, { tab, kind: "hover", ...part, ...point }, `Pointer over ${named(fields)}`);
+      case "type":
+        if (typeof text !== "string") throw new Error("type requires text.");
+        return this.act(tabs, name, { tab, kind: "type", ...part, text }, `Typed ${text.length} characters into ${named(fields)}`);
+      case "press_key":
+        return this.act(tabs, name, { tab, kind: "press", ...part, key: playwrightKey(String(fields.key ?? "")) }, `Pressed ${fields.key}`);
+      case "select":
+        return this.act(tabs, name, { tab, kind: "select", ...part, values: fields.values as string[] }, `Selected in ${named(fields)}`);
+      case "drag":
+        return this.act(tabs, name, { tab, kind: "drag", ...part, target: fields.target as string }, `Dragged ${named(fields)} to ${fields.target}`);
+      case "upload":
+        return this.act(tabs, name, { tab, kind: "upload", ...part, files: fields.files as string[] }, `Set files on ${named(fields)}`);
+      case "scroll": {
+        const { tab: _, url, title, dialog, ...result } = await tabs.scroll({ ...at, ref: part.ref, to: fields.to as "top" | "bottom" | undefined, by: fields.by as number | undefined });
+        return this.answer(name, { tab, url, title, dialog }, result);
+      }
+      case "navigate": {
+        const state = await tabs.navigate({ ...at, url: String(fields.url ?? "") });
+        return this.answer(name, state, { result: `Navigated to ${fields.url}` });
+      }
+      case "wait": {
+        const state = await tabs.wait({
+          ...at, ...part, text,
+          url: fields.url as string | undefined,
+          expression: fields.expression as string | undefined,
+          ms: fields.ms as number | undefined,
+          timeoutMs: fields.timeout_ms as number | undefined,
+        });
+        return this.answer(name, state, { result: "Done waiting." });
+      }
+      case "dialog": {
+        const outcome = await tabs.dialog({ ...at, accept: fields.accept === true, text });
+        if (outcome.closed) return { ref_id: refId, result: "Dialog answered. The page closed its own tab.", closed: true };
+        return this.answer(name, outcome, { result: fields.accept === true ? "Dialog accepted." : "Dialog dismissed." });
+      }
+      case "resize": {
+        const state = await tabs.resize({ ...at, width: fields.width as number, height: fields.height as number });
+        return this.answer(name, state, { result: `Resized to ${fields.width} by ${fields.height}` });
+      }
+      case "screenshot": {
+        const shot = await tabs.screenshot({ ...at, ...part, fullPage: fields.full_page === true });
+        if (!shot.file) return this.answer(name, shot, { result: "A dialog is open, so no screenshot was taken. Answer it with the dialog action." });
+        const file = await saveScreenshot(await readFile(shot.file), refId, undefined, "png");
+        return { ref_id: refId, file, width: shot.width, height: shot.height, dpr: 1, coordinates: "CSS pixels" };
+      }
+      case "text": {
+        const { text: body, ...state } = await tabs.text({ ...at, ...part, limit: WHOLE_RESULT_BYTES });
+        return this.answer(name, state, body === undefined ? {} : await storedResult("text", body));
+      }
+      case "links": {
+        const { links, ...state } = await tabs.links({ ...at, ...part, limit: WHOLE_RESULT_BYTES });
+        return this.answer(name, state, links === undefined ? {} : await storedResult("links", links));
+      }
+      case "console": {
+        const { console: body, entries, dropped, ...state } = await tabs.console({ ...at, limit: WHOLE_RESULT_BYTES, errors: fields.errors === true, clear: fields.clear === true });
+        return this.answer(name, state, { entries, ...(dropped ? { dropped } : {}), ...await storedResult("console", body) });
+      }
+      case "evaluate": {
+        const { value } = await this.evaluated(tabs, at, String(fields.expression ?? ""), part.ref, fields.timeout_ms as number | undefined);
+        return { ref_id: refId, ...await storedResult("value", value) };
+      }
+      case "html": {
+        const { value } = part.ref
+          ? await this.evaluated(tabs, at, "element => element.outerHTML", part.ref)
+          : await this.evaluated(tabs, at, part.selector
+            ? `(() => { const element = document.querySelector(${JSON.stringify(part.selector)}); if (!element) throw new Error("no element matches the selector"); return element.outerHTML; })()`
+            : "document.documentElement.outerHTML");
+        return { ref_id: refId, ...await storedResult("html", value) };
+      }
+      case "network": {
+        const { value } = await this.evaluated(tabs, at, NETWORK_EXPRESSION);
+        return { ref_id: refId, ...await storedResult("network", formatNetwork(value)) };
+      }
+      case "close":
+        await tabs.close(at);
+        return { ref_id: refId, result: "Tab closed." };
+      default:
+        throw new Error(`Unhandled action: ${action}`);
+    }
+  }
+}

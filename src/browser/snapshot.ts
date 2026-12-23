@@ -81,20 +81,82 @@ export function renderSnapshot(result: SnapshotResult): string {
   return [...header, "", ...result.content.map(renderLine)].join("\n");
 }
 
+export interface WindowOptions {
+  pattern?: string;
+  lineno?: number;
+  responseLength?: string;
+}
+
+export interface SnapshotLine {
+  text: string;
+  elementId?: number;
+}
+
+// Keeps the lines that match, start at lineno and fit one answer.
+export function fitLines(refId: string, title: string, url: string, allLines: SnapshotLine[], options: WindowOptions): SnapshotResult {
+  const lineno = Math.max(options.lineno ?? 1, 1);
+  const limit = SNAPSHOT_LIMITS[options.responseLength ?? "medium"] ?? 140;
+
+  // Filter by pattern.
+  let filtered = allLines;
+  if (options.pattern) {
+    const lower = options.pattern.toLowerCase();
+    filtered = allLines.filter((l) => l.text.toLowerCase().includes(lower));
+  }
+
+  // Apply line window.
+  const startIdx = lineno - 1;
+  const windowed = filtered.slice(startIdx, startIdx + limit);
+  const hasMore = startIdx + limit < filtered.length;
+
+  // Build content lines.
+  const content: ContentLine[] = [];
+
+  for (let i = 0; i < windowed.length; i++) {
+    const item = windowed[i];
+    const cl: ContentLine = {
+      line: startIdx + i + 1,
+      text: item.text,
+    };
+    if (item.elementId != null) {
+      cl.element_id = item.elementId;
+    }
+    content.push(cl);
+  }
+
+  const cappedPattern = options.pattern
+    ? byteCap(cap(options.pattern, FIELD_CAPS.pattern), 4_000)
+    : undefined;
+
+  const result: SnapshotResult = {
+    ref_id: refId,
+    title: byteCap(cap(oneLine(title), FIELD_CAPS.title), 2_000),
+    url: byteCap(cap(oneLine(url), FIELD_CAPS.url), 8_000),
+    lineno,
+    content,
+  };
+  if (cappedPattern) result.pattern = cappedPattern;
+
+  while (Buffer.byteLength(renderSnapshot(result), "utf8") > OUTPUT_BUDGET_BYTES && result.content.length > 0) {
+    const removed = result.content.pop()!;
+    result.truncated = true;
+    result.next_lineno = removed.line;
+  }
+
+  if (hasMore && !result.truncated && !result.next_lineno) {
+    result.next_lineno = startIdx + windowed.length + 1;
+  }
+
+  return result;
+}
+
 export async function takeSnapshot(
   cdp: CDPClient,
   sessionId: string,
   refId: string,
   elementRefs: Map<number, number>,
-  options: {
-    pattern?: string;
-    lineno?: number;
-    responseLength?: string;
-  } = {}
+  options: WindowOptions = {}
 ): Promise<SnapshotResult> {
-  const lineno = Math.max(options.lineno ?? 1, 1);
-  const limit = SNAPSHOT_LIMITS[options.responseLength ?? "medium"] ?? 140;
-
   // Clear element refs.
   elementRefs.clear();
   let nextElementId = 1;
@@ -121,7 +183,7 @@ export async function takeSnapshot(
   const nodes = (axResult.nodes as any[]) ?? [];
 
   // Build lines from the tree.
-  const allLines: Array<{ text: string; elementId?: number }> = [];
+  const allLines: SnapshotLine[] = [];
 
   for (const node of nodes) {
     const role = String(node.role?.value ?? "");
@@ -179,57 +241,7 @@ export async function takeSnapshot(
     }
   }
 
-  // Filter by pattern.
-  let filtered = allLines;
-  if (options.pattern) {
-    const lower = options.pattern.toLowerCase();
-    filtered = allLines.filter((l) => l.text.toLowerCase().includes(lower));
-  }
-
-  // Apply line window.
-  const startIdx = lineno - 1;
-  const windowed = filtered.slice(startIdx, startIdx + limit);
-  const hasMore = startIdx + limit < filtered.length;
-
-  // Build content lines.
-  const content: ContentLine[] = [];
-
-  for (let i = 0; i < windowed.length; i++) {
-    const item = windowed[i];
-    const cl: ContentLine = {
-      line: startIdx + i + 1,
-      text: item.text,
-    };
-    if (item.elementId != null) {
-      cl.element_id = item.elementId;
-    }
-    content.push(cl);
-  }
-
-  title = byteCap(title, 2_000);
-  url = byteCap(url, 8_000);
-  const cappedPattern = options.pattern
-    ? byteCap(cap(options.pattern, FIELD_CAPS.pattern), 4_000)
-    : undefined;
-
-  const result: SnapshotResult = {
-    ref_id: refId,
-    title,
-    url,
-    lineno,
-    content,
-  };
-  if (cappedPattern) result.pattern = cappedPattern;
-
-  while (Buffer.byteLength(renderSnapshot(result), "utf8") > OUTPUT_BUDGET_BYTES && result.content.length > 0) {
-    const removed = result.content.pop()!;
-    result.truncated = true;
-    result.next_lineno = removed.line;
-  }
-
-  if (hasMore && !result.truncated && !result.next_lineno) {
-    result.next_lineno = startIdx + windowed.length + 1;
-  }
+  const result = fitLines(refId, title, url, allLines, options);
 
   // Rebuild the used set from the FINAL content (after budget truncation).
   const finalUsedIds = new Set<number>();

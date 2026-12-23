@@ -45,6 +45,7 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm test
+      - run: npm view "@zmerchant/browser-tabs@$(node -p 'require("./package.json").dependencies["@zmerchant/browser-tabs"]')" version | grep .
       - run: npm publish --provenance --access public --loglevel verbose
 
   publish-browser-tabs:

@@ -82,14 +82,15 @@ function safeRef(refId: string): string {
 export async function saveScreenshot(
   data: Buffer,
   refId: string,
-  elementId?: number
+  elementId?: number,
+  extension: "jpg" | "png" = "jpg"
 ): Promise<string> {
   const dir = await ensureArtifactDir();
   sweepExpired().catch(() => {}); // Non-blocking cleanup.
   const parts = ["browser", safeRef(refId)];
   if (elementId != null) parts.push("element", String(elementId));
   parts.push(randomUUID());
-  const filename = parts.join("-") + ".jpg";
+  const filename = `${parts.join("-")}.${extension}`;
   const filepath = join(dir, filename);
   await writeFile(filepath, data, { mode: 0o600 });
   return filepath;
@@ -123,6 +124,18 @@ export async function storeText(text: string): Promise<TextResult> {
     omittedChars: text.length - chunkEnd,
     handle,
     nextOffset: chunkEnd,
+  };
+}
+
+export async function storedResult(field: string, text: string): Promise<Record<string, unknown>> {
+  const stored = await storeText(text);
+  if (!stored.truncated) return { [field]: stored.inline };
+  return {
+    [field]: stored.inline,
+    truncated: true,
+    omitted_chars: stored.omittedChars,
+    result_handle: stored.handle,
+    next_offset: stored.nextOffset,
   };
 }
 

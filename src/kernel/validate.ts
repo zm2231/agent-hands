@@ -51,6 +51,13 @@ export function validateArgs(
       return `Argument "${key}" must be a boolean.`;
     }
 
+    if (schemaType === "array") {
+      const itemType = (propSchema.items as Record<string, unknown> | undefined)?.type;
+      if (!Array.isArray(value) || (itemType === "string" && !value.every((item) => typeof item === "string"))) {
+        return `Argument "${key}" must be a list${itemType === "string" ? " of strings" : ""}.`;
+      }
+    }
+
     // Enum check.
     const enumValues = propSchema.enum as unknown[] | undefined;
     if (enumValues && !enumValues.includes(value)) {
