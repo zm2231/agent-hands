@@ -5,7 +5,7 @@ import { rmSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Chrome, Output, Tabs, type Action, type TabState } from "@zmerchant/browser-tabs";
+import { Chrome, Output, Tabs, type Action, type Landed, type TabState } from "@zmerchant/browser-tabs";
 import { parseKey } from "./actions/press-key.js";
 import { NETWORK_EXPRESSION, formatNetwork } from "./actions/network.js";
 import { saveScreenshot, storedResult } from "./artifacts.js";
@@ -67,9 +67,9 @@ export class HeadlessBrowsers {
       let tab: string | undefined;
       try {
         ({ tab } = await tabs.open({ owner: name }));
-        await tabs.navigate({ owner: name, tab, url: String(fields.url) });
+        const { settled } = await tabs.navigate({ owner: name, tab, url: String(fields.url) });
         entry.opened = true;
-        return await this.page(tabs, name, tab, fields);
+        return await this.page(tabs, name, tab, fields, undefined, settled);
       } catch (error) {
         if (tab) await tabs.close({ owner: name, tab }).catch(() => {});
         throw error;
@@ -180,16 +180,16 @@ export class HeadlessBrowsers {
     }
   }
 
-  private async page(tabs: Tabs, name: string, tab: string, fields: Fields, pattern?: string): Promise<Result> {
+  private async page(tabs: Tabs, name: string, tab: string, fields: Fields, pattern?: string, settled?: false): Promise<Result> {
     const state = await tabs.snapshot({ owner: name, tab, limit: WHOLE_RESULT_BYTES });
     if (state.snapshot === undefined) return this.answer(name, state, { result: "A dialog is open, so the page cannot be read. Answer it with the dialog action." });
     const lines = state.snapshot.split("\n").filter(Boolean)
       .map((text) => ({ text: text.length > LINE_CHARS ? `${text.slice(0, LINE_CHARS)}… (cut; use the text action)` : text }));
-    return renderSnapshot(fitLines(`${name}/${tab}`, state.title, state.url, lines, {
+    return renderSnapshot({ settled, ...fitLines(`${name}/${tab}`, state.title, state.url, lines, {
       pattern,
       lineno: fields.lineno as number | undefined,
       responseLength: fields.response_length as string | undefined,
-    }));
+    }) });
   }
 
   private answer(name: string, state: TabState, more: Record<string, unknown>): Record<string, unknown> {
@@ -197,10 +197,15 @@ export class HeadlessBrowsers {
     return { ref_id: `${name}/${tab}`, ...more, url, title, ...(dialog ? { dialog } : {}) };
   }
 
+  private landed(name: string, state: Landed, result: string): Record<string, unknown> {
+    const opened = state.opened?.map(({ tab, url }) => ({ ref_id: `${name}/${tab}`, url }));
+    return this.answer(name, state, { result, ...(state.settled === false ? { settled: false } : {}), ...(opened ? { opened } : {}) });
+  }
+
   private async act(tabs: Tabs, name: string, action: Omit<Action, "owner">, done: string): Promise<Result> {
     const outcome = await tabs.act({ owner: name, ...action });
     if (outcome.closed) return { ref_id: `${name}/${outcome.tab}`, result: `${done}. The page closed its own tab.`, closed: true };
-    return this.answer(name, outcome, { result: done, ...(outcome.settled === false ? { settled: false } : {}) });
+    return this.landed(name, outcome, done);
   }
 
   private async evaluated(tabs: Tabs, at: { owner: string; tab: string }, expression: string, ref?: string, timeoutMs?: number): Promise<{ state: TabState; value: string }> {
@@ -242,7 +247,7 @@ export class HeadlessBrowsers {
       }
       case "navigate": {
         const state = await tabs.navigate({ ...at, url: String(fields.url ?? "") });
-        return this.answer(name, state, { result: `Navigated to ${fields.url}` });
+        return this.landed(name, state, `Navigated to ${fields.url}`);
       }
       case "wait": {
         const state = await tabs.wait({
@@ -257,7 +262,7 @@ export class HeadlessBrowsers {
       case "dialog": {
         const outcome = await tabs.dialog({ ...at, accept: fields.accept === true, text });
         if (outcome.closed) return { ref_id: refId, result: "Dialog answered. The page closed its own tab.", closed: true };
-        return this.answer(name, outcome, { result: fields.accept === true ? "Dialog accepted." : "Dialog dismissed." });
+        return this.landed(name, outcome, fields.accept === true ? "Dialog accepted." : "Dialog dismissed.");
       }
       case "resize": {
         const state = await tabs.resize({ ...at, width: fields.width as number, height: fields.height as number });

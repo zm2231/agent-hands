@@ -7,9 +7,10 @@ import { chromium } from 'playwright-core';
 
 // Installed Chrome keeps running after its owner dies while a page is open in a
 // context of its own. This shell sees the owner's end of the pipe close, however
-// the owner died. It finds Chrome by the switch only that Chrome was given, so a
-// reused process id never matches, and repeats because Chrome may still be
-// starting or writing its last files.
+// the owner died. It finds Chrome by the switch only that Chrome was given and
+// checks it again just before the signal, so another process that has taken over
+// the id is left alone. It repeats because Chrome may still be starting or
+// writing its last files.
 const OWNED = '--browser-tabs-files';
 const GUARD = `keep=
 profile=
@@ -22,7 +23,9 @@ done
 for _ in 1 2 3 4 5 6 7 8 9 10; do
   found=$(ps -axww -o pid=,args= | while read -r pid args; do
     case $args in (*"${OWNED}=$FILES"*)
-      kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null
+      case $(ps -ww -o args= -p "$pid") in (*"${OWNED}=$FILES"*)
+        kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null ;;
+      esac
       case $args in (*--user-data-dir=*)
         args=\${args#*--user-data-dir=}
         printf '%s\n' "\${args%% --*}" ;;

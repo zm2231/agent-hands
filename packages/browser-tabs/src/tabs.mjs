@@ -205,7 +205,13 @@ export class Tabs {
       await page.close().catch(() => {});
       throw closedWhileOpening();
     }
-    const tab = { id: `t${randomBytes(6).toString('hex')}`, owner, page, session, dialog: null, console: [], dropped: 0 };
+    const tab = this.adopt(owner, page, Promise.resolve(session));
+    await tab.attached;
+    return this.state(tab, url ? await this.goto(tab, url) : undefined);
+  }
+
+  adopt(owner, page, attaching) {
+    const tab = { id: `t${randomBytes(6).toString('hex')}`, owner, page, session: null, dialog: null, console: [], dropped: 0, opened: [] };
     page.on('dialog', dialog => { tab.dialog = dialog; });
     page.on('close', () => {
       tab.gone ??= 'closed itself';
@@ -221,9 +227,16 @@ export class Tabs {
       this.record(tab, message.type(), message.text(), url ? `${url}:${lineNumber + 1}` : '');
     });
     page.on('pageerror', error => this.record(tab, 'exception', error?.stack || String(error?.message ?? error), ''));
+    page.on('popup', popup => {
+      if (popup.isClosed()) return;
+      tab.opened.push(this.adopt(owner, popup, page.context().newCDPSession(popup)));
+    });
     this.tabs.set(tab.id, tab);
-    if (url) await this.goto(tab, url);
-    return this.describe(tab);
+    tab.attached = attaching.then(session => {
+      tab.session = session;
+      session.send('Page.enable').catch(() => {});
+    }).catch(() => {});
+    return tab;
   }
 
   async launch() {
@@ -290,6 +303,11 @@ export class Tabs {
     return out;
   }
 
+  async state(tab, settled) {
+    const opened = tab.opened.splice(0).filter(({ gone }) => !gone).map(({ id, page }) => ({ tab: id, url: clipText(page.url(), URL_BYTES) }));
+    return { ...await this.describe(tab), ...(settled === false ? { settled } : {}), ...(opened.length > 0 ? { opened } : {}) };
+  }
+
   // An action may close its own tab, which is an outcome rather than a failure.
   async outcome(tab, settled) {
     if (tab.gone === 'closed itself') {
@@ -298,7 +316,7 @@ export class Tabs {
       if (this.stopped(tab)) throw this.lost(tab);
       return { tab: tab.id, closed: true };
     }
-    return { ...await this.describe(tab), ...(settled === false ? { settled } : {}) };
+    return this.state(tab, settled);
   }
 
   record(tab, level, text, at) {
@@ -329,11 +347,12 @@ export class Tabs {
   }
 
   // Runs an action, then waits until the page it leads to has loaded, the data
-  // it asked for has arrived and the DOM has been still for QUIET_MS. Reports
-  // whether that came within SETTLE_MS.
+  // it asked for has arrived, a tab it opens is listed and the DOM has been still
+  // for QUIET_MS. Reports whether that came within SETTLE_MS.
   async settled(tab, run) {
     const { page } = tab;
     let loading = null;
+    let opening = 0;
     const fetching = new Set();
     const own = request => {
       try {
@@ -354,29 +373,38 @@ export class Tabs {
     };
     const answered = response => { if ([204, 205].includes(response.status())) ended(response.request()); };
     const loaded = () => { loading = null; };
-    const listeners = { request: started, requestfailed: ended, requestfinished: request => fetching.delete(request), response: answered, load: loaded };
+    const windowOpened = () => { opening++; };
+    const busy = () => loading || fetching.size > 0 || opening > 0;
+    const { session } = tab;
+    session?.on('Page.windowOpen', windowOpened);
+    const listeners = { request: started, requestfailed: ended, requestfinished: request => fetching.delete(request), response: answered, load: loaded, popup: () => { opening--; } };
     for (const [event, listener] of Object.entries(listeners)) page.on(event, listener);
     try {
       await run();
       const deadline = Date.now() + SETTLE_MS;
       while (Date.now() < deadline && !page.isClosed()) {
-        if (loading || fetching.size > 0) {
+        if (busy()) {
           await new Promise(resolve => setTimeout(resolve, SETTLE_POLL_MS));
           continue;
         }
         const maxMs = Math.max(deadline - Date.now(), 1);
         const quiet = await within(page.evaluate(quietIn, { quietMs: QUIET_MS, maxMs }), maxMs, 'still changing').catch(() => false);
-        if (quiet && !loading && fetching.size === 0) return true;
+        if (quiet && !busy()) return true;
       }
       return false;
     } finally {
+      session?.off('Page.windowOpen', windowOpened);
       for (const [event, listener] of Object.entries(listeners)) page.off(event, listener);
     }
   }
 
   async goto(tab, url) {
+    let settled;
     try {
-      await this.guarded(tab, () => this.settled(tab, () => tab.page.goto(url, { timeout: NAVIGATE_TIMEOUT_MS })), NAVIGATE_TIMEOUT_MS + RESPOND_MS + SETTLE_MS);
+      await this.guarded(tab, async () => {
+        settled = await this.settled(tab, () => tab.page.goto(url, { timeout: NAVIGATE_TIMEOUT_MS }));
+      }, NAVIGATE_TIMEOUT_MS + RESPOND_MS + SETTLE_MS);
+      return settled;
     } catch (error) {
       if (tab.gone) throw this.lost(tab);
       throw failure('navigation_failed', error.message.split('\n')[0]);
@@ -385,8 +413,7 @@ export class Tabs {
 
   async navigate(params) {
     const tab = this.tab(params);
-    await this.goto(tab, params.url);
-    return this.describe(tab);
+    return this.state(tab, await this.goto(tab, params.url));
   }
 
   limit(params) {
@@ -505,6 +532,7 @@ export class Tabs {
   // and the last value is the result. One with a return becomes a function body.
   async script(tab, source) {
     const { value, exceptionDetails } = await (async () => {
+      await tab.attached;
       const { result, exceptionDetails } = await tab.session.send('Runtime.evaluate', { expression: source, replMode: true, awaitPromise: true, userGesture: true });
       if (exceptionDetails || !result.objectId) return { value: result.unserializableValue ?? result.value, exceptionDetails };
       if (result.type === 'function' || ![undefined, 'array'].includes(result.subtype)) return { value: result.description };

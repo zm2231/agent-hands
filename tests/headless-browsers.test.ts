@@ -24,6 +24,9 @@ beforeAll(async () => {
     response.setHeader("content-type", "text/html");
     if (request.url === "/login") response.setHeader("set-cookie", "who=me; Path=/");
     if (request.url === "/who") return void response.end(`<p>cookie:${request.headers.cookie ?? "none"}</p>`);
+    if (request.url === "/never") return;
+    if (request.url === "/pending") return void response.end("<title>Pending</title><p>Loading</p><script>fetch('/never')</script>");
+    if (request.url === "/tabs") return void response.end(`<title>Tabs</title><a href="/next" target="_blank">New tab</a>`);
     if (request.url === "/next") return void response.end("<title>Next</title><h1>Next page</h1>");
     if (request.url === "/long") return void response.end(`<title>Long</title>${"<p>line</p>".repeat(400)}`);
     response.end(PAGE);
@@ -160,6 +163,19 @@ describe("named headless browsers", () => {
     const opens = await Promise.allSettled(["a", "a", "b"].map((name) => browsers.open(name, { url: base })));
     expect(opens.map(({ status }) => status)).toEqual(["rejected", "rejected", "rejected"]);
     expect(browsers.list()).toEqual([]);
+  }, 60_000);
+
+  it("says when a page is still loading, and names the tabs a page opens", async () => {
+    const { ok, close } = await connect();
+    const pending = await ok({ action: "open", browser: "qa", url: `${base}/pending` });
+    expect(pending).toContain("settled: false");
+    expect(await ok({ action: "open", browser: "qa", url: base })).not.toContain("settled");
+    expect(JSON.parse(await ok({ action: "navigate", ref_id: refOf(pending), url: `${base}/pending` })).settled).toBe(false);
+    const page = await ok({ action: "open", browser: "qa", url: `${base}/tabs` });
+    const { opened } = JSON.parse(await ok({ action: "click", ref_id: refOf(page), ref: element(page, "New tab") }));
+    expect(opened).toEqual([{ ref_id: expect.stringMatching(/^qa\/t/), url: `${base}/next` }]);
+    expect(await ok({ action: "open", ref_id: opened[0].ref_id })).toContain("Next page");
+    await close();
   }, 60_000);
 
   it("leaves headless browsers open when the user's Chrome connection is stopped", async () => {

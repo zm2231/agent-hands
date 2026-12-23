@@ -14,10 +14,10 @@ test('data a page requests has arrived when an action returns', { timeout: 30_00
   const { snapshot } = await run('snapshot');
   await run('act', { kind: 'click', ref: ref(snapshot, '"Refresh"') });
   assert.match((await run('text')).text, /three items/);
-  await run('navigate', { url: `${url}/list` });
+  assert.equal((await run('navigate', { url: `${url}/list` })).settled, undefined);
   assert.match((await run('text')).text, /three items/);
   const began = Date.now();
-  await run('navigate', { url: `${url}/poll` });
+  assert.equal((await run('navigate', { url: `${url}/poll` })).settled, false);
   assert.ok(Date.now() - began < 4000);
 });
 

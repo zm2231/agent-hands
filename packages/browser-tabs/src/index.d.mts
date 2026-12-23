@@ -24,8 +24,9 @@ export interface Paged {
   full?: string;
 }
 
-/** `settled` is present and false when the page was still changing or loading after two seconds. */
-export type Outcome = (TabState & { settled?: false; closed?: undefined }) | { tab: string; closed: true };
+/** `settled` is present and false when the page was still changing or loading after two seconds. `opened` lists tabs the page opened. */
+export type Landed = TabState & { settled?: false; opened?: Array<{ tab: string; url: string }> };
+export type Outcome = (Landed & { closed?: undefined }) | { tab: string; closed: true };
 
 export interface OwnedTab {
   owner: string;
@@ -67,8 +68,8 @@ export class Chrome implements BrowserSource {
 
 export class Tabs {
   constructor(options: { browser: BrowserSource; output: Output });
-  open(params: { owner: string; url?: string }): Promise<TabState>;
-  navigate(params: OwnedTab & { url: string }): Promise<TabState>;
+  open(params: { owner: string; url?: string }): Promise<Landed>;
+  navigate(params: OwnedTab & { url: string }): Promise<Landed>;
   snapshot(params: Limited & Part & { depth?: number; interactive?: boolean }): Promise<TabState & Paged & { snapshot?: string }>;
   text(params: Limited & Part & { scroll?: boolean }): Promise<TabState & Paged & { text?: string; loaded?: { complete: boolean; idle: boolean; scrollHeight: number } }>;
   links(params: Limited & Part): Promise<TabState & Paged & { links?: string }>;

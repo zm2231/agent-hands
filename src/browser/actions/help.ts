@@ -48,7 +48,7 @@ export function helpAction(): Record<string, unknown> {
         dialog: { ref_id: "string", accept: "bool", text: "string? for a prompt" },
         resize: { ref_id: "string", width: "int", height: "int" },
       },
-      elements: "A line with [ref=e12] is an element; pass ref \"e12\". Actions wait for the page to settle; settled false means it was still changing after 2 seconds.",
+      elements: "A line with [ref=e12] is an element; pass ref \"e12\". Actions wait for the page to settle; settled false means it was still changing after 2 seconds, and opened lists tabs the page opened.",
     },
     pages: "In the user's Chrome, open and find return plain text: a header, then the page. A line starting with [n] is an element; pass n as id.",
     continuation: "Use next_lineno/next_offset for pagination. response_length: short (60 lines), medium (140), long (300).",
