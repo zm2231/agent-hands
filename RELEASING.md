@@ -13,9 +13,13 @@ Releases are automated with [release-please](https://github.com/googleapis/relea
 
 There is nothing to publish by hand. Merging the release PR is the release.
 
+## Two packages
+
+`@zmerchant/browser-tabs` in `packages/browser-tabs` is released by the same PR. agent-hands depends on an exact version of it, which release-please updates. `publish` starts after `publish-browser-tabs` and waits until npm has that version.
+
 ## One-time setup
 
-The `publish` job authenticates with npm Trusted Publishing (OIDC). No npm token is stored in the repository. The trusted publisher on npmjs.com is this repository with workflow `release.yml`; renaming the workflow file breaks publishing until the trusted publisher is updated to match.
+The `publish` job authenticates with npm Trusted Publishing (OIDC). No npm token is stored in the repository. Each package has its own trusted publisher on npmjs.com, which is this repository with workflow `release.yml`; renaming the workflow file breaks publishing until the trusted publisher is updated to match.
 
 ## Emergency manual publish
 

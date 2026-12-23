@@ -55,7 +55,7 @@ Then point the config at the local build (`"command": "node", "args": ["/path/to
   1. Install [ChatGPT for Mac](https://openai.com/chatgpt/mac/) at `/Applications/ChatGPT.app`
   2. Open ChatGPT > Settings > enable **Computer Use**
   3. Grant **Screen Recording** and **Accessibility** permissions (System Settings > Privacy & Security)
-- For browser control, one of two transports:
+- For headless browsers, Google Chrome. For control of your own Chrome, one of two transports:
   - **Extension (recommended, reaches your real logged-in profile).** Load the unpacked MV3 extension and register its native host once, then agent-hands drives your actual Chrome with your cookies, logins, and tabs. No launch flag, no separate profile. See [Browser via extension](#browser-via-extension-no-debug-port) for the one-time setup.
   - **Remote-debugging port (fallback).** If no extension host is installed, agent-hands connects over Chrome's DevTools port. Launch Chrome with:
     ```
@@ -112,7 +112,23 @@ Acting by `target` saves more, because no state is returned at all. Computing 7 
 
 ## Browser actions
 
-One tool (`browser`) with 19 actions: `start`, `tabs`, `open`, `find`, `click`, `type`, `press_key`, `close`, `screenshot`, `html`, `navigate`, `evaluate`, `network`, `load_all`, `raw`, `read_result`, `discard_result`, `stop`. Call `help` for the full reference.
+One tool (`browser`) drives two kinds of browser. Call `help` for the full reference.
+
+- **Your Chrome**, with your logins. This is the default: `start`, `tabs`, `open`, `find`, `click`, `type`, `press_key`, `close`, `screenshot`, `html`, `navigate`, `evaluate`, `network`, `load_all`, `raw`, `read_result`, `discard_result`, `stop`.
+- **Named headless browsers**, private to the agent that opens them, for pages that need no login.
+
+### Headless browsers
+
+```json
+{ "action": "open", "browser": "qa", "url": "http://localhost:3000" }
+```
+
+The result starts with a `ref_id` such as `qa/t3f9a1c2b4d5`, which later calls use. Elements appear as `[ref=e12]`; pass `"ref": "e12"`. Besides most of the actions above, headless browsers have `text`, `links`, `hover`, `select`, `drag`, `upload`, `scroll`, `wait`, `dialog`, `console` and `resize`.
+
+- They run the installed Google Chrome with a temporary profile and no window. No setup or extension is needed.
+- Each name has its own cookies, and two agents that use the same name do not share them.
+- A name closes after 30 minutes without use, and `stop` with `browser` closes it at once. Chrome ends with agent-hands, even after a crash.
+- agent-hands never opens a headless browser in place of your Chrome. When it cannot reach your Chrome it says so and names this option.
 
 ### Browser via extension (no debug port)
 

@@ -28,8 +28,8 @@ jobs:
           manifest-file: .release-please-manifest.json
 
   publish:
-    needs: release-please
-    if: needs.release-please.outputs.release_created == 'true'
+    needs: [release-please, publish-browser-tabs]
+    if: ${{ !failure() && !cancelled() && needs.release-please.outputs.release_created == 'true' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -45,6 +45,11 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm test
+      - name: Wait until npm has the browser-tabs version this depends on
+        timeout-minutes: 10
+        run: |
+          version=$(node -p 'JSON.parse(fs.readFileSync("package.json")).dependencies["@zmerchant/browser-tabs"]')
+          until npm view "@zmerchant/browser-tabs@$version" version --prefer-online | grep .; do sleep 15; done
       - run: npm publish --provenance --access public --loglevel verbose
 
   publish-browser-tabs:

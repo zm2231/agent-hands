@@ -66,14 +66,14 @@ async function main() {
 
   const { closePool } = await import("./desktop/broker/dispatch.js");
   const { killAllBrokerProcessesNow } = await import("./desktop/broker/session.js");
-  const { closeBrowserConnection } = await import("./browser/surface.js");
+  const { closeBrowsers } = await import("./browser/surface.js");
   let shuttingDown = false;
   const shutdown = async () => {
     killAllBrokerProcessesNow();
     if (shuttingDown) return;
     shuttingDown = true;
     await closePool().catch(() => {});
-    await closeBrowserConnection().catch(() => {});
+    await closeBrowsers().catch(() => {});
     process.exit(0);
   };
   process.on("SIGTERM", shutdown);

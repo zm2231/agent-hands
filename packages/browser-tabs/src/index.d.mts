@@ -24,8 +24,9 @@ export interface Paged {
   full?: string;
 }
 
-/** `settled` is present and false when the page was still changing or loading after two seconds. */
-export type Outcome = (TabState & { settled?: false; closed?: undefined }) | { tab: string; closed: true };
+/** `settled` is present and false when the page was still changing or loading after two seconds. `opened` lists the first ten tabs the page opened, and `openedMore` counts the rest. */
+export type Landed = TabState & { settled?: false; opened?: Array<{ tab: string; url: string }>; openedMore?: number };
+export type Outcome = (Landed & { closed?: undefined }) | { tab: string; closed: true };
 
 export interface OwnedTab {
   owner: string;
@@ -44,9 +45,11 @@ export interface Part {
 
 export type ActionKind = 'click' | 'type' | 'select' | 'hover' | 'drag' | 'press' | 'upload';
 
-export interface Action extends OwnedTab {
+/** Give `ref` or `selector`; click and hover also take `x` and `y` in CSS pixels, and type and press without an element go to the focused one. */
+export interface Action extends OwnedTab, Part {
   kind: ActionKind;
-  ref?: string;
+  x?: number;
+  y?: number;
   target?: string;
   text?: string;
   key?: string;
@@ -54,20 +57,29 @@ export interface Action extends OwnedTab {
   files?: string[];
 }
 
+/** Installed Google Chrome, headless with a temporary profile. It ends with this process, even when that crashes. */
+export class Chrome implements BrowserSource {
+  /** `dir` is a private folder this Chrome may create and remove. `disconnected` runs when Chrome stops by itself. */
+  constructor(options: { dir: string; executablePath?: string; disconnected?: () => void });
+  readonly browser: PlaywrightBrowser | null;
+  launch(): Promise<void>;
+  close(): Promise<void>;
+}
+
 export class Tabs {
   constructor(options: { browser: BrowserSource; output: Output });
-  open(params: { owner: string; url?: string }): Promise<TabState>;
-  navigate(params: OwnedTab & { url: string }): Promise<TabState>;
+  open(params: { owner: string; url?: string }): Promise<Landed>;
+  navigate(params: OwnedTab & { url: string }): Promise<Landed>;
   snapshot(params: Limited & Part & { depth?: number; interactive?: boolean }): Promise<TabState & Paged & { snapshot?: string }>;
   text(params: Limited & Part & { scroll?: boolean }): Promise<TabState & Paged & { text?: string; loaded?: { complete: boolean; idle: boolean; scrollHeight: number } }>;
   links(params: Limited & Part): Promise<TabState & Paged & { links?: string }>;
   evaluate(params: Limited & { expression: string; ref?: string; timeoutMs?: number }): Promise<TabState & Paged & { result?: string }>;
   console(params: Limited & { errors?: boolean; clear?: boolean }): Promise<TabState & Paged & { console: string; entries: number; dropped?: number }>;
-  screenshot(params: OwnedTab & { ref?: string; fullPage?: boolean }): Promise<TabState & { file?: string; bytes?: number; width?: number; height?: number }>;
+  screenshot(params: OwnedTab & Part & { fullPage?: boolean }): Promise<TabState & { file?: string; bytes?: number; width?: number; height?: number }>;
   scroll(params: OwnedTab & { to?: 'top' | 'bottom'; by?: number; ref?: string; idle?: boolean }): Promise<TabState & { moved?: boolean; inView?: boolean; scroller?: 'page' | 'element'; scrollTop?: number; scrollHeight?: number; clientHeight?: number; atEnd?: boolean; idle?: boolean }>;
   act(params: Action): Promise<Outcome>;
   dismiss(params: OwnedTab): Promise<TabState & { dismissed?: boolean; by?: string; detail?: string; open?: number }>;
-  wait(params: OwnedTab & { text?: string; ref?: string; selector?: string; expression?: string; url?: string; idle?: boolean; timeoutMs?: number }): Promise<TabState>;
+  wait(params: OwnedTab & { text?: string; ref?: string; selector?: string; expression?: string; url?: string; idle?: boolean; ms?: number; timeoutMs?: number }): Promise<TabState>;
   dialog(params: OwnedTab & { accept?: boolean; text?: string }): Promise<Outcome>;
   resize(params: OwnedTab & { width: number; height: number }): Promise<TabState>;
   list(params: { owner: string }): Promise<{ tabs: TabState[] }>;
