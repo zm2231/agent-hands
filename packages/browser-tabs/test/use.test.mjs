@@ -276,6 +276,25 @@ async function twoDialogs(t, first) {
   await tabs.wait({ ...at, expression: 'window.finished', timeoutMs: 8000 });
 }
 
+test('closing an owner is not confirmed while a session it failed to open has not closed', { timeout: 60_000 }, async t => {
+  const { tabs, chrome, stop, resume } = await stopped(t);
+  const before = chrome.browser.contexts().length;
+  const unconfirmed = owner => assert.rejects(tabs.closeOwner({ owner }), { code: 'timeout', message: /not confirmed/ });
+  tabs.prepare = async owner => {
+    if (owner !== 'setup') return;
+    stop();
+    throw new Error('setup failed');
+  };
+  const opening = assert.rejects(tabs.open({ owner: 'setup' }), /closed while this one was opening/);
+  await until(() => tabs.ending.has('setup'));
+  await Promise.all([opening, unconfirmed('setup'), assert.rejects(tabs.open({ owner: 'late' }), { code: 'timeout' })]);
+  await Promise.all([unconfirmed('setup'), unconfirmed('late')]);
+  resume();
+  await Promise.all([tabs.closeOwner({ owner: 'setup' }), tabs.closeOwner({ owner: 'late' })]);
+  assert.equal(chrome.browser.contexts().length, before);
+  assert.equal(tabs.ending.size, 0);
+});
+
 test('a session whose setup never ends fails to open and is closed', { timeout: 30_000 }, async t => {
   const { tabs, chrome } = await open(t);
   const before = chrome.browser.contexts().length;

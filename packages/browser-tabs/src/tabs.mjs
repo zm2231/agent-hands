@@ -287,9 +287,11 @@ export class Tabs {
     };
     const pending = this.launch().then(() => {
       if (pending.closed) throw closedWhileOpening();
-      pending.launched = true;
-      const creating = this.browser.browser.newContext({ viewport: { width: 1280, height: 720 }, ...this.contextOptions?.(owner) });
-      return arrives(creating, creating, 'the browser did not start a session in time; try again');
+      pending.creating = this.browser.browser.newContext({ viewport: { width: 1280, height: 720 }, ...this.contextOptions?.(owner) });
+      return within(pending.creating, RESPOND_MS, 'the browser did not start a session in time; try again').catch(error => {
+        this.end(owner, pending.creating);
+        throw error;
+      });
     }).then(async context => {
       const closed = () => {
         pending.closed = true;
@@ -299,9 +301,10 @@ export class Tabs {
       pending.context = context;
       try {
         await within(Promise.resolve(this.prepare?.(owner, context)), RESPOND_MS, 'the browser did not get the session ready in time; try again');
+        if (pending.closed) throw closedWhileOpening();
       } catch (error) {
         context.off('close', closed);
-        await within(context.close(), RESPOND_MS, 'still closing').catch(() => {});
+        await within(this.end(owner, pending.creating), RESPOND_MS, 'still closing').catch(() => {});
         throw error;
       }
       return context;
@@ -309,6 +312,30 @@ export class Tabs {
     pending.catch(forgetIt);
     this.contexts.set(owner, pending);
     return pending;
+  }
+
+  // Closes the context being created, now or once it arrives. It stays in ending
+  // until it has closed, so closeOwner never takes an unconfirmed close for done.
+  end(owner, creating) {
+    const ending = this.ending.get(owner) ?? new Map();
+    this.ending.set(owner, ending);
+    if (ending.has(creating)) return ending.get(creating);
+    const ended = () => {
+      ending.delete(creating);
+      if (ending.size === 0 && this.ending.get(owner) === ending) this.ending.delete(owner);
+    };
+    const end = creating.then(async context => {
+      context.once('close', ended);
+      try {
+        await context.close();
+      } catch (error) {
+        const browser = context.browser();
+        if (await this.remains(() => browser.isConnected() && browser.contexts().includes(context))) throw actionFailure(error);
+      }
+    }, () => {}).then(ended);
+    end.catch(() => {});
+    ending.set(creating, end);
+    return end;
   }
 
   tab({ owner, tab: id }) {
@@ -958,26 +985,9 @@ export class Tabs {
     if (pending) pending.closed = true;
     // Before the browser has launched there is no context, and none will be made.
     const ending = this.ending.get(owner) ?? new Set();
-    if (pending?.launched) {
-      const ended = () => {
-        ending.delete(end);
-        if (ending.size === 0 && this.ending.get(owner) === ending) this.ending.delete(owner);
-      };
-      const end = pending.then(async context => {
-        context.once('close', ended);
-        try {
-          await context.close();
-        } catch (error) {
-          const browser = context.browser();
-          if (await this.remains(() => browser.isConnected() && browser.contexts().includes(context))) throw actionFailure(error);
-        }
-      }, () => {}).then(ended);
-      end.catch(() => {});
-      ending.add(end);
-      this.ending.set(owner, ending);
-    }
+    if (pending?.creating) this.end(owner, pending.creating);
     this.output.removeOwner(owner);
-    await within(Promise.all(ending), RESPOND_MS, 'the browser has not confirmed that the session closed; try again');
+    await within(Promise.all(this.ending.get(owner)?.values() ?? []), RESPOND_MS, 'the browser has not confirmed that the session closed; try again');
     return { closed };
   }
 
@@ -991,7 +1001,7 @@ export class Tabs {
     this.ending.clear();
     for (const [owner, pending] of this.contexts) {
       // One still launching belongs to the next browser.
-      if (!pending.launched) continue;
+      if (!pending.creating) continue;
       pending.closed = true;
       this.contexts.delete(owner);
     }
