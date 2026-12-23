@@ -70,6 +70,7 @@ describe.concurrent("the z-agent-browser command", { timeout: 60_000 }, () => {
     away = at(other);
     shop = await serve("shop", (url, response, request) => {
       if (url === "/api") return void response.end(JSON.stringify({ cookie: request.headers.cookie }));
+      if (url === "/broken") return void response.writeHead(500).end("no");
       if (url === "/form") {
         response.writeHead(200, { "content-type": "text/html", "set-cookie": "sid=42" });
         return void response.end(`<title>Form</title><button>Open</button><section aria-label="Folder"><button onclick="opened.textContent = 'in Folder'">Open</button></section><p id="opened"></p>
@@ -133,7 +134,7 @@ describe.concurrent("the z-agent-browser command", { timeout: 60_000 }, () => {
   });
 
   it("runs every Playwright example in its help as written", async () => {
-    const { home, env, ok, end } = shell();
+    const { home, env, ok, run, end } = shell();
     const help = await ok("--help");
     const examples = help.split("Coming from Playwright")[1].split("\n\n")[0].split("\n").slice(1, -2).map((line) => line.slice(42));
     expect(examples).toHaveLength(9);
@@ -142,14 +143,21 @@ describe.concurrent("the z-agent-browser command", { timeout: 60_000 }, () => {
     const said: Record<string, string> = {};
     for (const example of examples) {
       const waits = example.startsWith("wait ");
-      if (waits) await ok("eval", `void setTimeout(() => { ${example.includes("--text") ? "note.textContent = 'Saved'" : "history.pushState(0, '', '/done')"} }, 1500)`);
+      if (waits) await ok("eval", `void setTimeout(() => { ${example.includes("--text") ? "note.textContent = 'Saved'" : "history.pushState(0, '', '/done')"}; window.came = Date.now() }, 1500)`);
       said[example.split(" ")[0]] = await new Promise<string>((done, fail) => {
         execFile("/bin/sh", ["-c", `"$NODE" "$MAIN" ${example}`], { env: { ...env, NODE: process.execPath, MAIN: main }, cwd: home }, (error, out, err) => error ? fail(new Error(`${example}: ${err}`)) : done(out));
       });
-      if (waits) expect(await ok("eval", "note.textContent + location.pathname")).toContain(example.includes("--text") ? "Saved" : "/done");
+      const returned = Date.now();
+      if (waits) {
+        await ok("wait", "--fn", "window.came");
+        expect(returned, example).toBeGreaterThanOrEqual(Number(await ok("eval", "window.came")));
+        await ok("eval", "void delete window.came");
+      }
     }
     expect(JSON.parse(JSON.parse(said.eval))).toEqual({ cookie: "sid=42" });
     expect(await ok("get", "text", "#saves")).toBe("xx");
+    const api = examples.find((example) => example.startsWith("eval "))!.slice(6, -1);
+    expect(await run("eval", api.replace("/api", "/broken"))).toMatchObject({ code: 1, err: expect.stringContaining("500") });
     expect(JSON.parse(await ok("eval", "[opened.textContent, email.value, document.querySelector('[type=file]').files[0].name, innerWidth]"))).toEqual(["in Folder", "a@b.c", "data.csv", 390]);
     await end();
   });

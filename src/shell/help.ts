@@ -123,10 +123,10 @@ const PLAYWRIGHT = [
     ["setInputFiles('data.csv')", "upload 'input[type=file]' data.csv"],
     ["getByText('Saved').waitFor()", "wait --text Saved"],
     ["waitForURL('**/done')", "wait --url '**/done'"],
-    ["API call from the page, with its login", "eval \"fetch('/api', { method: 'POST' }).then(r => r.text())\""],
+    ["API call to the page's own site", "eval \"fetch('/api', { method: 'POST' }).then(r => r.ok ? r.text() : Promise.reject(Error(r.status)))\""],
     ["setViewportSize({ width, height })", "set viewport 390 844"],
   ].map(([from, to]) => `  ${from.padEnd(40)}${to}`),
-  "  Waits need one visible match, and give up after 30 seconds or your --timeout.",
+  "  For text or a selector, one visible match is enough. A wait gives up after 30 seconds, the most --timeout allows.",
   "  A failed command exits with an error status, so a script with set -e stops there. Loop over sizes or pages in the shell.",
 ];
 
