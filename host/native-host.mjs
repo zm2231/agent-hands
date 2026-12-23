@@ -80,6 +80,7 @@ const server = createServer((socket) => {
     if (message.controllerId !== controllerId) return socket.destroy();
     sendNative(message);
   }, () => socket.destroy());
+  socket.on("error", () => socket.destroy());
   socket.once("close", () => { if (controllerId) disconnectController(controllerId); });
 });
 server.on("error", async (error) => {
@@ -100,7 +101,7 @@ server.listen(socketPath, async () => {
 readFrames(process.stdin, MAX_EXTENSION_TO_HOST_BYTES, (message) => {
   if (typeof message.controllerId !== "string") return;
   const socket = controllers.get(message.controllerId);
-  if (socket && !socket.destroyed) socket.write(frame(message, MAX_EXTENSION_TO_HOST_BYTES));
+  if (socket?.writable) socket.write(frame(message, MAX_EXTENSION_TO_HOST_BYTES));
 }, () => process.exit(1));
 process.stdin.once("end", () => {
   for (const socket of controllers.values()) socket.destroy();

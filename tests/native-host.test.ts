@@ -100,6 +100,46 @@ describe("native browser broker", () => {
     client.destroy();
   });
 
+  it.each(["ends", "drops"])("keeps serving the other controllers when one %s its connection with messages on the way", async (leaves) => {
+    const directory = await mkdtemp(join(tmpdir(), "agent-hands-native-host-"));
+    directories.push(directory);
+    const path = join(directory, "broker.sock");
+    const controllerDirectory = join(directory, "controllers");
+    await mkdir(controllerDirectory);
+    const host = spawn(process.execPath, [resolve("host/native-host.mjs")], { env: { ...process.env, AGENT_HANDS_BROWSER_BROKER_SOCKET: path, AGENT_HANDS_BROWSER_CONTROLLER_DIR: controllerDirectory }, stdio: ["pipe", "pipe", "pipe"] });
+    processes.push(host);
+    host.stdout.resume();
+    host.stdin.on("error", () => {});
+    let crash = "";
+    host.stderr.on("data", (chunk) => { crash += chunk; });
+    const enter = async (controllerId: string) => {
+      await writeFile(join(controllerDirectory, `${controllerId}.json`), JSON.stringify({ token: "f".repeat(64) }));
+      const socket = await open(path);
+      socket.on("error", () => {});
+      socket.write(frame({ kind: "auth", controllerId, token: "f".repeat(64) }));
+      await nextFrame(socket);
+      return socket;
+    };
+    const stays = "f".repeat(32);
+    const other = await enter(stays);
+    for (let round = 0; round < 20; round += 1) {
+      const controllerId = round.toString(16).padStart(32, "0");
+      const leaving = await enter(controllerId);
+      const message = frame({ kind: "event", controllerId, method: "Network.dataReceived", params: { data: "x".repeat(2_000) } });
+      if (leaves === "ends") leaving.end();
+      else leaving.destroy();
+      for (let sent = 0; sent < 50; sent += 1) {
+        host.stdin.write(message);
+        if (sent % 5 === 0) await new Promise((resolve) => setImmediate(resolve));
+      }
+    }
+    host.stdin.write(frame({ id: 1, controllerId: stays, kind: "control", ok: true, result: {} }));
+    await Promise.race([nextFrame(other), closed(other)]);
+    expect(crash).toBe("");
+    expect(host.exitCode).toBeNull();
+    other.destroy();
+  });
+
   it("removes a controller token file when its connection closes", async () => {
     const directory = await mkdtemp(join(tmpdir(), "agent-hands-native-host-"));
     directories.push(directory);
