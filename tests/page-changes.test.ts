@@ -128,6 +128,7 @@ describe("in the user's Chrome", () => {
     expect(text).toBe(`ref_id: ABCDEF12\nresult: Clicked element 1\ntitle: Test Page\nurl: https://example.com\nrevision: ${revisionIn(text)}\nchanges: 1 lines removed, 1 added since ${first}\nlines: 1-3\n\n@ line 4\n- Cart is empty\n+ 1 item in your cart`);
     expect(await call({ action: "open", since: first })).toContain("- Cart is empty\n+ 1 item in your cart");
     expect(await call({ action: "open", since: revisionIn(text) })).toMatch(/changes: none since \w+\n$/);
+    expect((await call({ action: "open", since: `${"x".repeat(19)}😀` })).isWellFormed()).toBe(true);
     expect(await call({ action: "open", since: "nope" })).toMatch(/changes: revision nope is no longer kept.*\n(.*\n)*## Shop/);
   });
 

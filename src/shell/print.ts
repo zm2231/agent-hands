@@ -1,0 +1,49 @@
+import type { Command } from "./args.js";
+
+type Data = Record<string, any>;
+
+const list = (lines: string[], none: string) => lines.length > 0 ? lines.join("\n") : none;
+const asText = (value: unknown) => typeof value === "string" ? value : value === null || value === undefined ? "" : JSON.stringify(value, null, 2);
+
+export function print(command: Command, data: Data, session: string): string {
+  switch (command.name) {
+    case "open": case "back": case "forward": case "reload": case "tab new": case "tab switch": case "tab close":
+      return `✓ ${data.title || "(no title)"}\n  ${data.url}`;
+    case "state load": return data.url ? `✓ State loaded\n  ${data.url}` : "✓ State loaded";
+    case "snapshot": return data.snapshot || "(empty page)";
+    case "eval": return data.done ? "✓ Done" : JSON.stringify(data.result, null, 2);
+    case "screenshot": return `✓ Screenshot saved to ${data.path}`;
+    case "pdf": return `✓ PDF saved to ${data.path}`;
+    case "state save": return `✓ State saved to ${data.path}`;
+    case "get text": return data.text;
+    case "find": return data.text ?? "✓ Done";
+    case "get html": return data.html;
+    case "get value": case "get attr": return asText(data.value);
+    case "get box": return data.box ? JSON.stringify(data.box, null, 2) : "null";
+    case "get count": return String(data.count);
+    case "get url": return data.url;
+    case "get title": return data.title;
+    case "is visible": return String(data.visible);
+    case "is enabled": return String(data.enabled);
+    case "is checked": return String(data.checked);
+    case "console": return list(data.messages.map((entry: Data) => `[${entry.type}] ${entry.text}`), "No console messages");
+    case "errors": return list(data.errors.map((entry: Data) => `✗ ${entry.message}`), "No page errors");
+    case "cookies get": return list(data.cookies.map((cookie: Data) => `${cookie.name}=${cookie.value}`), "No cookies");
+    case "storage":
+      if (data.done) return "✓ Done";
+      return typeof data.result === "object" && data.result ? list(Object.entries(data.result).map(([key, value]) => `${key}: ${value}`), "Storage is empty") : asText(data.result);
+    case "network requests": return list(data.requests.map((entry: Data) => `${entry.method} ${entry.status ?? entry.failed ?? "pending"} ${entry.type} ${entry.url}`), "No requests");
+    case "tab list": return list(data.tabs.map((tab: Data) => `${tab.active ? "→" : " "} [${tab.index}] ${tab.title || "(no title)"} - ${tab.url}`), "No tabs");
+    case "session": return session;
+    case "session list": return list(data.sessions.map((name: string) => `${name === session ? "→" : " "} ${name}`), "No open sessions");
+    case "start": return `✓ Browser started (${kind(data)})`;
+    case "status": return data.launched ? `✓ Browser running (${kind(data)})` : "○ Browser not running";
+    case "close": return data.closed ? "✓ Browser closed" : "○ Browser not running";
+    case "install": return "✓ Nothing to install: it runs on Google Chrome";
+    default: return "✓ Done";
+  }
+}
+
+function kind({ headless, stealth }: Data): string {
+  return `${headless ? "headless" : "headed"}${stealth ? " + stealth" : ""}`;
+}

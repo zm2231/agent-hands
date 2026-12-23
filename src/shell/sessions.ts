@@ -1,0 +1,612 @@
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { dirname, extname, join } from "node:path";
+import { Chrome, Output, Tabs, type Landed, type TabState } from "@zmerchant/browser-tabs";
+import type { BrowserContext, BrowserContextOptions, CDPSession, Locator, Page, Request, Response } from "playwright-core";
+import { KeyedQueue } from "../browser/keyed-queue.js";
+import type { Command, Launch } from "./args.js";
+
+const IDLE_MS = 30 * 60_000;
+const LIMIT = 64 << 20;
+const TIMEOUT_MS = 10_000;
+const LONG_MS = 30_000;
+const KEPT = 500;
+const VIEWPORT = { width: 1280, height: 720 };
+const PLATFORM: Partial<Record<NodeJS.Platform, string>> = { darwin: "Macintosh; Intel Mac OS X 10_15_7", win32: "Windows NT 10.0; Win64; x64" };
+const BEFORE_A_PAGE = new Set(["open", "start", "tab new", "state load", "set viewport", "set headers", "set offline", "set geo", "set media", "network route", "network unroute", "cookies set", "dialog accept", "dialog dismiss"]);
+
+type Target = { ref: string } | { selector: string };
+type Data = Record<string, unknown>;
+type StorageState = Awaited<ReturnType<BrowserContext["storageState"]>>;
+type Seen = { method: string; url: string; type: string; status?: number; failed?: string };
+type Engine = { key: string; dir: string; chrome: Chrome; tabs: Tabs; sessions: Set<Session> };
+
+interface Session {
+  name: string;
+  owner: string;
+  launch: Launch;
+  engine: Engine;
+  tab?: string;
+  context?: BrowserContext;
+  state?: StorageState;
+  viewport: { width: number; height: number };
+  answer?: { accept: boolean; text?: string };
+  notes: string[];
+  requests: Seen[];
+  messages: Array<{ type: string; text: string }>;
+  errors: string[];
+  siteHeaders: Map<string, Record<string, string>>;
+  siteSessions: Map<Page, CDPSession>;
+  calls: number;
+  idle?: ReturnType<typeof setTimeout>;
+}
+
+const keep = <T>(list: T[], item: T) => {
+  list.push(item);
+  if (list.length > KEPT) list.shift();
+};
+const engineKey = ({ headed, stealth, args, executablePath }: Launch) => JSON.stringify([headed ?? false, stealth ?? false, args ?? [], executablePath ?? ""]);
+const describe = ({ headed, stealth }: Launch) => `${headed ? "headed" : "headless"}${stealth ? " + stealth" : ""}`;
+
+export class Sessions {
+  private readonly sessions = new Map<string, Session>();
+  private readonly engines = new Map<string, Engine>();
+  private readonly queue = new KeyedQueue();
+  private readonly ending = new Set<Promise<void>>();
+  private running = 0;
+
+  constructor(private readonly options: { emptied?: () => void; idleMs?: number; stateDir?: string } = {}) {}
+
+  get empty(): boolean {
+    return this.sessions.size === 0 && this.running === 0 && this.ending.size === 0;
+  }
+
+  async run(name: string, launch: Launch, command: Command, signal?: AbortSignal): Promise<{ data: Data; notes: string[] }> {
+    this.running++;
+    try {
+      if (command.name === "close") return { data: await this.closeNamed(name, command.all === true), notes: [] };
+      if (command.name === "session list") return { data: { sessions: [...this.sessions.keys()] }, notes: [] };
+      if (command.name === "status") {
+        const open = this.sessions.get(name);
+        return { data: open ? { launched: true, headless: !open.launch.headed, stealth: open.launch.stealth === true } : { launched: false }, notes: [] };
+      }
+      return await this.queue.run(name, () => {
+        signal?.throwIfAborted();
+        return this.inSession(name, launch, command);
+      });
+    } finally {
+      this.running--;
+      if (this.empty) this.options.emptied?.();
+    }
+  }
+
+  async closeAll(): Promise<void> {
+    for (const session of [...this.sessions.values()]) this.endQuietly(session);
+    await Promise.all(this.ending);
+  }
+
+  private async closeNamed(name: string, all: boolean): Promise<Data> {
+    if (all) await this.closeAll();
+    else {
+      const session = this.sessions.get(name);
+      if (session) await this.end(session);
+    }
+    return { closed: true };
+  }
+
+  private async inSession(name: string, launch: Launch, command: Command): Promise<{ data: Data; notes: string[] }> {
+    let session = this.sessions.get(name);
+    const notes: string[] = [];
+    if (!session && !BEFORE_A_PAGE.has(command.name)) {
+      throw new Error(`No page is open in session "${name}". Start with: z-agent-browser open <url>. Sessions close after 30 minutes without use.`);
+    }
+    if (command.name === "start" || command.name === "state load") {
+      if (session && (command.name === "state load" || !sameLaunch(session.launch, launch))) {
+        const url = session.tab ? session.context?.pages().at(-1)?.url() : undefined;
+        await this.end(session);
+        session = undefined;
+        if (command.name === "state load" && url?.startsWith("http")) command = { ...command, url };
+      }
+    } else if (session) {
+      const ignored = Object.entries(launch).filter(([key, value]) => key !== "persist" && key !== "state" && JSON.stringify(session!.launch[key as keyof Launch]) !== JSON.stringify(value)).map(([key]) => key);
+      if (ignored.length > 0) notes.push(`${ignored.join(", ")} had no effect: session "${name}" is already open. Use start with those options to start it over.`);
+      if (launch.persist) session.launch.persist = true;
+    }
+    if (!session) await Promise.allSettled(this.ending);
+    session ??= this.begin(name, launch, command.name === "state load" ? String(command.path) : undefined);
+    const current = session;
+    clearTimeout(current.idle);
+    current.calls++;
+    try {
+      const data = await this.perform(current, command);
+      return { data, notes: [...notes, ...current.notes.splice(0)] };
+    } catch (error) {
+      if (!current.tab) await this.end(current);
+      throw await this.explained(current, command, error);
+    } finally {
+      current.calls--;
+      this.rest(current);
+    }
+  }
+
+  private async explained(session: Session, { target }: Command, error: unknown): Promise<unknown> {
+    if (!(error instanceof Error) || !/Timeout \d+ms exceeded/.test(error.message) || !target || !session.tab) return error;
+    const at = { owner: session.owner, tab: session.tab };
+    const { selector } = target as { selector?: string };
+    if (selector === undefined) return new Error(`${error.message} The element did not become ready; take a new snapshot.`, { cause: error });
+    const { value: found } = await session.engine.tabs.use(at, (page) => page.locator(selector).count()).catch(() => ({ value: undefined }));
+    if (found === 0) return new Error(`Nothing on the page matches ${JSON.stringify(selector)}.`, { cause: error });
+    return new Error(`${error.message} ${JSON.stringify(selector)} matches ${found ?? "an element"}, but it did not become ready: it may be hidden, disabled or covered.`, { cause: error });
+  }
+
+  private rest(session: Session): void {
+    if (this.sessions.get(session.name) !== session || session.calls > 0 || session.launch.headed) return;
+    session.idle = setTimeout(() => this.endQuietly(session), this.options.idleMs ?? IDLE_MS);
+  }
+
+  private begin(name: string, launch: Launch, statePath?: string): Session {
+    const session: Session = {
+      name, owner: `${name} ${randomUUID()}`, launch: { ...launch }, engine: this.engineFor(launch), viewport: { ...VIEWPORT },
+      state: this.savedState(name, launch, statePath), notes: [], requests: [], messages: [], errors: [], siteHeaders: new Map(), siteSessions: new Map(), calls: 0,
+    };
+    this.sessions.set(name, session);
+    session.engine.sessions.add(session);
+    return session;
+  }
+
+  private statePath(name: string, launch: Launch): string {
+    return launch.state ?? join(this.options.stateDir ?? join(homedir(), ".z-agent-browser", "sessions"), `${name}.json`);
+  }
+
+  private savedState(name: string, launch: Launch, given?: string): StorageState | undefined {
+    const path = given ?? (launch.state || launch.persist ? this.statePath(name, launch) : undefined);
+    if (!path || (!given && launch.persist && !existsSync(path))) return undefined;
+    try {
+      return JSON.parse(readFileSync(path, "utf8")) as StorageState;
+    } catch (error) {
+      throw new Error(`Could not read the saved state in ${path}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  private engineFor(launch: Launch): Engine {
+    const key = engineKey(launch);
+    const known = this.engines.get(key);
+    if (known) return known;
+    const dir = join(tmpdir(), `z-agent-browser-${randomUUID()}`);
+    const sessions = new Set<Session>();
+    const byOwner = (owner: string) => [...sessions].find((session) => session.owner === owner)!;
+    const chrome = new Chrome({
+      dir,
+      headless: !launch.headed,
+      executablePath: launch.executablePath,
+      args: [...(launch.stealth ? ["--disable-blink-features=AutomationControlled"] : []), ...(launch.args ?? [])],
+      disconnected: () => {
+        tabs.forget();
+        for (const session of [...sessions]) this.endQuietly(session);
+      },
+    });
+    const tabs = new Tabs({
+      browser: chrome,
+      output: new Output(join(dir, "out")),
+      context: (owner) => contextOptions(byOwner(owner), chrome.browser?.version() ?? ""),
+      prepare: (owner, context) => this.watch(byOwner(owner), context),
+      answer: (owner, dialog) => {
+        const session = byOwner(owner);
+        const reply = session.answer ?? { accept: dialog.type === "beforeunload" };
+        if (dialog.type !== "beforeunload") session.notes.push(`The page showed ${dialog.type} ${JSON.stringify(dialog.message.slice(0, 300))}, which was ${reply.accept ? "accepted" : "dismissed"}.${session.answer ? "" : " To accept dialogs, run dialog accept first."}`);
+        return reply;
+      },
+    });
+    const engine: Engine = { key, dir, chrome, tabs, sessions };
+    this.engines.set(key, engine);
+    return engine;
+  }
+
+  private watch(session: Session, context: BrowserContext): void {
+    session.context = context;
+    const seen = new WeakMap<Request, Seen>();
+    context.on("request", (request) => {
+      const entry: Seen = { method: request.method(), url: request.url(), type: request.resourceType() };
+      seen.set(request, entry);
+      keep(session.requests, entry);
+    });
+    context.on("response", (response: Response) => {
+      const entry = seen.get(response.request());
+      if (entry) entry.status = response.status();
+    });
+    context.on("requestfailed", (request) => {
+      const entry = seen.get(request);
+      if (entry) entry.failed = request.failure()?.errorText ?? "failed";
+    });
+    context.on("console", (message) => keep(session.messages, { type: message.type(), text: message.text() }));
+    context.on("weberror", (error) => keep(session.errors, error.error()?.message ?? String(error.error())));
+    context.on("page", (page) => {
+      page.on("close", () => {
+        session.siteSessions.delete(page);
+        if (session.launch.headed && context.pages().length === 0) this.endQuietly(session);
+      });
+      if (session.siteHeaders.size > 0) void this.sendSiteHeaders(session, page).catch(() => {});
+    });
+  }
+
+  private endQuietly(session: Session): void {
+    this.end(session).catch((error) => console.error(`Closing session "${session.name}":`, error));
+  }
+
+  private end(session: Session): Promise<void> {
+    if (this.sessions.get(session.name) !== session) return Promise.resolve();
+    this.sessions.delete(session.name);
+    clearTimeout(session.idle);
+    const work: Promise<void> = this.finish(session).finally(() => {
+      this.ending.delete(work);
+      if (this.empty) this.options.emptied?.();
+    });
+    this.ending.add(work);
+    return work;
+  }
+
+  private async finish(session: Session): Promise<void> {
+    const { engine, launch, context, name } = session;
+    const last = engine.sessions.size === 1;
+    if (last) this.engines.delete(engine.key);
+    try {
+      const saved = launch.persist && context ? await context.storageState().catch(() => undefined) : undefined;
+      if (saved) writePrivate(this.statePath(name, launch), saved);
+    } finally {
+      await engine.tabs.closeOwner({ owner: session.owner }).catch(() => {});
+      engine.sessions.delete(session);
+      if (last) {
+        await engine.chrome.close();
+        rmSync(engine.dir, { recursive: true, force: true });
+      }
+    }
+  }
+
+  private async sendSiteHeaders(session: Session, page: Page): Promise<void> {
+    let cdp = session.siteSessions.get(page);
+    if (!cdp) {
+      cdp = await page.context().newCDPSession(page);
+      session.siteSessions.set(page, cdp);
+      const own = cdp;
+      own.on("Fetch.requestPaused", ({ requestId, request }) => {
+        const extra = session.siteHeaders.get(originOf(request.url)) ?? {};
+        const replaced = new Set(Object.keys(extra).map((name) => name.toLowerCase()));
+        const headers = Object.entries({ ...Object.fromEntries(Object.entries(request.headers).filter(([name]) => !replaced.has(name.toLowerCase()))), ...extra });
+        own.send("Fetch.continueRequest", { requestId, headers: headers.map(([name, value]) => ({ name, value })) }).catch(() => {});
+      });
+    }
+    await cdp.send("Fetch.enable", { patterns: [...session.siteHeaders.keys()].map((origin) => ({ urlPattern: `${origin}/*` })) });
+  }
+
+  private async blank(session: Session): Promise<string> {
+    const opened = await session.engine.tabs.open({ owner: session.owner });
+    session.tab = opened.tab;
+    if (session.launch.headed) await session.engine.chrome.browser?.contexts()[0]?.pages()[0]?.close();
+    await this.resize(session);
+    return opened.tab;
+  }
+
+  private async resize(session: Session): Promise<void> {
+    const { width, height } = session.viewport;
+    if (width === VIEWPORT.width && height === VIEWPORT.height && !session.context?.pages().some((page) => page.viewportSize()?.width !== width || page.viewportSize()?.height !== height)) return;
+    await session.engine.tabs.resize({ owner: session.owner, tab: session.tab!, width, height });
+  }
+
+  private async current(session: Session): Promise<string> {
+    const { tabs } = await session.engine.tabs.list({ owner: session.owner });
+    if (session.tab && tabs.some(({ tab }) => tab === session.tab)) return session.tab;
+    const last = tabs.at(-1);
+    if (!last) return this.blank(session);
+    if (session.tab) session.notes.push(`The tab closed itself, so tab ${tabs.length - 1} is the current one: ${last.url}`);
+    session.tab = last.tab;
+    await this.resize(session);
+    return last.tab;
+  }
+
+  private async perform(session: Session, command: Command): Promise<Data> {
+    const { tabs } = session.engine;
+    const tab = await this.current(session);
+    const at = { owner: session.owner, tab };
+    const target = command.target as Target | undefined;
+    const refs = target && "ref" in target ? [target.ref] : [];
+    const noted = async <T extends Partial<Landed>>(work: Promise<T>): Promise<T> => {
+      const state = await work;
+      if (state.opened) {
+        const all = (await tabs.list({ owner: session.owner })).tabs;
+        for (const opened of state.opened) session.notes.push(`A new tab opened: ${opened.url}. Switch to it with: tab ${all.findIndex((entry) => entry.tab === opened.tab)}`);
+      }
+      return state;
+    };
+    const use = async <T>(work: (page: Page, element: () => Locator) => Promise<T>, more: { settle?: boolean; timeoutMs?: number } = {}): Promise<T> => {
+      const outcome = await noted(tabs.use({ ...at, refs, ...more }, (page, byRef) => work(page, () => {
+        if (!target) throw new Error("An element is required.");
+        return "ref" in target ? byRef(target.ref) : page.locator(target.selector);
+      })));
+      return outcome.value as T;
+    };
+    const change = async (work: (page: Page, element: () => Locator) => Promise<unknown>, data: Data = { done: true }) => {
+      await use(work, { settle: true });
+      return data;
+    };
+    const where = async (state?: TabState): Promise<Data> => {
+      const { url, title } = state ?? (await tabs.list({ owner: session.owner })).tabs.find((entry) => entry.tab === session.tab)!;
+      return { url, title };
+    };
+    const moved = async (work: (page: Page) => Promise<unknown>) => {
+      await use(work, { settle: true, timeoutMs: LONG_MS + TIMEOUT_MS });
+      return where();
+    };
+
+    switch (command.name) {
+      case "start": return { configured: true, headless: !session.launch.headed, stealth: session.launch.stealth === true };
+      case "state load": return typeof command.url === "string" ? where(await tabs.navigate({ ...at, url: command.url })) : { done: true };
+      case "open": {
+        const url = String(command.url);
+        if (command.headers) {
+          session.siteHeaders.set(originOf(url), command.headers as Record<string, string>);
+          await Promise.all(session.context!.pages().map((page) => this.sendSiteHeaders(session, page)));
+        }
+        if (!command.waitUntil || command.waitUntil === "load") return where(await tabs.navigate({ ...at, url }));
+        await use((page) => page.goto(url, { waitUntil: command.waitUntil as "commit", timeout: LONG_MS }), { timeoutMs: LONG_MS + TIMEOUT_MS });
+        return where();
+      }
+      case "back": return moved((page) => page.goBack({ timeout: LONG_MS }));
+      case "forward": return moved((page) => page.goForward({ timeout: LONG_MS }));
+      case "reload": return moved((page) => page.reload({ timeout: LONG_MS }));
+
+      case "click": await noted(tabs.act({ ...at, ...target, kind: "click" })); return { clicked: true };
+      case "fill": await noted(tabs.act({ ...at, ...target, kind: "type", text: String(command.text) })); return { filled: true };
+      case "hover": await noted(tabs.act({ ...at, ...target, kind: "hover" })); return { hovered: true };
+      case "select": await noted(tabs.act({ ...at, ...target, kind: "select", values: command.values as string[] })); return { selected: command.values };
+      case "upload": await noted(tabs.act({ ...at, ...target, kind: "upload", files: command.files as string[] })); return { uploaded: command.files };
+      case "press": await noted(tabs.act({ ...at, kind: "press", key: String(command.key) })); return { pressed: true };
+      case "type": return change((_, element) => element().pressSequentially(String(command.text), { timeout: TIMEOUT_MS }), { typed: true });
+      case "dblclick": return change((_, element) => element().dblclick({ timeout: TIMEOUT_MS }));
+      case "focus": return change((_, element) => element().focus({ timeout: TIMEOUT_MS }), { focused: true });
+      case "check": return change((_, element) => element().check({ timeout: TIMEOUT_MS }));
+      case "uncheck": return change((_, element) => element().uncheck({ timeout: TIMEOUT_MS }));
+      case "keydown": return change((page) => page.keyboard.down(String(command.key)));
+      case "keyup": return change((page) => page.keyboard.up(String(command.key)));
+      case "drag": {
+        const to = command.to as Target;
+        await noted(tabs.use({ ...at, refs: [...refs, ...("ref" in to ? [to.ref] : [])], settle: true }, (page, byRef) => {
+          const find = (end: Target) => "ref" in end ? byRef(end.ref) : page.locator(end.selector);
+          return find(target!).dragTo(find(to), { timeout: TIMEOUT_MS });
+        }));
+        return { dragged: true };
+      }
+      case "scroll": {
+        const direction = command.direction as string;
+        const amount = Number(command.amount);
+        if (direction === "top" || direction === "bottom") await tabs.scroll({ ...at, to: direction });
+        else if (direction === "left" || direction === "right") await use((page) => page.mouse.wheel(direction === "left" ? -amount : amount, 0));
+        else if (amount !== 0) await tabs.scroll({ ...at, by: direction === "up" ? -amount : amount });
+        return { scrolled: true };
+      }
+      case "scrollintoview": return change((_, element) => element().scrollIntoViewIfNeeded({ timeout: TIMEOUT_MS }), { scrolled: true });
+      case "find": return this.find(command, use, change);
+      case "mouse move": return change((page) => page.mouse.move(Number(command.x), Number(command.y)));
+      case "mouse down": return change((page) => page.mouse.down({ button: command.button as "left" }));
+      case "mouse up": return change((page) => page.mouse.up({ button: command.button as "left" }));
+      case "mouse wheel": return change((page) => page.mouse.wheel(Number(command.dx), Number(command.dy)));
+      case "dialog accept": session.answer = { accept: true, text: command.text as string | undefined }; return { done: true };
+      case "dialog dismiss": session.answer = { accept: false }; return { done: true };
+
+      case "snapshot": {
+        const { snapshot = "" } = await tabs.snapshot({ ...at, ...target, limit: LIMIT, interactive: command.interactive === true, depth: command.depth as number | undefined });
+        return { snapshot: refFirst(command.compact ? withoutBareContainers(snapshot) : snapshot) };
+      }
+      case "eval": {
+        const { result } = await tabs.evaluate({ ...at, limit: LIMIT, expression: String(command.script), json: true, timeoutMs: LONG_MS });
+        return result === undefined || result === "undefined" ? { done: true } : { result: JSON.parse(result) };
+      }
+      case "screenshot": {
+        const path = typeof command.path === "string" ? command.path : join(tmpdir(), `z-agent-browser-${session.name}-${Date.now()}.png`);
+        const type = /^\.jpe?g$/i.test(extname(path)) ? "jpeg" as const : "png" as const;
+        await use((page, element) => target ? element().screenshot({ path, type, timeout: LONG_MS }) : page.screenshot({ path, type, fullPage: command.full === true, timeout: LONG_MS }), { timeoutMs: LONG_MS + TIMEOUT_MS });
+        return { path };
+      }
+      case "pdf": {
+        if (session.launch.headed) throw new Error("A PDF needs a headless session: leave out --headed.");
+        await use((page) => page.pdf({ path: String(command.path) }), { timeoutMs: LONG_MS });
+        return { path: command.path };
+      }
+      case "get text": return { text: await use((_, element) => element().evaluate(textIn, undefined, { timeout: TIMEOUT_MS })) };
+      case "get html": return { html: await use((_, element) => element().innerHTML({ timeout: TIMEOUT_MS })) };
+      case "get value": return { value: await use((_, element) => element().inputValue({ timeout: TIMEOUT_MS })) };
+      case "get attr": return { value: await use((_, element) => element().getAttribute(String(command.attribute), { timeout: TIMEOUT_MS })) };
+      case "get box": return { box: await use((_, element) => element().boundingBox({ timeout: TIMEOUT_MS })) };
+      case "get count": return { count: await use((page) => page.locator(String(command.selector)).count()) };
+      case "get url": return { url: (await where()).url };
+      case "get title": return { title: (await where()).title };
+      case "is visible": return { visible: await use((_, element) => element().isVisible()) };
+      case "is enabled": return { enabled: await use((_, element) => element().isEnabled({ timeout: TIMEOUT_MS })) };
+      case "is checked": return { checked: await use((_, element) => element().isChecked({ timeout: TIMEOUT_MS })) };
+      case "console": return { messages: command.clear ? session.messages.splice(0) : session.messages };
+      case "errors": return { errors: (command.clear ? session.errors.splice(0) : session.errors).map((message) => ({ message })) };
+
+      case "wait": return this.wait(session, at, command, target, use);
+
+      case "cookies get": return { cookies: await session.context!.cookies() };
+      case "cookies set": {
+        const cookie = command.cookie as Parameters<BrowserContext["addCookies"]>[0][number];
+        const site = cookie.url || cookie.domain ? {} : { url: String((await where()).url) };
+        if (site.url && !/^https?:/.test(site.url)) throw new Error("Open the cookie's site first, or name it with --url or --domain.");
+        await session.context!.addCookies([{ ...cookie, ...site }]);
+        return { set: true };
+      }
+      case "cookies clear": await session.context!.clearCookies(); return { cleared: true };
+      case "storage": {
+        const { area, op, key, value } = command as unknown as { area: string; op: string; key?: string; value?: string };
+        const result = await use((page) => page.evaluate(({ area, op, key, value }) => {
+          const store = area === "local" ? localStorage : sessionStorage;
+          if (op === "set") store.setItem(key!, value!);
+          else if (op === "clear") store.clear();
+          else return key === undefined ? { ...store } : store.getItem(key);
+        }, { area, op, key, value }));
+        return op === "get" ? { result: result ?? null } : { done: true };
+      }
+      case "network route": {
+        const body = command.body as string | undefined;
+        await session.context!.route(String(command.url), (route) => {
+          if (command.abort) return route.abort();
+          if (body === undefined && command.status === undefined) return route.fallback();
+          return route.fulfill({ status: Number(command.status ?? 200), body: body ?? "", contentType: String(command.contentType ?? (isJson(body) ? "application/json" : "text/plain")) });
+        });
+        return { routed: command.url };
+      }
+      case "network unroute":
+        if (command.url === undefined) await session.context!.unrouteAll({ behavior: "ignoreErrors" });
+        else await session.context!.unroute(String(command.url));
+        return { unrouted: command.url ?? "all" };
+      case "network requests": {
+        const requests = session.requests.filter(({ url }) => !command.filter || url.includes(String(command.filter)));
+        if (command.clear) session.requests.length = 0;
+        return { requests };
+      }
+      case "set viewport": {
+        const viewport = { width: Number(command.width), height: Number(command.height) };
+        await tabs.resize({ ...at, ...viewport });
+        session.viewport = viewport;
+        return viewport;
+      }
+      case "set headers": await session.context!.setExtraHTTPHeaders(command.headers as Record<string, string>); return { set: true };
+      case "set offline": await session.context!.setOffline(command.offline === true); return { offline: command.offline };
+      case "set geo":
+        await session.context!.grantPermissions(["geolocation"]);
+        await session.context!.setGeolocation({ latitude: Number(command.latitude), longitude: Number(command.longitude) });
+        return { set: true };
+      case "set media": return change((page) => page.emulateMedia({ ...(command.dark ? { colorScheme: "dark" } : command.light ? { colorScheme: "light" } : {}), ...(command.reducedMotion ? { reducedMotion: "reduce" } : {}) }), { set: true });
+      case "state save": writePrivate(String(command.path), await session.context!.storageState()); return { path: command.path };
+
+      case "tab list": return { tabs: (await tabs.list({ owner: session.owner })).tabs.map(({ tab: id, title, url }, index) => ({ index, title, url, active: id === session.tab })) };
+      case "tab new": {
+        const opened = await tabs.open({ owner: session.owner, ...(command.url ? { url: String(command.url) } : {}) });
+        session.tab = opened.tab;
+        await this.resize(session);
+        return where(opened);
+      }
+      case "tab switch": case "tab close": {
+        const all = (await tabs.list({ owner: session.owner })).tabs;
+        const chosen = command.index === undefined ? all.find((entry) => entry.tab === tab) : all[Number(command.index)];
+        if (!chosen) throw new Error(`There is no tab ${command.index}. Run tab to list them.`);
+        if (command.name === "tab close") {
+          if (all.length === 1) throw new Error("This is the only tab. To end the session, run close.");
+          await tabs.close({ owner: session.owner, tab: chosen.tab });
+          if (chosen.tab === tab) session.tab = undefined;
+          return where(await this.stateOf(session, await this.current(session)));
+        }
+        session.tab = chosen.tab;
+        await this.resize(session);
+        return where(chosen);
+      }
+      default: throw new Error(`Unhandled command: ${command.name}`);
+    }
+  }
+
+  private async stateOf(session: Session, tab: string): Promise<TabState> {
+    return (await session.engine.tabs.list({ owner: session.owner })).tabs.find((entry) => entry.tab === tab)!;
+  }
+
+  private async wait(session: Session, at: { owner: string; tab: string }, command: Command, target: Target | undefined, use: <T>(work: (page: Page) => Promise<T>, more?: { timeoutMs?: number }) => Promise<T>): Promise<Data> {
+    const timeoutMs = Math.min(Number(command.timeoutMs ?? LONG_MS), LONG_MS);
+    const url = command.url as string | undefined;
+    if (url?.includes("*")) await use((page) => page.waitForURL(url, { timeout: timeoutMs }), { timeoutMs: timeoutMs + TIMEOUT_MS });
+    else if (command.load && command.load !== "networkidle") await use((page) => page.waitForLoadState(command.load as "load", { timeout: timeoutMs }), { timeoutMs: timeoutMs + TIMEOUT_MS });
+    else await session.engine.tabs.wait({ ...at, ...target, timeoutMs, url, text: command.text as string | undefined, expression: command.fn as string | undefined, idle: command.load === "networkidle" });
+    return { waited: true };
+  }
+
+  private async find(command: Command, use: <T>(work: (page: Page) => Promise<T>) => Promise<T>, change: (work: (page: Page) => Promise<unknown>, data?: Data) => Promise<Data>): Promise<Data> {
+    const { by, value, index, action, text, accessibleName: name, exact } = command as unknown as { by: string; value: string; index: number; action: string; text: string; accessibleName?: string; exact: boolean };
+    const locate = (page: Page): Locator => {
+      switch (by) {
+        case "role": return page.getByRole(value as "button", { name, exact });
+        case "text": return page.getByText(value, { exact });
+        case "label": return page.getByLabel(value, { exact });
+        case "placeholder": return page.getByPlaceholder(value, { exact });
+        case "alt": return page.getByAltText(value, { exact });
+        case "title": return page.getByTitle(value, { exact });
+        case "testid": return page.getByTestId(value);
+        default: return page.locator(value).nth(index);
+      }
+    };
+    const timeout = TIMEOUT_MS;
+    if (action === "text") return { text: await use((page) => locate(page).evaluate(textIn, undefined, { timeout })) };
+    return change((page) => {
+      const element = locate(page);
+      switch (action) {
+        case "fill": return element.fill(text, { timeout });
+        case "type": return element.pressSequentially(text, { timeout });
+        case "dblclick": return element.dblclick({ timeout });
+        case "check": return element.check({ timeout });
+        case "uncheck": return element.uncheck({ timeout });
+        case "hover": return element.hover({ timeout });
+        case "focus": return element.focus({ timeout });
+        default: return element.click({ timeout, noWaitAfter: true });
+      }
+    });
+  }
+}
+
+function sameLaunch(open: Launch, wanted: Launch): boolean {
+  const kinds = ["headed", "stealth", "ignoreHttpsErrors", "state", "userAgent", "proxy", "executablePath", "args"] as const;
+  return kinds.every((kind) => JSON.stringify(open[kind]) === JSON.stringify(wanted[kind]));
+}
+
+function contextOptions({ launch, state }: Session, version: string): BrowserContextOptions {
+  const plain = launch.stealth && !launch.headed
+    ? `Mozilla/5.0 (${PLATFORM[process.platform] ?? "X11; Linux x86_64"}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${version.split(".")[0]}.0.0.0 Safari/537.36`
+    : undefined;
+  const userAgent = launch.userAgent ?? plain;
+  return {
+    ...(userAgent ? { userAgent } : {}),
+    ...(launch.proxy ? { proxy: { server: launch.proxy } } : {}),
+    ...(launch.ignoreHttpsErrors ? { ignoreHTTPSErrors: true } : {}),
+    ...(state ? { storageState: state } : {}),
+  };
+}
+
+function textIn(node: Element): string {
+  if (!node.querySelector("script, style, noscript, template")) return node.textContent ?? "";
+  const copy = node.cloneNode(true) as Element;
+  for (const hidden of copy.querySelectorAll("script, style, noscript, template")) hidden.remove();
+  return copy.textContent ?? "";
+}
+
+const BARE = /^\s*- (?:generic|list|listitem|group|paragraph|region|main|banner|navigation|contentinfo|complementary|article|table|rowgroup|row|document)(?: \[[^\]]*\])*:?$/;
+
+function withoutBareContainers(tree: string): string {
+  return tree.split("\n").filter((line) => !BARE.test(line)).join("\n");
+}
+
+const STATES = /((?: \[(?:active|checked(?:=mixed)?|disabled|expanded|level=\d+|pressed(?:=mixed)?|selected)\])*)( \[ref=(?:f\d+)?e\d+\])(?: \[cursor=pointer\])?(?=:|$)/gm;
+
+function refFirst(tree: string): string {
+  return tree.replace(STATES, "$2$1");
+}
+
+function originOf(url: string): string {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return url;
+  }
+}
+
+function isJson(text = ""): boolean {
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function writePrivate(path: string, data: unknown): void {
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  const part = `${path}.${process.pid}.part`;
+  writeFileSync(part, JSON.stringify(data, null, 2), { mode: 0o600 });
+  renameSync(part, path);
+}

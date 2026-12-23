@@ -170,6 +170,28 @@ lines: 1-3
 
 The last 5 revisions of a tab are kept. With an older one, or when most of the page changed, you get the whole page. In your Chrome an element keeps its number while its page stays open, and a number from a page the tab has left is refused. After 20 minutes without a call to the tab, open it again for new numbers and revisions.
 
+### From the shell
+
+The package also installs `z-agent-browser`, which drives the same kind of private Chrome from a shell script:
+
+```bash
+npm install -g @zmerchant/agent-hands
+z-agent-browser open localhost:3000
+z-agent-browser snapshot -i          # - button "Save" [ref=e5]
+z-agent-browser click @e5
+z-agent-browser screenshot page.png
+z-agent-browser close
+```
+
+`--session <name>` gives each test its own browser, with separate cookies and tabs. The first command starts one background process, which ends with the last session; a session also closes after 30 minutes without use. Everything ends with that process, including Chrome.
+
+- `open <url> --headers '{"Authorization":"Bearer …"}'` sends the headers to that site only, also after a redirect to another one.
+- `--persist` keeps a session's logins in `~/.z-agent-browser/sessions/`, readable only by you.
+- `start --stealth` hides the signs of an automated Chrome. `start --headed` shows the window.
+- Dialogs are dismissed as they open, and the command says so. Run `dialog accept` first to accept them.
+
+`z-agent-browser --help` lists every command. It replaces the separate `z-agent-browser` package: uninstall that one first, since both install the same command.
+
 ### Browser via extension (no debug port)
 
 By default the browser surface uses the unpacked MV3 extension when its native-host manifest is installed and reachable. Otherwise it connects to Chrome over the remote-debugging port. The extension path drives your real Chrome profile without a `--remote-debugging-port` launch flag. Install agent-hands globally or use a source checkout. Running the host from `npx` is not supported because its cache path is not stable across updates.

@@ -41,8 +41,10 @@ async function guard(dir, files, temp) {
 }
 
 export class Chrome {
-  constructor({ dir, executablePath, disconnected }) {
+  constructor({ dir, executablePath, headless = true, args = [], disconnected }) {
     this.dir = dir;
+    this.headless = headless;
+    this.args = args;
     this.executablePath = executablePath;
     this.disconnected = disconnected;
     this.browser = null;
@@ -73,9 +75,9 @@ export class Chrome {
       fs.mkdirSync(files, { recursive: true, mode: 0o700 });
       fs.mkdirSync(temp, { mode: 0o700 });
       const own = await chromium.launchPersistentContext(path.join(temp, 'profile'), {
-        headless: true,
+        headless: this.headless,
         artifactsDir: files,
-        args: [`${OWNED}=${files}`],
+        args: [`${OWNED}=${files}`, ...this.args],
         ...(process.platform === 'linux' ? { env: { ...process.env, TMPDIR: temp } } : {}),
         handleSIGINT: false,
         handleSIGTERM: false,
@@ -83,7 +85,8 @@ export class Chrome {
         ...(this.executablePath ? { executablePath: this.executablePath } : { channel: 'chrome' }),
       });
       browser = own.browser();
-      await own.pages()[0]?.close();
+      // Closing its only window can end a visible Chrome.
+      if (this.headless) await own.pages()[0]?.close();
       if (starting.closed) throw new Error('Chrome was closed while it was starting');
       if (!browser.isConnected()) throw new Error('Chrome stopped while it was starting');
     } catch (error) {

@@ -119,7 +119,7 @@ export function showPage(refId: string, { title, url, lines }: PageRead, { histo
   const before = since === undefined ? undefined : history.get(since);
   const landed = { ...options.landed, revision: history.add(lines) };
   if (since === undefined) return fitLines(refId, title, url, lines, { ...options, landed });
-  if (!before) return fitLines(refId, title, url, lines, { ...options, landed: { ...landed, changes: `revision ${oneLine(since).slice(0, 20)} is no longer kept, so this is the whole page` } });
+  if (!before) return fitLines(refId, title, url, lines, { ...options, landed: { ...landed, changes: `revision ${cut(oneLine(since), 20)} is no longer kept, so this is the whole page` } });
   const changes = changesBetween(before, lines);
   if (!changes) return fitLines(refId, title, url, lines, { ...options, landed: { ...landed, changes: `most of the page since ${since}, so this is the whole page` } });
   const count = (sign: string) => changes.filter((change) => change.sign === sign).length;

@@ -8,7 +8,8 @@
   ],
   "main": "dist/index.js",
   "bin": {
-    "agent-hands": "dist/index.js"
+    "agent-hands": "dist/index.js",
+    "z-agent-browser": "dist/shell/main.js"
   },
   "scripts": {
     "build": "tsc",

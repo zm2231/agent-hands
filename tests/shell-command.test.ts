@@ -1,0 +1,234 @@
+import { execFile, spawn } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import http from "node:http";
+import net from "node:net";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { runningVersion } from "../src/version.js";
+
+const main = resolve("dist/shell/main.js");
+type Ran = { code: number; out: string; err: string };
+
+function shell(home = mkdtempSync(join(tmpdir(), "zab-"))) {
+  const inherited = Object.entries(process.env).filter(([name]) => !name.startsWith("AGENT_BROWSER_"));
+  const env = { ...Object.fromEntries(inherited), HOME: home, AGENT_HANDS_BROWSER_DIR: join(home, "run") };
+  const run = (...args: string[]) => new Promise<Ran>((done) => {
+    execFile(process.execPath, [main, ...args], { env, cwd: home }, (error, out, err) => done({ code: error ? Number(error.code) : 0, out: out.trim(), err: err.trim() }));
+  });
+  const ok = async (...args: string[]) => {
+    const ran = await run(...args);
+    if (ran.code !== 0) throw new Error(`${args.join(" ")}: ${ran.err}`);
+    return ran.out;
+  };
+  const socket = join(home, "run", "browser.sock");
+  const processes = () => new Promise<Array<{ pid: number; parent: number; command: string }>>((done, fail) => {
+    execFile("ps", ["-axo", "pid=,ppid=,command="], { maxBuffer: 64 << 20 }, (error, out) => error ? fail(error) : done(out.split("\n").flatMap((line) => {
+      const [, pid, parent, command] = line.match(/^\s*(\d+)\s+(\d+)\s+(.*)$/) ?? [];
+      return pid ? [{ pid: Number(pid), parent: Number(parent), command }] : [];
+    })));
+  });
+  const background = () => new Promise<number[]>((done) => {
+    execFile("lsof", ["-t", socket], (_, out) => done(out.split("\n").filter(Boolean).map(Number)));
+  });
+  const chromeOf = async (pid: number) => (await processes()).filter((entry) => entry.parent === pid).map((entry) => entry.pid);
+  const end = async () => {
+    await run("close", "--all");
+    await vi.waitFor(() => expect(existsSync(socket)).toBe(false), 5_000);
+    rmSync(home, { recursive: true, force: true });
+  };
+  return { home, env, run, ok, socket, background, chromeOf, end };
+}
+
+const gone = (pids: number[]) => vi.waitFor(() => {
+  for (const pid of pids) expect(() => process.kill(pid, 0)).toThrow();
+}, 10_000);
+
+describe.concurrent("the z-agent-browser command", { timeout: 60_000 }, () => {
+  let shop: http.Server;
+  let other: http.Server;
+  let base: string;
+  let away: string;
+  const heard: Array<{ site: string; url: string; token?: string; agent?: string; cookie?: string }> = [];
+
+  beforeAll(async () => {
+    const serve = (site: string, answer: (url: string, response: http.ServerResponse) => void) => new Promise<http.Server>((ready) => {
+      const server = http.createServer((request, response) => {
+        heard.push({ site, url: request.url!, token: request.headers.authorization, agent: request.headers["user-agent"], cookie: request.headers.cookie });
+        answer(request.url!, response);
+      }).listen(0, "127.0.0.1", () => ready(server));
+    });
+    const at = (server: http.Server) => `http://127.0.0.1:${(server.address() as net.AddressInfo).port}`;
+    other = await serve("other", (_, response) => {
+      response.setHeader("access-control-allow-origin", "*");
+      response.end("<title>Other</title>");
+    });
+    away = at(other);
+    shop = await serve("shop", (url, response) => {
+      if (url === "/leave") return void response.writeHead(302, { location: `${away}/landed` }).end();
+      if (url === "/login") response.setHeader("set-cookie", "sid=42; Max-Age=3600");
+      response.setHeader("content-type", "text/html");
+      response.end(`<title>Shop</title><label>Name <input id="name"></label><button onclick="out.textContent = 'Bought ' + document.getElementById('name').value; console.log('sold')">Buy</button>
+        <button onclick="out.textContent = String(confirm('Sure?'))">Ask</button><a href="${away}/popup" target="_blank">More</a><p id="out">Nothing</p><div><p>Bare</p></div>`);
+    });
+    base = at(shop);
+  });
+
+  afterAll(() => {
+    for (const server of [shop, other]) {
+      server.closeAllConnections();
+      server.close();
+    }
+  });
+
+  it("tests a page from open to close and leaves nothing running", async () => {
+    const { home, ok, run, background, chromeOf, end } = shell();
+    expect(await ok("status")).toBe("○ Browser not running");
+    expect(existsSync(join(home, "run"))).toBe(false);
+    expect((await run("snapshot")).err).toContain("Start with: z-agent-browser open <url>");
+    expect(await ok("open", base)).toBe(`✓ Shop\n  ${base}/`);
+    const [server] = await background();
+    const chrome = await chromeOf(server);
+    expect(chrome.length).toBeGreaterThan(0);
+
+    const tree = await ok("snapshot", "-i");
+    const ref = (name: string) => `@${tree.match(new RegExp(`"${name}".*\\[ref=(e\\d+)\\]`))![1]}`;
+    expect(tree).not.toContain("Bare");
+    await ok("fill", ref("Name"), "tea");
+    await ok("click", ref("Buy"));
+    expect(await ok("get", "text", "#out")).toBe("Bought tea");
+    expect(await ok("snapshot", "-i")).toMatch(/- button "Buy" \[ref=e\d+\] \[active\]\n/);
+    expect(await ok("eval", "({ a: [1] })")).toBe(JSON.stringify({ a: [1] }, null, 2));
+    expect(await ok("console")).toBe("[log] sold");
+    expect(await ok("--json", "get", "title")).toBe('{"success":true,"data":{"title":"Shop"}}');
+    expect(await ok("screenshot", "shot.png")).toBe(`✓ Screenshot saved to ${join(realpathSync(home), "shot.png")}`);
+    expect(readFileSync(join(home, "shot.png")).subarray(1, 4).toString()).toBe("PNG");
+    expect(await run("get", "value", "#nope")).toMatchObject({ code: 1, err: '✗ Nothing on the page matches "#nope".' });
+
+    expect(await run("click", ref("Ask"))).toMatchObject({ code: 0, err: expect.stringContaining('The page showed confirm "Sure?", which was dismissed.') });
+    await ok("dialog", "accept");
+    await ok("click", ref("Ask"));
+    expect(await ok("get", "text", "#out")).toBe("true");
+
+    expect((await run("click", ref("More"))).err).toContain("Switch to it with: tab 1");
+    expect(await ok("get", "title")).toBe("Shop");
+    expect(await ok("tab", "1")).toContain("✓ Other");
+    await ok("tab", "close");
+    expect(await ok("tab")).toBe(`→ [0] Shop - ${base}/`);
+
+    expect(await ok("close")).toBe("✓ Browser closed");
+    await gone([server, ...chrome]);
+    await end();
+  });
+
+  it("sends --headers to that site only, through redirects, new tabs and routes", async () => {
+    const { ok, end } = shell();
+    await ok("network", "route", "**/faked", "--body", '{"a":1}');
+    await ok("--headers", '{"Authorization":"Bearer t"}', "open", `${base}/start`);
+    await ok("eval", `fetch(${JSON.stringify(`${away}/cross`)}).then((r) => r.status)`);
+    expect(await ok("eval", `fetch("/faked").then((r) => r.json())`)).toBe(JSON.stringify({ a: 1 }, null, 2));
+    await ok("open", `${base}/leave`);
+    await ok("tab", "new", `${base}/second`);
+    const tokens = Object.fromEntries(heard.map(({ url, token }) => [url, token]));
+    expect(tokens).toMatchObject({ "/start": "Bearer t", "/leave": "Bearer t", "/second": "Bearer t" });
+    expect(heard.filter(({ site, token }) => site === "other" && token)).toEqual([]);
+    expect(tokens).toHaveProperty("/landed");
+    expect(tokens).not.toHaveProperty("/faked");
+    await end();
+  });
+
+  it("keeps sessions apart, and keeps logins only when asked", async () => {
+    const { home, ok, end } = shell();
+    await Promise.all([ok("--session", "a", "--persist", "open", `${base}/login`), ok("--session", "b", "open", base)]);
+    expect(await ok("--session", "b", "cookies")).toBe("No cookies");
+    expect(await ok("--session", "a", "cookies")).toBe("sid=42");
+    await ok("close", "--all");
+    const saved = join(home, ".z-agent-browser", "sessions", "a.json");
+    expect(statSync(saved).mode & 0o777).toBe(0o600);
+    expect(readdirSync(join(home, ".z-agent-browser", "sessions"))).toEqual(["a.json"]);
+    await ok("--session", "a", "--persist", "open", base);
+    expect(await ok("--session", "a", "cookies")).toBe("sid=42");
+    await end();
+  });
+
+  it("looks like an ordinary Chrome with --stealth, and says when a flag comes too late", async () => {
+    const { ok, run, end } = shell();
+    expect(await ok("start", "--stealth")).toBe("✓ Browser started (headless + stealth)");
+    await ok("open", `${base}/plain`);
+    expect(await ok("eval", "navigator.webdriver")).toBe("false");
+    expect(heard.find(({ url }) => url === "/plain")!.agent).toMatch(/ Chrome\/\d+\.0\.0\.0 /);
+    expect((await run("--proxy", "http://127.0.0.1:1", "open", base)).err).toContain('proxy had no effect: session "default" is already open');
+    await end();
+  });
+
+  it("starts one background process however many commands come at once", async () => {
+    const { ok, background, end } = shell();
+    await Promise.all(["a", "b", "c", "d"].map((name) => ok("--session", name, "open", base)));
+    expect(await background()).toHaveLength(1);
+    expect((await ok("session", "list")).split("\n")).toHaveLength(4);
+    await end();
+  });
+
+  it("recovers from a killed background process, and closes Chrome when told to stop", async () => {
+    const { ok, socket, background, chromeOf, end } = shell();
+    for (const signal of ["SIGKILL", "SIGTERM"] as const) {
+      await ok("open", base);
+      const [server] = await background();
+      const chrome = await chromeOf(server);
+      process.kill(server, signal);
+      await gone([server, ...chrome]);
+      expect(existsSync(socket)).toBe(signal === "SIGKILL");
+    }
+    await ok("open", base);
+    await end();
+  });
+
+  it("does not talk to another version's background process, except to close it", async () => {
+    const { home, run, socket } = shell();
+    mkdirSync(join(home, "run"));
+    const got: string[] = [];
+    const old = net.createServer((client) => {
+      client.write('{"hello":"0.0.1"}\n');
+      client.on("error", () => {});
+      client.on("data", (line) => {
+        got.push(JSON.parse(String(line)).command.name);
+        client.end('{"data":{"closed":true},"notes":[]}\n');
+      });
+    });
+    await new Promise<void>((ready) => old.listen(socket, ready));
+    expect((await run("open", base)).err).toBe(`✗ Sessions opened by version 0.0.1 are still running, and this is ${runningVersion()}. End them all with: z-agent-browser close --all`);
+    expect((await run("close", "--all")).out).toBe("✓ Browser closed");
+    expect(got).toEqual(["close"]);
+    await new Promise((closed) => old.close(closed));
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  it("survives a reader that stops early", async () => {
+    const { env, home, ok, end } = shell();
+    writeFileSync(join(home, "long.html"), `<p>${"word ".repeat(100_000)}</p>`);
+    await ok("open", `file://${join(home, "long.html")}`);
+    const piped = spawn("/bin/sh", ["-c", `"${process.execPath}" "${main}" get text p | head -c 10; "${process.execPath}" "${main}" get count p`], { env });
+    let out = "";
+    let err = "";
+    piped.stdout.on("data", (chunk) => { out += chunk; });
+    piped.stderr.on("data", (chunk) => { err += chunk; });
+    await new Promise((closed) => piped.on("close", closed));
+    expect({ out: out.trim(), err }).toEqual({ out: "word word 1", err: "" });
+    await end();
+  });
+});
+
+describe("a session left alone", { timeout: 30_000 }, () => {
+  it("closes itself after its idle time, and not during a command", async () => {
+    const { Sessions } = await import("../src/shell/sessions.js");
+    let emptied = 0;
+    const sessions = new Sessions({ idleMs: 300, emptied: () => { emptied++; } });
+    const run = (command: { name: string; [field: string]: unknown }) => sessions.run("idle", {}, command);
+    await run({ name: "open", url: "data:text/html,<title>x</title>" });
+    await run({ name: "eval", script: "new Promise((done) => setTimeout(done, 700))" });
+    expect((await run({ name: "status" })).data.launched).toBe(true);
+    await vi.waitFor(() => expect(sessions.empty).toBe(true), 5_000);
+    expect(emptied).toBeGreaterThan(0);
+    await expect(run({ name: "get title" })).rejects.toThrow("Sessions close after 30 minutes without use");
+  });
+});
