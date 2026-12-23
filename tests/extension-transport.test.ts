@@ -1,10 +1,10 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createServer, type Socket } from "node:net";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createExtensionConnection } from "../src/browser/cdp/extension.js";
-import { selectRootConnection } from "../src/browser/surface.js";
+import { closeBrowserConnection, ensureRoot, selectRootConnection } from "../src/browser/surface.js";
 
 function frame(value: unknown): Buffer {
   const body = Buffer.from(JSON.stringify(value));
@@ -38,6 +38,39 @@ describe("extension broker transport", () => {
     else process.env.AGENT_HANDS_BROWSER_BROKER_SOCKET = prior;
     if (priorControllerDirectory === undefined) delete process.env.AGENT_HANDS_BROWSER_CONTROLLER_DIR;
     else process.env.AGENT_HANDS_BROWSER_CONTROLLER_DIR = priorControllerDirectory;
+  });
+
+  it.each(["stop", "broker exit"])("closes once without an unhandled rejection after %s", async (cause) => {
+    const directory = await mkdtemp(join(tmpdir(), "agent-hands-broker-"));
+    const path = join(directory, "broker.sock");
+    const controllers = join(directory, "controllers");
+    process.env.AGENT_HANDS_BROWSER_BROKER_SOCKET = path;
+    process.env.AGENT_HANDS_BROWSER_CONTROLLER_DIR = controllers;
+    cleanups.push(() => rm(directory, { recursive: true, force: true }));
+    const sockets: Socket[] = [];
+    const server = createServer((socket) => {
+      sockets.push(socket);
+      frames(socket, (message) => { if (message.kind === "auth") socket.write(frame({ kind: "auth", controllerId: message.controllerId, ok: true })); });
+    });
+    cleanups.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
+    await new Promise<void>((resolve) => server.listen(path, resolve));
+    const rejections: unknown[] = [];
+    const onRejection = (error: unknown) => { rejections.push(error); };
+    process.on("unhandledRejection", onRejection);
+    cleanups.push(() => { process.off("unhandledRejection", onRejection); });
+    const client = await ensureRoot(async (signal) => {
+      const connection = await createExtensionConnection(1_000, signal);
+      return { client: connection.client, extensionConnection: connection };
+    });
+    const disconnected = new Promise<void>((resolve) => client.on("close", () => resolve()));
+
+    if (cause === "stop") await closeBrowserConnection();
+    else sockets[0].end();
+    await disconnected;
+    await vi.waitFor(async () => expect(await readdir(controllers)).toEqual([]));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    expect(rejections).toEqual([]);
   });
 
   it("routes two controllers independently and releases only the closing controller", async () => {

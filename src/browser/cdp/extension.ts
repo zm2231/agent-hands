@@ -233,16 +233,19 @@ export async function createExtensionConnection(timeoutMs = CONNECTION_TIMEOUT_M
     attempt();
     });
     const transport = new ExtensionTransport(socket, controllerId);
+    let closing: Promise<void> | undefined;
+    const disconnect = async () => {
+      if (socket.writable) {
+        await new Promise<void>((resolve) => {
+          socket.once("close", resolve);
+          socket.end(encode({ kind: "control", op: "disconnect", controllerId }), resolve);
+        });
+      }
+      await removeControllerToken(controllerId);
+    };
     return {
       client: createCDPClient(transport),
-      async close() {
-        try {
-          await new Promise<void>((resolve, reject) => socket.write(encode({ kind: "control", op: "disconnect", controllerId }), (error) => error ? reject(error) : resolve()));
-          await new Promise<void>((resolve) => socket.end(resolve));
-        } finally {
-          await removeControllerToken(controllerId);
-        }
-      },
+      close: () => closing ??= disconnect(),
     };
   } catch (error) {
     socket?.destroy();

@@ -180,7 +180,10 @@ async function getPages(cdp: CDPClient): Promise<Array<{ targetId: string; title
     .map((t: any) => ({ targetId: t.targetId, title: t.title ?? "", url: t.url ?? "" }));
 }
 
-function computeRefId(targetId: string, allTargetIds: string[]): string {
+const EXTENSION_TAB_ID = /^\d+$/;
+
+export function computeRefId(targetId: string, allTargetIds: string[]): string {
+  if (EXTENSION_TAB_ID.test(targetId)) return targetId;
   let len = MIN_TARGET_PREFIX_LENGTH;
   while (len < targetId.length) {
     const prefix = targetId.slice(0, len);
@@ -190,10 +193,10 @@ function computeRefId(targetId: string, allTargetIds: string[]): string {
   return targetId.slice(0, len);
 }
 
-function resolveTargetId(refId: string, pages: Array<{ targetId: string }>): string {
+export function resolveTargetId(refId: string, pages: Array<{ targetId: string }>): string {
   const exact = pages.find((p) => p.targetId === refId);
   if (exact) return exact.targetId;
-  const matches = pages.filter((p) => p.targetId.startsWith(refId));
+  const matches = pages.filter((p) => !EXTENSION_TAB_ID.test(p.targetId) && p.targetId.startsWith(refId));
   if (matches.length === 0) throw new Error(`No target matching prefix ${refId}. Call tabs to see open tabs.`);
   if (matches.length > 1) throw new Error(`Ambiguous prefix ${refId}. Use more characters.`);
   return matches[0].targetId;

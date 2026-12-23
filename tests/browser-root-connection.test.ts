@@ -4,7 +4,7 @@ import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { closeBrowserConnection, createBrowserSurface, ensureRoot } from "../src/browser/surface.js";
+import { closeBrowserConnection, computeRefId, createBrowserSurface, ensureRoot, resolveTargetId } from "../src/browser/surface.js";
 import { createFakeCDP } from "./fake-cdp.js";
 
 afterEach(closeBrowserConnection);
@@ -139,4 +139,13 @@ describe("stopping a pending connection", () => {
 
     expect(await readdir(controllers)).toEqual([]);
   }, 20_000);
+});
+
+describe("extension tab ids", () => {
+  it("stay valid when neighbouring tabs open, and never resolve to a neighbour", () => {
+    const ref = computeRefId("856746045", ["856746045"]);
+    expect(resolveTargetId(ref, [{ targetId: "856746045" }, { targetId: "856746046" }])).toBe("856746045");
+    expect(() => resolveTargetId("85674604", [{ targetId: "856746046" }])).toThrow("No target matching");
+    expect(() => resolveTargetId("85674604", [{ targetId: "856746046" }, { targetId: "856746047" }])).toThrow("No target matching");
+  });
 });

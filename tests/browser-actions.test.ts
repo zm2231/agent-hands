@@ -130,6 +130,18 @@ describe("close action", () => {
     await expect(closeTabAction(cdp, "s1", async () => true, 20, 1)).rejects.toThrow("leave-page prompt");
   });
 
+  it("leaves Chrome's error page first when it refuses to close", async () => {
+    const cdp = createFakeCDP([{ method: "Page.close", error: { code: -32000, message: "Not attached to an active page" } }]);
+    const sent: string[] = [];
+    const send = cdp.send.bind(cdp);
+    cdp.send = async (method, params, sessionId) => {
+      sent.push(method);
+      return send(method, params, sessionId);
+    };
+    expect(await closeTabAction(cdp, "s1", async () => false)).toBe("Tab closed.");
+    expect(sent).toEqual(["Page.close", "Page.navigate", "Page.close"]);
+  });
+
   it("propagates a failed Page.close", async () => {
     const cdp = createFakeCDP([{ method: "Page.close", error: { code: -32000, message: "Target closed" } }]);
     await expect(closeTabAction(cdp, "s1", async () => false)).rejects.toThrow("Target closed");
