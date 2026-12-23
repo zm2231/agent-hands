@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
-import { createServer } from "node:net";
+import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -86,6 +86,26 @@ describe("stopping a pending connection", () => {
     expect(Date.now() - began).toBeLessThan(1_000);
     expect((await starting).isError).toBe(true);
     expect(await readdir(controllers)).toEqual([]);
+  });
+
+  it("stop ends a handshake the broker never answers", async () => {
+    const { controllers, env } = await pendingEnv();
+    for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
+    const sockets: Socket[] = [];
+    const silent = createServer((socket) => { sockets.push(socket); });
+    await new Promise<void>((resolve) => silent.listen(env.AGENT_HANDS_BROWSER_BROKER_SOCKET, resolve));
+    const starting = ensureRoot();
+    const rejected = expect(starting).rejects.toThrow("stopped while it was starting");
+    await vi.waitFor(() => expect(sockets).toHaveLength(1));
+    const hungUp = new Promise((resolve) => sockets[0].once("close", resolve));
+    sockets[0].resume();
+
+    await closeBrowserConnection();
+
+    await rejected;
+    await hungUp;
+    expect(await readdir(controllers)).toEqual([]);
+    await new Promise((resolve) => silent.close(resolve));
   });
 
   it("ends a remote-debugging connection Chrome has not answered", async () => {
