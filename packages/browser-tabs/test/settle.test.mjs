@@ -2,6 +2,25 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { open, ref } from './support.mjs';
 
+test('data a page requests has arrived when an action returns', { timeout: 30_000 }, async t => {
+  const list = "<p id=out>Loading</p><script>const load = () => fetch('/data').then(r => r.text()).then(text => { out.textContent = text; });";
+  const { run, url } = await open(t, {
+    '/': `${list}</script><button onclick="load()">Refresh</button>`,
+    '/list': `${list} load();</script>`,
+    '/data': (request, response) => setTimeout(() => response.end('three items'), 500),
+    '/poll': "<p>ready</p><script>fetch('/never')</script><button onclick=\"document.title = 'hit'\">Hit</button>",
+    '/never': () => {},
+  });
+  const { snapshot } = await run('snapshot');
+  await run('act', { kind: 'click', ref: ref(snapshot, '"Refresh"') });
+  assert.match((await run('text')).text, /three items/);
+  await run('navigate', { url: `${url}/list` });
+  assert.match((await run('text')).text, /three items/);
+  const began = Date.now();
+  await run('navigate', { url: `${url}/poll` });
+  assert.ok(Date.now() - began < 4000);
+});
+
 test('a click that navigates can be read straight away, 100 times out of 100', { timeout: 60_000 }, async t => {
   const page = (n, how) => `<title>Page ${n}</title><p>on page ${n}</p>${how}`;
   let hits = 0;

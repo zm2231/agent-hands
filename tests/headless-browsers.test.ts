@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
@@ -15,6 +16,7 @@ const PAGE = `<title>Shop</title><h1>Shop</h1>
 <a href="/next">Next page</a><p id="out">Nothing yet</p>`;
 
 let server: http.Server;
+const home = mkdtempSync(join(tmpdir(), "headless-home-"));
 let base: string;
 
 beforeAll(async () => {
@@ -30,14 +32,18 @@ beforeAll(async () => {
   base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
 });
 
-afterAll(() => { server.closeAllConnections(); server.close(); });
+afterAll(() => {
+  server.closeAllConnections();
+  server.close();
+  rmSync(home, { recursive: true, force: true });
+});
 
 async function connect(env: Record<string, string> = {}) {
   const client = new Client({ name: "test", version: "1" });
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: ["dist/index.js"],
-    env: { ...process.env as Record<string, string>, AGENT_HANDS_SURFACES: "browser", AGENT_HANDS_BROWSER_TRANSPORT: "tcp", CDP_PORT: "1", HOME: "/nonexistent", ...env },
+    env: { ...process.env as Record<string, string>, AGENT_HANDS_SURFACES: "browser", AGENT_HANDS_BROWSER_TRANSPORT: "tcp", CDP_PORT: "1", HOME: home, XDG_CONFIG_HOME: home, ...env },
   });
   await client.connect(transport);
   const call = async (args: Record<string, unknown>) => {
@@ -149,11 +155,42 @@ describe("named headless browsers", () => {
     await browsers.closeAll();
   }, 60_000);
 
+  it("keeps no name whose only opens failed", async () => {
+    const browsers = new HeadlessBrowsers({ executablePath: "/nowhere/chrome" });
+    const opens = await Promise.allSettled(["a", "a", "b"].map((name) => browsers.open(name, { url: base })));
+    expect(opens.map(({ status }) => status)).toEqual(["rejected", "rejected", "rejected"]);
+    expect(browsers.list()).toEqual([]);
+  }, 60_000);
+
+  it("leaves headless browsers open when the user's Chrome connection is stopped", async () => {
+    const { ok, close } = await connect();
+    expect(await ok({ action: "start", browser: "qa" })).toContain("open a page in it");
+    const ref_id = refOf(await ok({ action: "open", browser: "qa", url: base }));
+    await ok({ action: "stop" });
+    expect(await ok({ action: "open", ref_id })).toContain("title: Shop");
+    await close();
+  }, 60_000);
+
+  it.each(["stop", "SIGTERM", "SIGKILL", "disconnect"])("leaves nothing behind after %s while Chrome is starting", async (end) => {
+    const dir = mkdtempSync(join(tmpdir(), "headless-start-"));
+    const { ok, close, pid } = await connect({ TMPDIR: dir });
+    const opening = ok({ action: "open", browser: "qa", url: base }).then(() => "opened", () => "failed");
+    await expect.poll(() => readdirSync(dir).some((name) => name.startsWith("agent-hands-browsers")), { timeout: 5000, interval: 5 }).toBe(true);
+    if (end === "stop") await ok({ action: "stop", browser: "qa" });
+    else if (end !== "disconnect") process.kill(pid, end as NodeJS.Signals);
+    if (end !== "stop") await close();
+    expect(await opening).toBe("failed");
+    await expect.poll(() => readdirSync(dir).filter((name) => /playwright|agent-hands-browsers|com.google|^bt-/.test(name)), { timeout: 10_000 }).toEqual([]);
+    expect(execFileSync("ps", ["-axww", "-o", "args="], { encoding: "utf8" })).not.toContain(`--browser-tabs-files=${dir}`);
+    if (end === "stop") await close();
+    rmSync(dir, { recursive: true });
+  }, 60_000);
+
   it.each(["SIGTERM", "SIGKILL", "disconnect"])("leaves no Chrome or folder behind after %s", async (end) => {
     const dir = mkdtempSync(join(tmpdir(), "headless-end-"));
     const { ok, close, pid } = await connect({ TMPDIR: dir });
     await ok({ action: "open", browser: "qa", url: base });
-    const folders = () => readdirSync(dir).filter((name) => /playwright|agent-hands-browsers/.test(name));
+    const folders = () => readdirSync(dir).filter((name) => /playwright|agent-hands-browsers|com.google|^bt-/.test(name));
     expect(folders().length).toBeGreaterThan(1);
     if (end !== "disconnect") process.kill(pid, end as NodeJS.Signals);
     await close();

@@ -44,6 +44,7 @@ const USER_FIELDS: Record<string, Set<string>> = {
 };
 
 const HEADLESS_FIELDS: Record<string, Set<string>> = {
+  start: new Set(["browser"]),
   tabs: new Set(["browser", "offset"]),
   open: new Set(["browser", "ref_id", "url", "lineno", "response_length"]),
   find: new Set(["ref_id", "pattern", "lineno", "response_length"]),
@@ -340,6 +341,7 @@ async function handleHeadless(action: string, fields: Record<string, unknown>): 
     if (action === "open" && fields.url) throw new Error("To open a url in this tab use navigate. To open another tab use open with browser and url.");
     return headless.run(action, refId!, fields);
   }
+  if (action === "start") return { result: `Nothing to start: a headless browser starts when you open a page in it, with {"action":"open","browser":"${browser}","url":"..."}.` };
   if (action === "tabs") return headless.tabs(browser, Math.max(0, (fields.offset as number) ?? 0));
   if (action === "stop") {
     if (!headless.list().includes(browser)) throw new Error(`No headless browser named "${browser}" is open.`);
@@ -389,8 +391,8 @@ async function handleSingleAction(
   }
 
   if (action === "stop" && !fields.ref_id) {
-    await closeBrowsers();
-    return { result: "All tab bridges and headless browsers closed." };
+    await closeBrowserConnection();
+    return { result: "All tab bridges closed." };
   }
 
   // All remaining actions need CDP.

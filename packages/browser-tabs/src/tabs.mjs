@@ -328,11 +328,13 @@ export class Tabs {
     }
   }
 
-  // Runs an action, then waits until the page it leads to has loaded, or until
-  // the DOM has been still for QUIET_MS. Reports whether that came within SETTLE_MS.
+  // Runs an action, then waits until the page it leads to has loaded, the data
+  // it asked for has arrived and the DOM has been still for QUIET_MS. Reports
+  // whether that came within SETTLE_MS.
   async settled(tab, run) {
     const { page } = tab;
     let loading = null;
+    const fetching = new Set();
     const own = request => {
       try {
         return request.isNavigationRequest() && request.frame() === page.mainFrame();
@@ -340,23 +342,31 @@ export class Tabs {
         return false;
       }
     };
-    const started = request => { if (own(request)) loading = request; };
-    const ended = request => { if (request === loading) loading = null; };
+    const started = request => {
+      if (own(request)) {
+        loading = request;
+        fetching.clear();
+      } else if (['fetch', 'xhr'].includes(request.resourceType())) fetching.add(request);
+    };
+    const ended = request => {
+      fetching.delete(request);
+      if (request === loading) loading = null;
+    };
     const answered = response => { if ([204, 205].includes(response.status())) ended(response.request()); };
     const loaded = () => { loading = null; };
-    const listeners = { request: started, requestfailed: ended, response: answered, load: loaded };
+    const listeners = { request: started, requestfailed: ended, requestfinished: request => fetching.delete(request), response: answered, load: loaded };
     for (const [event, listener] of Object.entries(listeners)) page.on(event, listener);
     try {
       await run();
       const deadline = Date.now() + SETTLE_MS;
       while (Date.now() < deadline && !page.isClosed()) {
-        if (loading) {
+        if (loading || fetching.size > 0) {
           await new Promise(resolve => setTimeout(resolve, SETTLE_POLL_MS));
           continue;
         }
         const maxMs = Math.max(deadline - Date.now(), 1);
         const quiet = await within(page.evaluate(quietIn, { quietMs: QUIET_MS, maxMs }), maxMs, 'still changing').catch(() => false);
-        if (quiet && !loading) return true;
+        if (quiet && !loading && fetching.size === 0) return true;
       }
       return false;
     } finally {
@@ -366,7 +376,7 @@ export class Tabs {
 
   async goto(tab, url) {
     try {
-      await this.guarded(tab, () => tab.page.goto(url, { timeout: NAVIGATE_TIMEOUT_MS }), NAVIGATE_TIMEOUT_MS + RESPOND_MS);
+      await this.guarded(tab, () => this.settled(tab, () => tab.page.goto(url, { timeout: NAVIGATE_TIMEOUT_MS })), NAVIGATE_TIMEOUT_MS + RESPOND_MS + SETTLE_MS);
     } catch (error) {
       if (tab.gone) throw this.lost(tab);
       throw failure('navigation_failed', error.message.split('\n')[0]);
@@ -720,7 +730,10 @@ export class Tabs {
         else throw failure('invalid', 'wait needs text, ref, selector, expression, url, idle or ms');
       }, timeout + RESPOND_MS);
     } catch (error) {
-      if (error.name === 'TimeoutError') throw failure('timeout', error.message.split('\n')[0]);
+      if (error.name === 'TimeoutError') {
+        const [sought, value] = ['text', 'ref', 'selector', 'expression', 'url'].map(name => [name, params[name]]).find(([, given]) => given) ?? ['network', 'idle'];
+        throw failure('timeout', `waited ${timeout} ms for ${sought} ${clipText(JSON.stringify(value), MESSAGE_BYTES)}, which did not come`);
+      }
       throw this.explain(tab, error);
     }
     return this.describe(tab);

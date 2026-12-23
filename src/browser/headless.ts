@@ -1,6 +1,7 @@
 // Named headless browsers: one Chrome per agent-hands process, private cookies and tabs per name.
 
-import { mkdtempSync, rmSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { rmSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,7 +20,7 @@ const RESERVED = new Set(["user", "chrome", "default"]);
 type Fields = Record<string, unknown>;
 type Result = Record<string, unknown> | string;
 type Engine = { chrome: Chrome; tabs: Tabs; dir: string };
-type Entry = { calls: number; timer?: ReturnType<typeof setTimeout> };
+type Entry = { calls: number; opened: boolean; timer?: ReturnType<typeof setTimeout> };
 
 export const HEADLESS_HINT =
   'For a page that needs no login, you can open a private headless browser instead: {"action":"open","browser":"qa","url":"..."}.';
@@ -61,16 +62,16 @@ export class HeadlessBrowsers {
 
   async open(name: string, fields: Fields): Promise<Result> {
     checkName(name);
-    const isNew = this.enter(name);
+    const entry = this.enter(name);
     return this.use(name, async (tabs) => {
       let tab: string | undefined;
       try {
         ({ tab } = await tabs.open({ owner: name }));
         await tabs.navigate({ owner: name, tab, url: String(fields.url) });
+        entry.opened = true;
         return await this.page(tabs, name, tab, fields);
       } catch (error) {
         if (tab) await tabs.close({ owner: name, tab }).catch(() => {});
-        if (isNew && this.names.get(name)?.calls === 1 && (await tabs.list({ owner: name })).tabs.length === 0) await this.close(name);
         throw error;
       }
     });
@@ -109,16 +110,18 @@ export class HeadlessBrowsers {
     await Promise.all(this.list().map((name) => this.close(name)));
   }
 
-  private enter(name: string): boolean {
-    if (this.names.has(name)) return false;
-    this.names.set(name, { calls: 0 });
+  private enter(name: string): Entry {
+    const known = this.names.get(name);
+    if (known) return known;
+    const entry: Entry = { calls: 0, opened: false };
+    this.names.set(name, entry);
     this.ended.delete(name);
-    return true;
+    return entry;
   }
 
   private started(): Engine {
     if (this.engine) return this.engine;
-    const dir = mkdtempSync(join(tmpdir(), "agent-hands-browsers-"));
+    const dir = join(tmpdir(), `agent-hands-browsers-${randomUUID()}`);
     const chrome = new Chrome({
       dir,
       executablePath: this.options.executablePath,
@@ -150,7 +153,10 @@ export class HeadlessBrowsers {
       return await work(this.started().tabs);
     } finally {
       entry.calls--;
-      if (entry.calls === 0 && this.names.get(name) === entry) this.rest(name, entry);
+      if (entry.calls === 0 && this.names.get(name) === entry) {
+        if (entry.opened) this.rest(name, entry);
+        else await this.close(name);
+      }
     }
   }
 

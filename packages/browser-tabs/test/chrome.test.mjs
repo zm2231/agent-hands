@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -29,7 +29,7 @@ function folder(t) {
   return path.join(root, 'browsers');
 }
 
-for (const end of ['SIGKILL', 'abort', 'exit', 'close']) {
+for (const end of ['SIGKILL', 'both', 'abort', 'exit', 'close']) {
   test(`Chrome and its folders go when the owner ends by ${end}`, async t => {
     const dir = folder(t);
     const owner = spawn(process.execPath, [new URL('owner.mjs', import.meta.url).pathname, dir, end], { stdio: ['ignore', 'pipe', 'inherit'] });
@@ -44,6 +44,41 @@ for (const end of ['SIGKILL', 'abort', 'exit', 'close']) {
     assert.deepEqual(fs.existsSync(dir) ? fs.readdirSync(dir).filter(name => name.startsWith('chrome-')) : [], []);
   });
 }
+
+const running = dir => execFileSync('ps', ['-axww', '-o', 'args='], { encoding: 'utf8' }).split('\n').filter(args => args.includes(`--browser-tabs-files=${dir}`));
+
+test('an owner killed at any moment of a launch leaves nothing behind', async t => {
+  await Promise.all([0, 20, 40, 80, 120, 180, 260, 400].map(async delay => {
+    const dir = folder(t);
+    const temp = path.dirname(dir);
+    const owner = spawn(process.execPath, [new URL('owner.mjs', import.meta.url).pathname, dir, 'launching'], { stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, TMPDIR: temp } });
+    await new Promise(resolve => owner.stdout.once('data', resolve));
+    await new Promise(resolve => setTimeout(resolve, delay));
+    owner.kill('SIGKILL');
+    await new Promise(resolve => setTimeout(resolve, 3000));
+    assert.deepEqual(running(dir), [], `Chrome is left after ${delay} ms`);
+    const left = fs.readdirSync(temp).filter(name => !name.startsWith('.') && fs.readdirSync(path.join(temp, name)).length > 0);
+    assert.deepEqual(left, [], `files are left after ${delay} ms`);
+    assert.equal(fs.existsSync(dir), false, `the browser folder is left after ${delay} ms`);
+  }));
+});
+
+test('closing during a launch ends that Chrome, and the next launch works', async t => {
+  const dir = folder(t);
+  const chrome = new Chrome({ dir, executablePath });
+  t.after(() => chrome.close());
+  for (const delay of [0, 50, 150]) {
+    const launch = chrome.launch();
+    const ended = delay === 0 ? assert.rejects(launch, /closed while it was starting/) : launch.catch(() => {});
+    await new Promise(resolve => setTimeout(resolve, delay));
+    await chrome.close();
+    await ended;
+    assert.deepEqual(running(dir), []);
+    assert.equal(chrome.browser, null);
+  }
+  await Promise.all([chrome.launch(), chrome.launch()]);
+  assert.equal(running(dir).length, 1);
+});
 
 test('closing one Chrome leaves the next one and its tabs alone', async t => {
   const dir = folder(t);
