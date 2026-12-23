@@ -73,7 +73,7 @@ describe.concurrent("the z-agent-browser command", { timeout: 60_000 }, () => {
       if (url === "/form") {
         response.writeHead(200, { "content-type": "text/html", "set-cookie": "sid=42" });
         return void response.end(`<title>Form</title><button>Open</button><section aria-label="Folder"><button onclick="opened.textContent = 'in Folder'">Open</button></section><p id="opened"></p>
-          <label>Email <input id="email"></label><input type="file"><button data-testid="save" onclick="setTimeout(() => { note.textContent = 'Saved'; history.pushState(0, '', '/done') }, 300)">Save</button><p id="note"></p>`);
+          <label>Email <input id="email"></label><input type="file"><button data-testid="save" onclick="saves.textContent += 'x'">Save changes</button><p id="saves"></p><p hidden>Saved</p><p id="note"></p>`);
       }
       if (url === "/leave") return void response.writeHead(302, { location: `${away}/landed` }).end();
       if (url === "/login") response.setHeader("set-cookie", "sid=42; Max-Age=3600");
@@ -133,20 +133,25 @@ describe.concurrent("the z-agent-browser command", { timeout: 60_000 }, () => {
   });
 
   it("runs every Playwright example in its help as written", async () => {
-    const { home, env, ok } = shell();
+    const { home, env, ok, end } = shell();
     const help = await ok("--help");
-    const examples = help.split("Coming from Playwright")[1].split("\n\n")[0].split("\n").slice(1, -1).map((line) => line.slice(42));
+    const examples = help.split("Coming from Playwright")[1].split("\n\n")[0].split("\n").slice(1, -2).map((line) => line.slice(42));
     expect(examples).toHaveLength(9);
     writeFileSync(join(home, "data.csv"), "a,b");
     await ok("open", `${base}/form`);
     const said: Record<string, string> = {};
     for (const example of examples) {
+      const waits = example.startsWith("wait ");
+      if (waits) await ok("eval", `void setTimeout(() => { ${example.includes("--text") ? "note.textContent = 'Saved'" : "history.pushState(0, '', '/done')"} }, 1500)`);
       said[example.split(" ")[0]] = await new Promise<string>((done, fail) => {
         execFile("/bin/sh", ["-c", `"$NODE" "$MAIN" ${example}`], { env: { ...env, NODE: process.execPath, MAIN: main }, cwd: home }, (error, out, err) => error ? fail(new Error(`${example}: ${err}`)) : done(out));
       });
+      if (waits) expect(await ok("eval", "note.textContent + location.pathname")).toContain(example.includes("--text") ? "Saved" : "/done");
     }
-    expect(JSON.parse(said.eval)).toEqual({ cookie: "sid=42" });
+    expect(JSON.parse(JSON.parse(said.eval))).toEqual({ cookie: "sid=42" });
+    expect(await ok("get", "text", "#saves")).toBe("xx");
     expect(JSON.parse(await ok("eval", "[opened.textContent, email.value, document.querySelector('[type=file]').files[0].name, innerWidth]"))).toEqual(["in Folder", "a@b.c", "data.csv", 390]);
+    await end();
   });
 
   it("sends --headers to that site only, through redirects, new tabs and routes", async () => {

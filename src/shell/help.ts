@@ -114,19 +114,20 @@ const OPTIONS = `Options
   --help, --version`;
 
 const PLAYWRIGHT = [
-  "Coming from Playwright: its selectors work here, in quotes",
+  "Coming from Playwright: the same steps here. Its selector strings work too, in quotes",
   ...[
-    ["getByRole('button', { name: 'Save' })", "click 'role=button[name=\"Save\"]'"],
-    ["  inside a named region", "click 'role=region[name=\"Folder\"] >> role=button[name=\"Open\"]'"],
+    ["getByRole('button', { name: 'Save' })", "find role button click --name Save"],
+    ["  inside a region, by exact names", "click 'role=region[name=\"Folder\"] >> role=button[name=\"Open\"]'"],
     ["getByLabel('Email').fill('a@b.c')", "find label Email fill a@b.c"],
     ["getByTestId('save').click()", "find testid save click"],
     ["setInputFiles('data.csv')", "upload 'input[type=file]' data.csv"],
     ["getByText('Saved').waitFor()", "wait --text Saved"],
     ["waitForURL('**/done')", "wait --url '**/done'"],
-    ["page.request.post('/api')", "eval \"fetch('/api', { method: 'POST' }).then(r => r.json())\""],
+    ["API call from the page, with its login", "eval \"fetch('/api', { method: 'POST' }).then(r => r.text())\""],
     ["setViewportSize({ width, height })", "set viewport 390 844"],
   ].map(([from, to]) => `  ${from.padEnd(40)}${to}`),
-  "  A failed command exits with 1, so a script with set -e stops there. Loop over sizes or pages in the shell.",
+  "  Waits need one visible match, and give up after 30 seconds or your --timeout.",
+  "  A failed command exits with an error status, so a script with set -e stops there. Loop over sizes or pages in the shell.",
 ];
 
 export function helpFor(topic?: string): string {
