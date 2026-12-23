@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.8.0](https://github.com/zm2231/agent-hands/compare/agent-hands-v0.7.5...agent-hands-v0.8.0) (2026-12-23)
+
+
+### Features
+
+* **host:** record a stable Node path with install-browser-host --node-path ([#54](https://github.com/zm2231/agent-hands/issues/54)) ([cf418ef](https://github.com/zm2231/agent-hands/commit/cf418ef66faeca2dabc34386b04f0d5e95cd30ca))
+
+
+### Bug Fixes
+
+* **browser:** return pages as plain text, wait for the right tab, and let stop end a pending connection ([#56](https://github.com/zm2231/agent-hands/issues/56)) ([ac74fa5](https://github.com/zm2231/agent-hands/commit/ac74fa59ba9e8e646514cd52dd2faa1f3e068bfa))
+
 ## [0.7.5](https://github.com/zm2231/agent-hands/compare/agent-hands-v0.7.4...agent-hands-v0.7.5) (2026-12-22)
 
 
