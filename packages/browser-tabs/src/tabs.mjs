@@ -804,9 +804,9 @@ export class Tabs {
       await this.guarded(tab, async () => {
         await this.present(tab, params.ref);
         if (params.ms) await tab.page.waitForTimeout(Math.min(Number(params.ms), MAX_WAIT_MS));
-        else if (params.text) await tab.page.getByText(params.text).first().waitFor({ timeout });
+        else if (params.text) await tab.page.getByText(params.text).filter({ visible: true }).first().waitFor({ timeout });
         else if (params.ref) await this.locate(tab, params.ref).waitFor({ timeout });
-        else if (params.selector) await tab.page.locator(params.selector).first().waitFor({ timeout });
+        else if (params.selector) await tab.page.locator(params.selector).filter({ visible: true }).first().waitFor({ timeout });
         else if (params.expression) await tab.page.waitForFunction(params.expression, undefined, { timeout });
         else if (params.url) await tab.page.waitForURL(url => url.href.includes(params.url), { timeout });
         else if (params.idle) await tab.page.waitForLoadState('networkidle', { timeout });

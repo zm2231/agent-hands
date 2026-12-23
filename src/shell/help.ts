@@ -113,6 +113,23 @@ const OPTIONS = `Options
   --user-agent <text>, --proxy <url>, --args <a,b>, --executable-path <path>, --ignore-https-errors
   --help, --version`;
 
+const PLAYWRIGHT = [
+  "Coming from Playwright: the same steps here. Its selector strings work too, in quotes",
+  ...[
+    ["getByRole('button', { name: 'Save' })", "find role button click --name Save"],
+    ["  inside a region, by exact names", "click 'role=region[name=\"Folder\"] >> role=button[name=\"Open\"]'"],
+    ["getByLabel('Email').fill('a@b.c')", "find label Email fill a@b.c"],
+    ["getByTestId('save').click()", "find testid save click"],
+    ["setInputFiles('data.csv')", "upload 'input[type=file]' data.csv"],
+    ["getByText('Saved').waitFor()", "wait --text Saved"],
+    ["waitForURL('**/done')", "wait --url '**/done'"],
+    ["API call to the page's own site", "eval \"fetch('/api', { method: 'POST' }).then(r => r.ok ? r.text() : Promise.reject(Error(r.status)))\""],
+    ["setViewportSize({ width, height })", "set viewport 390 844"],
+  ].map(([from, to]) => `  ${from.padEnd(40)}${to}`),
+  "  For text or a selector, one visible match is enough. These waits give up after 30 seconds, the most --timeout allows.",
+  "  A failed command exits with an error status, so a script with set -e stops there. Loop over sizes or pages in the shell.",
+];
+
 export function helpFor(topic?: string): string {
   if (topic) {
     const names = Object.keys(COMMANDS).filter((name) => name === topic || name.startsWith(`${topic} `)).filter((name) => !HIDDEN.has(name) || name === topic && topic !== "cookies");
@@ -132,6 +149,8 @@ export function helpFor(topic?: string): string {
     "  z-agent-browser click @e5",
     "  z-agent-browser screenshot page.png",
     "  z-agent-browser close              # sessions also close after 30 minutes without use",
+    "",
+    ...PLAYWRIGHT,
   ];
   for (const group of [PAGES, ACT, READ, WAIT, SETUP, TABS]) {
     lines.push("", group);

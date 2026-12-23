@@ -71,3 +71,12 @@ test('context, prepare, answer, args and json do what they say', async t => {
   assert.equal((await tabs.evaluate({ ...at, limit: 9999, expression: "setTimeout(() => alert('left open'), 200); 1", json: true })).result, '1');
   assert.equal((await tabs.wait({ ...at, ms: 500 })).dialog.message, 'left open');
 });
+
+test('wait finds a visible match behind a hidden one', async t => {
+  const { tabs, at } = await open(t);
+  await tabs.use(at, page => page.evaluate(() => { document.body.innerHTML = '<p hidden>Ready</p><p>Ready</p>'; }));
+  await tabs.wait({ ...at, text: 'Ready', timeoutMs: 2000 });
+  await tabs.wait({ ...at, selector: 'p', timeoutMs: 2000 });
+  await tabs.use(at, page => page.evaluate(() => { document.body.innerHTML = '<p hidden>Ready</p>'; }));
+  await assert.rejects(tabs.wait({ ...at, text: 'Ready', timeoutMs: 300 }), /did not come/);
+});
