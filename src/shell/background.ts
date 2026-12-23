@@ -8,6 +8,7 @@ import { Sessions } from "./sessions.js";
 
 const UNUSED_MS = 10_000;
 const CHECK_MS = 5_000;
+const REPLY_MS = 1_000;
 
 const path = socketPath();
 const version = runningVersion();
@@ -62,6 +63,7 @@ async function stop(): Promise<void> {
   if (stopping) return;
   stopping = true;
   await sessions.closeAll().catch((error) => console.error(withoutSecrets(error)));
+  for (const until = Date.now() + REPLY_MS; connections.size > 0 && Date.now() < until;) await new Promise((resolve) => setTimeout(resolve, 10));
   leave();
 }
 

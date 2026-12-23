@@ -285,7 +285,7 @@ describe.concurrent("the z-agent-browser command", { timeout: 60_000 }, () => {
       connection.on("error", () => {});
     });
     await new Promise<void>((ready) => peer.listen(socket, ready));
-    expect((await run("close", "--all")).out).toBe("✓ Browser closed");
+    expect(await run("close", "--all")).toMatchObject({ code: 1, err: expect.stringContaining("ended before it confirmed the close") });
     expect(got).toEqual(["close"]);
     drop = false;
     const [close, status] = await Promise.all([run("close"), run("status")]);
