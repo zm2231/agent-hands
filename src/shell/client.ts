@@ -54,7 +54,7 @@ function attempt(message: Request, until: number): Promise<Answer | "absent" | "
     socket.on("close", () => {
       clearTimeout(silent);
       if (answered) return;
-      if (sent && message.command.name === "close") reject(new Error("The browser ended before it confirmed the close, so it may still be shutting down, and logins that --persist keeps may not have been saved. Check with: z-agent-browser status"));
+      if (sent && message.command.name === "close") reject(new Error("The browser ended before it confirmed the close, so it may still be shutting down, and logins that --persist keeps may not have been saved."));
       else if (sent && !NEVER_STARTS.has(message.command.name)) reject(new Error(`The browser stopped before it answered, so "${message.command.name}" may or may not have happened. Its session is gone: open the page again and check before you repeat it.`));
       else resolve(connected ? "leaving" : "absent");
     });
