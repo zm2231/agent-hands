@@ -36,6 +36,7 @@ interface Session {
   viewport: { width: number; height: number };
   answer?: { accept: boolean; text?: string };
   notes: string[];
+  announced: Set<string>;
   requests: Seen[];
   messages: Array<{ type: string; text: string }>;
   errors: string[];
@@ -161,7 +162,7 @@ export class Sessions {
   private begin(name: string, launch: Launch, statePath?: string): Session {
     const session: Session = {
       name, owner: `${name} ${randomUUID()}`, launch: { ...launch }, engine: this.engineFor(launch), viewport: { ...VIEWPORT },
-      state: this.savedState(name, launch, statePath), notes: [], requests: [], messages: [], errors: [], siteHeaders: new Map(), siteSessions: new Map(), calls: 0,
+      state: this.savedState(name, launch, statePath), notes: [], announced: new Set(), requests: [], messages: [], errors: [], siteHeaders: new Map(), siteSessions: new Map(), calls: 0,
     };
     this.sessions.set(name, session);
     session.engine.sessions.add(session);
@@ -331,7 +332,8 @@ export class Sessions {
       const state = await work;
       if (state.opened) {
         const all = (await tabs.list({ owner: session.owner })).tabs;
-        for (const opened of state.opened) session.notes.push(`A new tab opened: ${opened.url}. Switch to it with: tab ${all.findIndex((entry) => entry.tab === opened.tab)}`);
+        for (const opened of state.opened.filter(({ tab: id }) => !session.announced.has(id))) session.notes.push(`A new tab opened: ${opened.url}. Switch to it with: tab ${all.findIndex((entry) => entry.tab === opened.tab)}`);
+        for (const opened of state.opened) session.announced.add(opened.tab);
       }
       return state;
     };
@@ -529,9 +531,15 @@ export class Sessions {
   private async wait(session: Session, at: { owner: string; tab: string }, command: Command, target: Target | undefined, use: <T>(work: (page: Page) => Promise<T>, more?: { timeoutMs?: number }) => Promise<T>): Promise<Data> {
     const timeoutMs = Math.min(Number(command.timeoutMs ?? LONG_MS), LONG_MS);
     const url = command.url as string | undefined;
-    if (url?.includes("*")) await use((page) => page.waitForURL(url, { timeout: timeoutMs }), { timeoutMs: timeoutMs + TIMEOUT_MS });
+    const late = async (error: unknown): Promise<never> => {
+      if (!/^waited |Timeout \d+ms exceeded/.test((error as Error).message)) throw error;
+      const now = (await session.engine.tabs.list({ owner: session.owner })).tabs.find(({ tab }) => tab === at.tab)?.url;
+      throw new Error(`waited ${timeoutMs} ms for the address ${url}, which did not come. The page is at ${now}`, { cause: error });
+    };
+    if (url?.includes("*")) await use((page) => page.waitForURL(url, { timeout: timeoutMs }), { timeoutMs: timeoutMs + TIMEOUT_MS }).catch(late);
+    else if (url) await session.engine.tabs.wait({ ...at, timeoutMs, url }).catch(late);
     else if (command.load && command.load !== "networkidle") await use((page) => page.waitForLoadState(command.load as "load", { timeout: timeoutMs }), { timeoutMs: timeoutMs + TIMEOUT_MS });
-    else await session.engine.tabs.wait({ ...at, ...target, timeoutMs, url, text: command.text as string | undefined, expression: command.fn as string | undefined, idle: command.load === "networkidle" });
+    else await session.engine.tabs.wait({ ...at, ...target, timeoutMs, text: command.text as string | undefined, expression: command.fn as string | undefined, idle: command.load === "networkidle" });
     return { waited: true };
   }
 

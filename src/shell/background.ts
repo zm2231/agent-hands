@@ -14,9 +14,11 @@ const version = runningVersion();
 const connections = new Set<net.Socket>();
 let own: number | undefined;
 let used = false;
+let stopping = false;
 
 const sessions = new Sessions({ emptied: leaveIfEmpty });
 const server = net.createServer((socket) => {
+  if (stopping) return void socket.destroy();
   connections.add(socket);
   const gone = new AbortController();
   socket.on("error", () => {});
@@ -26,6 +28,7 @@ const server = net.createServer((socket) => {
     leaveIfEmpty();
   });
   onLine(socket, (message) => {
+    if (stopping) return void socket.destroy();
     used = true;
     const { session, launch, command } = message as Request;
     sessions.run(session, launch, command, gone.signal)
@@ -52,7 +55,6 @@ function leave(): never {
   process.exit(0);
 }
 
-let stopping = false;
 async function stop(): Promise<void> {
   if (stopping) return;
   stopping = true;

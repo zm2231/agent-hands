@@ -32,7 +32,8 @@ function shell(home = mkdtempSync(join(tmpdir(), "zab-"))) {
   const background = () => new Promise<number[]>((done) => {
     execFile("lsof", ["-t", socket], (_, out) => done(out.split("\n").filter(Boolean).map(Number)));
   });
-  const chromeOf = async (pid: number) => (await processes()).filter((entry) => entry.parent === pid).map((entry) => entry.pid);
+  const chromeOf = async (pid: number) => (await processes()).filter((entry) => entry.parent === pid && !entry.command.startsWith("/bin/sh")).map((entry) => entry.pid);
+  const watchersOf = async (pid: number) => (await processes()).filter((entry) => entry.parent === pid && entry.command.startsWith("/bin/sh")).map((entry) => entry.pid);
   const end = async () => {
     if (!existsSync(home)) return;
     await run("close", "--all");
@@ -40,12 +41,12 @@ function shell(home = mkdtempSync(join(tmpdir(), "zab-"))) {
     rmSync(home, { recursive: true, force: true });
   };
   cleanups.push(end);
-  return { home, env, run, ok, socket, background, chromeOf, end };
+  return { home, env, run, ok, socket, background, chromeOf, watchersOf, end };
 }
 
-const gone = (pids: number[]) => vi.waitFor(() => {
+const gone = (pids: number[], within = 10_000) => vi.waitFor(() => {
   for (const pid of pids) expect(() => process.kill(pid, 0)).toThrow();
-}, 10_000);
+}, within);
 
 describe.concurrent("the z-agent-browser command", { timeout: 60_000 }, () => {
   let shop: http.Server;
@@ -180,13 +181,16 @@ describe.concurrent("the z-agent-browser command", { timeout: 60_000 }, () => {
   });
 
   it("recovers from a killed background process, and closes Chrome when told to stop", async () => {
-    const { ok, socket, background, chromeOf, end } = shell();
+    const { ok, socket, background, chromeOf, watchersOf, end } = shell();
     for (const signal of ["SIGKILL", "SIGTERM"] as const) {
       await ok("open", base);
       const [server] = await background();
       const chrome = await chromeOf(server);
+      const watchers = await watchersOf(server);
+      expect(chrome.length).toBeGreaterThan(0);
       process.kill(server, signal);
       await gone([server, ...chrome]);
+      await gone(watchers, 40_000);
       expect(existsSync(socket)).toBe(signal === "SIGKILL");
     }
     await ok("open", base);
@@ -209,17 +213,55 @@ describe.concurrent("the z-agent-browser command", { timeout: 60_000 }, () => {
   });
 
   it("lets only one background process serve, whatever it finds and however many start", async () => {
-    const { home, env, ok, socket, background, end } = shell();
+    const { home, env, ok, socket, chromeOf, end } = shell();
     mkdirSync(join(home, "run"));
     writeFileSync(socket, "left by something else");
-    const start = () => spawn(process.execPath, [resolve("dist/shell/background.js")], { env, stdio: "ignore" });
+    symlinkSync(join(home, "run"), join(home, "same"));
+    const start = (_: unknown, i: number) => spawn(process.execPath, [resolve("dist/shell/background.js")], { env: { ...env, ...(i % 2 ? { AGENT_HANDS_BROWSER_DIR: join(home, "same") } : {}) }, stdio: "ignore" });
     const started = Array.from({ length: 6 }, start);
-    const ended = started.map((child) => new Promise<number | null>((done) => child.on("exit", done)));
-    await vi.waitFor(async () => expect(await background()).toHaveLength(1), 5_000);
-    const [server] = await background();
-    expect(await Promise.all(started.map((child, i) => child.pid === server ? "serves" : ended[i]))).toEqual(started.map((child) => child.pid === server ? "serves" : 0));
+    const serving = () => started.filter((child) => child.exitCode === null);
+    await vi.waitFor(() => expect(serving()).toHaveLength(1), 10_000);
+    expect(started.map((child) => child.exitCode).filter(Boolean)).toEqual([]);
     await ok("open", base);
-    expect(await background()).toEqual([server]);
+    expect(serving()).toHaveLength(1);
+    expect((await chromeOf(serving()[0].pid!)).length).toBeGreaterThan(0);
+    await end();
+  });
+
+  it("sends a command that comes while the browser is stopping to a new one", async () => {
+    const { ok, background, end } = shell();
+    await ok("--persist", "open", `${base}/login`);
+    const [server] = await background();
+    process.kill(server, "SIGTERM");
+    expect(await ok("--persist", "open", base)).toBe(`✓ Shop\n  ${base}/`);
+    expect(await ok("cookies")).toBe("sid=42");
+    expect(await background()).not.toContain(server);
+    await end();
+  });
+
+  it("gives up on a background process that never answers", async () => {
+    const { home, run, socket } = shell();
+    mkdirSync(join(home, "run"));
+    const silent = net.createServer(() => {});
+    await new Promise<void>((ready) => silent.listen(socket, ready));
+    const began = Date.now();
+    expect((await run("open", base)).err).toContain(`did not answer within 15 s. If this goes on, end the process that holds ${socket}`);
+    expect(Date.now() - began).toBeLessThan(25_000);
+    silent.close();
+    await vi.waitFor(() => expect(existsSync(socket)).toBe(false));
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  it("names a new tab once, and says where the page is when an address does not come", async () => {
+    const { run, ok, end } = shell();
+    await ok("open", base);
+    expect((await run("click", "a")).err).toContain("Switch to it with: tab 1");
+    expect((await run("get", "title")).err).toBe("");
+    for (const address of ["**/paid", "/paid"]) {
+      expect((await run("wait", "--url", address, "--timeout", "300")).err).toBe(`✗ waited 300 ms for the address ${address}, which did not come. The page is at ${base}/`);
+    }
+    await ok("state", "save", "auth.json");
+    expect(await ok("--session", "fresh", "state", "load", "auth.json")).toBe("✓ State loaded. Next: z-agent-browser open <url>");
     await end();
   });
 

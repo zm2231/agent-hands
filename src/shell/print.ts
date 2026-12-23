@@ -9,7 +9,7 @@ export function print(command: Command, data: Data, session: string): string {
   switch (command.name) {
     case "open": case "back": case "forward": case "reload": case "tab new": case "tab switch": case "tab close":
       return `✓ ${data.title || "(no title)"}\n  ${data.url}`;
-    case "state load": return data.url ? `✓ State loaded\n  ${data.url}` : "✓ State loaded";
+    case "state load": return data.url ? `✓ State loaded\n  ${data.url}` : "✓ State loaded. Next: z-agent-browser open <url>";
     case "snapshot": return data.snapshot || "(empty page)";
     case "eval": return data.done ? "✓ Done" : JSON.stringify(data.result, null, 2);
     case "screenshot": return `✓ Screenshot saved to ${data.path}`;

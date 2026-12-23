@@ -7,6 +7,7 @@ import { runningVersion } from "../version.js";
 import { homeDir, logPath, onLine, sendLine, socketPath, type Greeting, type Reply, type Request } from "./channel.js";
 
 const START_MS = 15_000;
+const RESTART_MS = 250;
 const NEVER_STARTS = new Set(["close", "status", "session list"]);
 const NOT_RUNNING: Record<string, Record<string, unknown>> = { close: { closed: false, running: false }, status: { launched: false }, "session list": { sessions: [] } };
 
@@ -15,24 +16,32 @@ export async function request(message: Request): Promise<Reply> {
   const until = Date.now() + START_MS;
   let starting: Promise<void> | undefined;
   for (;;) {
-    const reply = await attempt(message);
+    const reply = await attempt(message, until);
     if (reply) return reply;
     if (NEVER_STARTS.has(name)) return { data: NOT_RUNNING[name], notes: [] };
-    if (Date.now() > until) throw new Error(`The browser's background process did not answer within ${START_MS / 1_000} s. Try z-agent-browser close --all, then repeat.`);
-    starting ??= start().finally(() => { starting = undefined; });
-    await Promise.race([starting.then(() => new Promise(() => {})), new Promise((resolve) => setTimeout(resolve, 25))]);
+    if (Date.now() > until) throw notAnswering();
+    starting ??= start().then(() => pause(RESTART_MS)).finally(() => { starting = undefined; });
+    await Promise.race([starting.then(() => new Promise(() => {})), pause(25)]);
   }
 }
 
-function attempt(message: Request): Promise<Reply | undefined> {
+const pause = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); });
+const notAnswering = () => new Error(`The browser's background process did not answer within ${START_MS / 1_000} s. If this goes on, end the process that holds ${socketPath()}, then repeat.`);
+
+function attempt(message: Request, until: number): Promise<Reply | undefined> {
   return new Promise((resolve, reject) => {
     let sent = false;
     let answered = false;
     const socket = net.connect(socketPath());
+    const silent = setTimeout(() => {
+      reject(notAnswering());
+      socket.destroy();
+    }, Math.max(until - Date.now(), 0));
     socket.on("error", (error: NodeJS.ErrnoException) => {
       if (!sent && (error.code === "EACCES" || error.code === "EPERM")) reject(error);
     });
     socket.on("close", () => {
+      clearTimeout(silent);
       if (answered) return;
       if (sent) reject(new Error(`The browser stopped before it answered, so "${message.command.name}" may or may not have happened. Its session is gone: open the page again and check before you repeat it.`));
       else resolve(undefined);
@@ -53,6 +62,7 @@ function attempt(message: Request): Promise<Reply | undefined> {
         return;
       }
       sent = true;
+      clearTimeout(silent);
       sendLine(socket, message);
     });
   });

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { constants, openSync } from "node:fs";
+import { constants, openSync, realpathSync } from "node:fs";
 import net from "node:net";
 import { homeDir, lockPath } from "./channel.js";
 
@@ -17,7 +17,7 @@ export async function takeLock(): Promise<boolean> {
       throw error;
     }
   }
-  const name = `z-agent-browser-${process.getuid?.()}-${createHash("sha256").update(homeDir()).digest("hex").slice(0, 32)}`;
+  const name = `z-agent-browser-${process.getuid?.()}-${createHash("sha256").update(realpathSync(homeDir())).digest("hex").slice(0, 32)}`;
   return new Promise((resolve, reject) => {
     const holder = net.createServer((socket) => socket.destroy());
     holder.once("error", (error: NodeJS.ErrnoException) => error.code === "EADDRINUSE" ? resolve(false) : reject(error));

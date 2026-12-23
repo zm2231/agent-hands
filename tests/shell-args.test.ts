@@ -46,6 +46,8 @@ describe("z-agent-browser's arguments", () => {
     [["close", "--all=oops"], "--all takes no value"],
     [["fill", "#x", "--force", "tea"], "--force is not an option of fill"],
     [["fill", "--force", "#x", "tea"], "does not support --force"],
+    [["wait", "#x", "--timeout", "60000"], "at most 30000 ms"],
+    [["--debug", "status"], "does not support --debug"],
     [["wait", "500", "--timeout", "9"], "Usage: z-agent-browser wait"],
     [["cookies", "set", "a", "b", "--path", "/x"], "Name the cookie's site"],
     [["--session", "../x", "status"], "cannot be a session name"],

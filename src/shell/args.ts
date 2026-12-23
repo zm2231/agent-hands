@@ -31,12 +31,13 @@ const UPSTREAM = "Upstream's agent-browser may: npx agent-browser --help";
 const VALUE_FLAGS = new Set(["--session", "--headers", "--executable-path", "--proxy", "--args", "--user-agent", "--state"]);
 const SWITCHES = new Map([
   ["--json", "json"], ["--full", "full"], ["-f", "full"], ["--headed", "headed"], ["--stealth", "stealth"],
-  ["--persist", "persist"], ["-p", "persist"], ["--ignore-https-errors", "ignoreHttpsErrors"], ["--debug", "debug"],
+  ["--persist", "persist"], ["-p", "persist"], ["--ignore-https-errors", "ignoreHttpsErrors"],
 ]);
 const REFUSED = new Map([
   ["--cdp", "Driving a Chrome that is already running is what the agent-hands browser tool does."],
   ["--profile", "Use --persist to keep a session's logins, or --state <file> to load saved ones."],
   ["--extension", UPSTREAM],
+  ["--debug", "Errors say what happened."],
   ["--backend", "It always drives the installed Google Chrome."],
   ["--session-name", "Use --session <name> --persist."],
 ]);
@@ -217,6 +218,7 @@ function commandOf(words: string[], given: { full: boolean; literal: boolean; he
       const kinds = ["--url", "--load", "--fn", "--text"].filter((key) => flags.has(key));
       if (kinds.length + plain.length !== 1) throw usage();
       const timeout = flags.has("--timeout") ? { timeoutMs: numeric(flag("--timeout")) } : {};
+      if (Number(timeout.timeoutMs) > 30_000) throw new UsageError("--timeout can be at most 30000 ms. To wait longer, repeat the wait.");
       if (kinds[0] === "--load") return { name, load: oneOf(flag("--load"), ["load", "domcontentloaded", "networkidle"], usage), ...timeout };
       if (kinds[0]) return { name, [kinds[0].slice(2)]: flag(kinds[0]), ...timeout };
       if (/^\d+$/.test(first ?? "") && flags.has("--timeout")) throw usage();
