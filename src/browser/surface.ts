@@ -8,7 +8,7 @@ import { hasNativeMessagingHostManifest } from "./cdp/manifest.js";
 import { warnIfBrowserHostVersionDrift } from "./host-installer.js";
 import type { CDPClient } from "./cdp/types.js";
 import { TabBridge } from "./tab-bridge.js";
-import { takeSnapshot } from "./snapshot.js";
+import { renderSnapshot, takeSnapshot } from "./snapshot.js";
 import { storeText, readResult, discardResult } from "./artifacts.js";
 import {
   clickAction, typeAction, pressKeyAction, parseKey, closeTabAction, screenshotAction, navigateAction,
@@ -97,27 +97,47 @@ export async function selectRootConnection(
   }
 }
 
-async function ensureRoot(): Promise<CDPClient> {
+let rootConnecting: Promise<CDPClient> | null = null;
+let rootGeneration = 0;
+
+export async function ensureRoot(connect: () => Promise<RootConnection> = () => selectRootConnection(process.env.AGENT_HANDS_BROWSER_TRANSPORT)): Promise<CDPClient> {
   if (rootCDP) return rootCDP;
-  const selected = await selectRootConnection(process.env.AGENT_HANDS_BROWSER_TRANSPORT);
-  rootCDP = selected.client;
-  extensionConnection = selected.extensionConnection;
-  if (extensionConnection) await warnIfBrowserHostVersionDrift();
-  rootCDP.on("close", () => {
-    rootCDP = null;
-    const connection = extensionConnection;
-    extensionConnection = null;
+  if (rootConnecting) return rootConnecting;
+  const connecting = connectRoot(connect, rootGeneration);
+  rootConnecting = connecting;
+  try {
+    return await connecting;
+  } finally {
+    if (rootConnecting === connecting) rootConnecting = null;
+  }
+}
+
+async function connectRoot(connect: () => Promise<RootConnection>, generation: number): Promise<CDPClient> {
+  const { client, extensionConnection: connection } = await connect();
+  if (generation !== rootGeneration) {
+    await connection?.close();
+    client.close();
+    throw new Error("The browser connection was stopped while it was starting.");
+  }
+  rootCDP = client;
+  extensionConnection = connection;
+  client.on("close", () => {
     void connection?.close();
-    // Close all stale bridges on root disconnect.
+    if (rootCDP !== client) return;
+    rootCDP = null;
+    extensionConnection = null;
     for (const b of bridges.values()) b.close();
     bridges.clear();
   });
-  return rootCDP;
+  if (connection) await warnIfBrowserHostVersionDrift();
+  return client;
 }
 
 export async function closeBrowserConnection(): Promise<void> {
   const cdp = rootCDP;
   const connection = extensionConnection;
+  rootGeneration++;
+  rootConnecting = null;
   rootCDP = null;
   extensionConnection = null;
   for (const bridge of bridges.values()) bridge.close();
@@ -242,7 +262,7 @@ function requireRefId(fields: Record<string, unknown>, action: string): string {
 async function handleSingleAction(
   args: Record<string, unknown>,
   signal?: AbortSignal
-): Promise<Record<string, unknown>> {
+): Promise<Record<string, unknown> | string> {
   const { action, fields } = validateAction(args);
 
   // Actions that don't need CDP / ref_id.
@@ -344,7 +364,7 @@ async function handleSingleAction(
         lineno: fields.lineno as number | undefined,
         responseLength: fields.response_length as string | undefined,
       });
-      return snapshot as unknown as Record<string, unknown>;
+      return renderSnapshot(snapshot);
     });
   }
 
@@ -368,7 +388,7 @@ async function handleSingleAction(
     }
   }
 
-  return bridge.enqueue(async () => {
+  return bridge.enqueue(async (): Promise<Record<string, unknown> | string> => {
     if (signal?.aborted) throw new Error("Request aborted.");
     switch (action) {
       case "open": {
@@ -376,7 +396,7 @@ async function handleSingleAction(
           lineno: fields.lineno as number | undefined,
           responseLength: fields.response_length as string | undefined,
         });
-        return snapshot as unknown as Record<string, unknown>;
+        return renderSnapshot(snapshot);
       }
       case "find": {
         const snapshot = await takeSnapshot(cdp, bridge.sessionId, computedRefId, bridge.elementRefs, {
@@ -384,7 +404,7 @@ async function handleSingleAction(
           lineno: fields.lineno as number | undefined,
           responseLength: fields.response_length as string | undefined,
         });
-        return snapshot as unknown as Record<string, unknown>;
+        return renderSnapshot(snapshot);
       }
       case "click": {
         const result = await clickAction(cdp, bridge.sessionId, bridge.elementRefs, fields);
@@ -521,7 +541,7 @@ export function createBrowserSurface(): SurfaceDescriptor {
       try {
         const result = await handleSingleAction(args, ctx.signal);
         return {
-          content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
+          content: [{ type: "text", text: typeof result === "string" ? result : JSON.stringify(result) }],
           isError: false,
         };
       } catch (e: unknown) {

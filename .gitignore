@@ -3,3 +3,6 @@ dist/
 design/
 .DS_Store
 *.tsbuildinfo
+
+.loop/
+.worktrees/

@@ -33,20 +33,12 @@ export interface ContentLine {
   element_id?: number;
 }
 
-export interface SnapshotElement {
-  id: number;
-  role: string;
-  name?: string;
-  value?: string;
-}
-
 export interface SnapshotResult {
   ref_id: string;
   title: string;
   url: string;
   lineno: number;
   content: ContentLine[];
-  elements: SnapshotElement[];
   pattern?: string;
   truncated?: boolean;
   next_lineno?: number;
@@ -54,6 +46,37 @@ export interface SnapshotResult {
 
 function cap(s: string, max: number): string {
   return s.length > max ? s.slice(0, max) : s;
+}
+
+function byteCap(s: string, maxBytes: number): string {
+  const bytes = Buffer.from(s, "utf8");
+  if (bytes.length <= maxBytes) return s;
+  let end = maxBytes;
+  while (end > 0 && (bytes[end] & 0xc0) === 0x80) end--;
+  return bytes.toString("utf8", 0, end);
+}
+
+function oneLine(s: string): string {
+  return s.replace(/\s*[\r\n\u2028\u2029]\s*/g, " ").replace(/[\u0000-\u001f\u007f]/g, " ");
+}
+
+// Page text that looks like an element line is escaped so a page cannot forge one.
+function renderLine(line: ContentLine): string {
+  const text = oneLine(line.text);
+  return line.element_id == null && /^\s*\[\d+\]/.test(text) ? `\\${text.trimStart()}` : text;
+}
+
+export function renderSnapshot(result: SnapshotResult): string {
+  const header = [
+    `ref_id: ${result.ref_id}`,
+    `title: ${result.title}`,
+    `url: ${result.url}`,
+  ];
+  if (result.pattern) header.push(`pattern: ${oneLine(result.pattern)}`);
+  const last = result.content.at(-1);
+  header.push(last ? `lines: ${result.content[0].line}-${last.line}` : "lines: none");
+  if (result.next_lineno) header.push(`next_lineno: ${result.next_lineno}`);
+  return [...header, "", ...result.content.map(renderLine)].join("\n");
 }
 
 export async function takeSnapshot(
@@ -84,8 +107,8 @@ export async function takeSnapshot(
     }, sessionId);
     const value = (evalResult.result as any)?.value;
     if (value) {
-      title = cap(String(value.title ?? ""), FIELD_CAPS.title);
-      url = cap(String(value.url ?? ""), FIELD_CAPS.url);
+      title = cap(oneLine(String(value.title ?? "")), FIELD_CAPS.title);
+      url = cap(oneLine(String(value.url ?? "")), FIELD_CAPS.url);
     }
   } catch {
     // Non-fatal.
@@ -168,7 +191,6 @@ export async function takeSnapshot(
 
   // Build content lines.
   const content: ContentLine[] = [];
-  const usedElementIds = new Set<number>();
 
   for (let i = 0; i < windowed.length; i++) {
     const item = windowed[i];
@@ -178,48 +200,14 @@ export async function takeSnapshot(
     };
     if (item.elementId != null) {
       cl.element_id = item.elementId;
-      usedElementIds.add(item.elementId);
     }
     content.push(cl);
   }
 
-  // Build elements array (only those referenced by included lines).
-  const elements: SnapshotElement[] = [];
-  for (const [id, backendNodeId] of elementRefs) {
-    if (!usedElementIds.has(id)) continue;
-    // Find the node info.
-    const node = nodes.find((n: any) => n.backendDOMNodeId === backendNodeId);
-    const el: SnapshotElement = {
-      id,
-      role: cap(String(node?.role?.value ?? ""), FIELD_CAPS.role),
-    };
-    const name = node?.name?.value ? cap(String(node.name.value), FIELD_CAPS.elementName) : undefined;
-    const value = node?.value?.value ? cap(String(node.value.value), FIELD_CAPS.elementValue) : undefined;
-    if (name) el.name = name;
-    if (value) el.value = value;
-    elements.push(el);
-  }
-
-  // Byte-truncate metadata fields by their JSON-serialized size (accounts for escaping).
-  function jsonByteCap(s: string, maxJsonBytes: number): string {
-    if (Buffer.byteLength(JSON.stringify(s), "utf8") <= maxJsonBytes) return s;
-    let lo = 0;
-    let hi = s.length;
-    while (lo < hi) {
-      const mid = Math.floor((lo + hi + 1) / 2);
-      if (Buffer.byteLength(JSON.stringify(s.slice(0, mid)), "utf8") <= maxJsonBytes) lo = mid;
-      else hi = mid - 1;
-    }
-    return s.slice(0, lo);
-  }
-
-  // Reserve ~200 bytes for the envelope keys, then divide the rest among metadata.
-  const ENVELOPE_RESERVE = 200;
-  const META_BUDGET = OUTPUT_BUDGET_BYTES - ENVELOPE_RESERVE;
-  title = jsonByteCap(title, Math.min(2000, Math.floor(META_BUDGET * 0.1)));
-  url = jsonByteCap(url, Math.min(8000, Math.floor(META_BUDGET * 0.4)));
+  title = byteCap(title, 2_000);
+  url = byteCap(url, 8_000);
   const cappedPattern = options.pattern
-    ? jsonByteCap(cap(options.pattern, FIELD_CAPS.pattern), Math.min(4000, Math.floor(META_BUDGET * 0.2)))
+    ? byteCap(cap(options.pattern, FIELD_CAPS.pattern), 4_000)
     : undefined;
 
   const result: SnapshotResult = {
@@ -228,20 +216,13 @@ export async function takeSnapshot(
     url,
     lineno,
     content,
-    elements,
   };
   if (cappedPattern) result.pattern = cappedPattern;
 
-  let serialized = JSON.stringify(result);
-  while (Buffer.byteLength(serialized, "utf8") > OUTPUT_BUDGET_BYTES && result.content.length > 0) {
+  while (Buffer.byteLength(renderSnapshot(result), "utf8") > OUTPUT_BUDGET_BYTES && result.content.length > 0) {
     const removed = result.content.pop()!;
-    if (removed.element_id != null) {
-      const idx = result.elements.findIndex((e) => e.id === removed.element_id);
-      if (idx !== -1) result.elements.splice(idx, 1);
-    }
     result.truncated = true;
     result.next_lineno = removed.line;
-    serialized = JSON.stringify(result);
   }
 
   if (hasMore && !result.truncated && !result.next_lineno) {
