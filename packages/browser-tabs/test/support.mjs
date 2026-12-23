@@ -29,6 +29,12 @@ export function startHost(t) {
   return {
     tabs,
     dir,
+    chrome: () => browser.browser,
+    async crashPage(index) {
+      const page = browser.browser.contexts()[0].pages()[index];
+      const session = await page.context().newCDPSession(page);
+      session.send('Page.crash').catch(() => {});
+    },
     async crash() {
       const session = await browser.browser.newBrowserCDPSession();
       await session.send('Browser.crash').catch(() => {});
@@ -65,8 +71,9 @@ export async function open(t, pages) {
   const { tab } = await host.tabs.open({ owner, url: `${url}/` });
   return {
     url,
+    host,
     another: async path => {
-      const { tab: id } = await host.tabs.open({ owner, url: url + path });
+      const { tab: id } = await host.tabs.open({ owner, url: path === null ? undefined : url + path });
       return (method, params) => host.tabs[method]({ owner, tab: id, limit: LIMIT, ...params });
     },
     run: (method, params) => host.tabs[method]({ owner, tab, limit: LIMIT, ...params }),

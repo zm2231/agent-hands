@@ -1,9 +1,8 @@
 import { randomBytes } from 'node:crypto';
 import { inspect } from 'node:util';
-import { Script } from 'node:vm';
 import { clipText, encodedBytes, excerpt } from './output.mjs';
 
-const MIN_LIMIT = 1 << 10;
+const MIN_LIMIT = 2 << 10;
 const URL_BYTES = 2 << 10;
 const TITLE_BYTES = 512;
 const MESSAGE_BYTES = 1 << 10;
@@ -16,6 +15,9 @@ const LOAD_STEP_MS = 500;
 const QUIET_MS = 100;
 const SETTLE_MS = 2_000;
 const SETTLE_POLL_MS = 10;
+const TITLE_MS = 2_000;
+const RESPONSIVE_MS = 500;
+const CLOSING_MS = 300;
 const CONSOLE_ENTRIES = 500;
 const CONSOLE_ENTRY_BYTES = 2 << 10;
 const KINDS = new Set(['click', 'type', 'select', 'hover', 'drag', 'press', 'upload']);
@@ -71,16 +73,34 @@ export function interactiveLines(tree) {
   }).join('\n');
 }
 
-function quietIn(quietMs) {
+function quietIn({ quietMs, maxMs }) {
   return new Promise(resolve => {
-    const done = () => { observer.disconnect(); resolve(); };
-    let timer = setTimeout(done, quietMs);
+    const done = quiet => {
+      observer.disconnect();
+      clearTimeout(timer);
+      clearTimeout(limit);
+      resolve(quiet);
+    };
     const observer = new MutationObserver(() => {
       clearTimeout(timer);
-      timer = setTimeout(done, quietMs);
+      timer = setTimeout(done, quietMs, true);
     });
+    let timer = setTimeout(done, quietMs, true);
+    const limit = setTimeout(done, maxMs, false);
     observer.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
   });
+}
+
+function jsonOf() {
+  const parents = [];
+  return JSON.stringify(this, function (_, value) {
+    while (parents.length && parents.at(-1) !== this) parents.pop();
+    if (typeof value === 'bigint') return `${value}n`;
+    if (value === null || typeof value !== 'object') return value;
+    if (parents.includes(value)) return '[Circular]';
+    parents.push(value);
+    return value;
+  }) ?? 'null';
 }
 
 class TabError extends Error {
@@ -110,7 +130,8 @@ function within(work, ms, message) {
 }
 
 const AsyncFunction = (async () => {}).constructor;
-const FUNCTION_TEXT = /^\s*(?:async\b\s*)?(?:function\b|\([^]*?\)\s*=>|[\w$]+\s*=>)/;
+const FUNCTION_TEXT = /^(?:async\b\s*)?(?:function\b|\([^]*?\)\s*=>|[\w$]+\s*=>)/;
+const LEADING_SPACE = /^(?:\s|\/\*[^]*?\*\/|\/\/[^\n]*\n)+/;
 
 function parses(make) {
   try {
@@ -121,15 +142,24 @@ function parses(make) {
   }
 }
 
-// Turns what an agent wrote into something Playwright can run: an expression
-// or function, a script whose last value counts, or a body with await or return.
-function runnable(source) {
-  if (parses(() => new AsyncFunction('element', `return (${source}\n)`))) {
-    const call = FUNCTION_TEXT.test(source) ? "typeof value === 'function' ? value(element) : value" : 'value';
-    return new AsyncFunction('element', `const value = (${source}\n);\nreturn ${call};`);
+const isExpression = source => parses(() => new AsyncFunction('element', `return (${source}\n)`));
+
+function isFunctionText(source) {
+  let text = source;
+  for (;;) {
+    text = text.replace(LEADING_SPACE, '').trimEnd();
+    if (!(text.startsWith('(') && text.endsWith(')') && isExpression(text.slice(1, -1)))) return FUNCTION_TEXT.test(text);
+    text = text.slice(1, -1);
   }
-  if (parses(() => new Script(source))) return source;
-  return parses(() => new AsyncFunction('element', source)) ? new AsyncFunction('element', source) : source;
+}
+
+// An expression as a function Playwright can run, calling it when it is itself
+// a function. Null when the source is a script of several statements.
+function asFunction(source) {
+  const text = source.replace(/[\s;]+$/, '');
+  if (!isExpression(text)) return null;
+  const result = isFunctionText(text) ? "typeof value === 'function' ? value(element) : value" : 'value';
+  return new AsyncFunction('element', `const value = (${text}\n);\nreturn ${result};`);
 }
 
 function shown(value) {
@@ -145,18 +175,45 @@ export class Tabs {
   constructor({ browser, output }) {
     this.browser = browser;
     this.output = output;
+    this.launching = null;
     this.contexts = new Map();
     this.tabs = new Map();
   }
 
   async open({ owner, url }) {
     if (!owner) throw failure('invalid', 'owner is required');
-    await this.browser.launch();
-    const context = await this.context(owner);
-    const page = await context.newPage();
-    const tab = { id: `t${randomBytes(6).toString('hex')}`, owner, page, dialog: null, console: [], dropped: 0 };
+    await (this.launching ??= this.browser.launch().finally(() => { this.launching = null; }));
+    const pending = this.context(owner);
+    const [page, session] = await pending.then(async context => {
+      // Playwright leaves newPage pending for good when its context closes first.
+      let closed;
+      const ended = new Promise((_, reject) => { closed = () => reject(new Error('the context closed')); });
+      context.once('close', closed);
+      try {
+        const opened = await Promise.race([context.newPage(), ended]);
+        return [opened, await context.newCDPSession(opened)];
+      } finally {
+        context.off('close', closed);
+      }
+    }).catch(error => {
+      if (this.contexts.get(owner) !== pending) throw failure('not_found', 'your tabs were closed while this one was opening');
+      throw error;
+    });
+    if (this.contexts.get(owner) !== pending) {
+      await page.close().catch(() => {});
+      throw failure('not_found', 'your tabs were closed while this one was opening');
+    }
+    const tab = { id: `t${randomBytes(6).toString('hex')}`, owner, page, session, dialog: null, console: [], dropped: 0 };
     page.on('dialog', dialog => { tab.dialog = dialog; });
-    page.on('close', () => this.tabs.delete(tab.id));
+    page.on('close', () => {
+      tab.gone ??= 'closed';
+      this.tabs.delete(tab.id);
+    });
+    page.on('crash', () => {
+      tab.gone = 'crashed';
+      this.tabs.delete(tab.id);
+      page.close().catch(() => {});
+    });
     page.on('console', message => {
       const { url, lineNumber } = message.location();
       this.record(tab, message.type(), message.text(), url ? `${url}:${lineNumber + 1}` : '');
@@ -167,16 +224,17 @@ export class Tabs {
     return this.describe(tab);
   }
 
-  async context(owner) {
-    let context = this.contexts.get(owner);
-    if (!context) {
-      context = await this.browser.browser.newContext({ viewport: { width: 1280, height: 720 } });
-      context.on('close', () => {
-        if (this.contexts.get(owner) === context) this.contexts.delete(owner);
-      });
-      this.contexts.set(owner, context);
-    }
-    return context;
+  context(owner) {
+    const known = this.contexts.get(owner);
+    if (known) return known;
+    const forgetIt = () => { if (this.contexts.get(owner) === pending) this.contexts.delete(owner); };
+    const pending = this.browser.browser.newContext({ viewport: { width: 1280, height: 720 } }).then(context => {
+      context.on('close', forgetIt);
+      return context;
+    });
+    pending.catch(forgetIt);
+    this.contexts.set(owner, pending);
+    return pending;
   }
 
   tab({ owner, tab: id }) {
@@ -185,10 +243,46 @@ export class Tabs {
     return tab;
   }
 
-  async describe(tab) {
-    const out = { tab: tab.id, url: clipText(tab.page.url(), URL_BYTES), title: clipText(await tab.page.title().catch(() => ''), TITLE_BYTES) };
-    if (tab.dialog) out.dialog = { type: tab.dialog.type(), message: clipText(tab.dialog.message(), MESSAGE_BYTES) };
+  stopped(tab) {
+    return !tab.page.context().browser()?.isConnected();
+  }
+
+  lost(tab) {
+    const why = tab.gone === 'crashed' ? 'crashed' : this.stopped(tab) ? 'was lost when the browser stopped' : 'was closed';
+    return failure('not_found', `tab ${tab.id} ${why}; open a new one`);
+  }
+
+  explain(tab, error) {
+    if (error instanceof TabError) return error;
+    return tab.gone ? this.lost(tab) : actionFailure(error);
+  }
+
+  // Playwright rejects calls on a closing page a moment before it says the page closed.
+  async closing(tab) {
+    const deadline = Date.now() + CLOSING_MS;
+    while (!tab.gone && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, SETTLE_POLL_MS));
+  }
+
+  async describe(tab, limit = Infinity) {
+    const title = await within(tab.page.title(), TITLE_MS, 'the page is busy').catch(async error => {
+      if (error.code !== 'timeout') await this.closing(tab);
+      return '';
+    });
+    if (tab.gone) throw this.lost(tab);
+    const out = { tab: tab.id, url: clipText(tab.page.url(), Math.min(URL_BYTES, limit / 4)), title: clipText(title, Math.min(TITLE_BYTES, limit / 8)) };
+    if (tab.dialog) out.dialog = { type: tab.dialog.type(), message: clipText(tab.dialog.message(), Math.min(MESSAGE_BYTES, limit / 4)) };
     return out;
+  }
+
+  // An action may close its own tab, which is an outcome rather than a failure.
+  async outcome(tab, settled) {
+    if (tab.gone === 'closed') {
+      // A stopping browser closes its pages just before it disconnects.
+      await new Promise(resolve => setTimeout(resolve, SETTLE_POLL_MS));
+      if (this.stopped(tab)) throw this.lost(tab);
+      return { tab: tab.id, closed: true };
+    }
+    return { ...await this.describe(tab), ...(settled === false ? { settled } : {}) };
   }
 
   record(tab, level, text, at) {
@@ -244,10 +338,11 @@ export class Tabs {
           await new Promise(resolve => setTimeout(resolve, SETTLE_POLL_MS));
           continue;
         }
-        const quiet = await within(page.evaluate(quietIn, QUIET_MS), deadline - Date.now(), 'still changing').then(() => true, () => false);
+        const maxMs = Math.max(deadline - Date.now(), 1);
+        const quiet = await within(page.evaluate(quietIn, { quietMs: QUIET_MS, maxMs }), maxMs, 'still changing').catch(() => false);
         if (quiet && !loading) return true;
       }
-      return page.isClosed();
+      return false;
     } finally {
       for (const [event, listener] of Object.entries(listeners)) page.off(event, listener);
     }
@@ -257,6 +352,7 @@ export class Tabs {
     try {
       await this.guarded(tab, () => tab.page.goto(url, { timeout: NAVIGATE_TIMEOUT_MS }));
     } catch (error) {
+      if (tab.gone) throw this.lost(tab);
       throw failure('navigation_failed', error.message.split('\n')[0]);
     }
   }
@@ -281,6 +377,7 @@ export class Tabs {
     const lines = body === '' ? 0 : body.split('\n').length;
     const full = `The whole ${noun} is in ${file} (${bytes} bytes, ${lines} lines); read it there.${note}`;
     const rest = { ...out, file, bytes, lines, truncated: true, full, [field]: '' };
+    if (encodedBytes(JSON.stringify(rest)) > limit) throw failure('invalid', `limit is too small for this result: ${limit} bytes`);
     const { text, truncated } = excerpt(body, limit - encodedBytes(JSON.stringify(rest)));
     if (truncated) return { ...rest, [field]: text };
     delete rest.full;
@@ -308,9 +405,9 @@ export class Tabs {
         tree = await (root ?? tab.page).ariaSnapshot(options);
       });
     } catch (error) {
-      throw actionFailure(error);
+      throw this.explain(tab, error);
     }
-    const out = await this.describe(tab);
+    const out = await this.describe(tab, limit);
     if (tab.dialog || tree === undefined) return out;
     if (params.interactive) tree = interactiveLines(tree);
     const note = root ? ' Its refs are valid until your next snapshot; refs outside this part of the page stop working now.' : ' Its refs are valid until your next snapshot.';
@@ -353,9 +450,9 @@ export class Tabs {
         body = await (this.root(tab, params) ?? tab.page.locator('body')).innerText({ timeout: ACTION_TIMEOUT_MS });
       });
     } catch (error) {
-      throw actionFailure(error);
+      throw this.explain(tab, error);
     }
-    const out = await this.describe(tab);
+    const out = await this.describe(tab, limit);
     if (tab.dialog || body === undefined) return out;
     if (loaded) out.loaded = loaded;
     return this.paged(tab, out, { extension: 'txt', field: 'text', noun: 'text' }, body, limit);
@@ -371,11 +468,35 @@ export class Tabs {
         body = await (this.root(tab, params) ?? tab.page.locator('body')).evaluate(linksIn);
       });
     } catch (error) {
-      throw actionFailure(error);
+      throw this.explain(tab, error);
     }
-    const out = await this.describe(tab);
+    const out = await this.describe(tab, limit);
     if (tab.dialog || body === undefined) return out;
     return this.paged(tab, out, { extension: 'links.md', field: 'links', noun: 'link list' }, body, limit);
+  }
+
+  // Runs statements the way the DevTools console does: await works at the top
+  // and the last value is the result. One with a return becomes a function body.
+  async script(tab, source) {
+    const { value, exceptionDetails } = await (async () => {
+      const { result, exceptionDetails } = await tab.session.send('Runtime.evaluate', { expression: source, replMode: true, awaitPromise: true, userGesture: true });
+      if (exceptionDetails || !result.objectId) return { value: result.unserializableValue ?? result.value, exceptionDetails };
+      if (result.type === 'function' || ![undefined, 'array'].includes(result.subtype)) return { value: result.description };
+      const copy = await tab.session.send('Runtime.callFunctionOn', { objectId: result.objectId, functionDeclaration: String(jsonOf), returnByValue: true });
+      return copy.exceptionDetails ? { value: result.description } : { value: JSON.parse(copy.result.value) };
+    })();
+    if (!exceptionDetails) return value;
+    const message = exceptionDetails.exception?.description ?? String(exceptionDetails.exception?.value ?? exceptionDetails.text);
+    if (/^SyntaxError: Illegal return/.test(message)) return tab.page.evaluate(new AsyncFunction(source));
+    throw new Error(message);
+  }
+
+  // A script stuck in a loop would hang every later call on its tab. Chrome
+  // only ends it through a session opened before the loop began.
+  async unblock(tab) {
+    if (tab.gone || tab.dialog) return;
+    if (await within(tab.session.send('Runtime.evaluate', { expression: '1' }), RESPONSIVE_MS, 'busy').catch(() => false)) return;
+    await within(tab.session.send('Runtime.terminateExecution'), RESPONSIVE_MS, 'busy').catch(() => {});
   }
 
   async evaluate(params) {
@@ -385,17 +506,21 @@ export class Tabs {
     if (typeof expression !== 'string' || !expression.trim()) throw failure('invalid', 'expression is required: JavaScript to run in the page');
     if (tab.dialog) throw failure('dialog_open', 'a dialog is open; answer it with the dialog action first');
     const timeout = Math.min(Math.max(Number(params.timeoutMs) || MAX_WAIT_MS, 1), MAX_WAIT_MS);
+    const call = asFunction(expression);
+    if (ref && !call) throw failure('invalid', 'with a ref, give one function or expression, such as element => element.value');
     let body;
     try {
       await this.guarded(tab, async () => {
         await this.present(tab, ref);
-        const work = ref ? this.locate(tab, ref).evaluate(runnable(expression)) : tab.page.evaluate(runnable(expression));
-        body = shown(await within(work, timeout, `the expression did not finish within ${timeout} ms`));
+        const work = ref ? this.locate(tab, ref).evaluate(call) : call ? tab.page.evaluate(call) : this.script(tab, expression);
+        body = shown(await within(work, timeout, `the expression did not finish within ${timeout} ms; what it started may still be running in the page`));
       });
     } catch (error) {
-      throw error instanceof TabError ? error : failure('evaluate_failed', clipText(error.message.replace(/^\w+\.evaluate: /, ''), MESSAGE_BYTES));
+      if (error.code === 'timeout') await this.unblock(tab);
+      if (error instanceof TabError || tab.gone) throw this.explain(tab, error);
+      throw failure('evaluate_failed', clipText(error.message.replace(/^\w+\.evaluate: /, ''), MESSAGE_BYTES));
     }
-    const out = await this.describe(tab);
+    const out = await this.describe(tab, limit);
     if (tab.dialog || body === undefined) return out;
     return this.paged(tab, out, { extension: 'result.txt', field: 'result', noun: 'result' }, body, limit);
   }
@@ -406,7 +531,7 @@ export class Tabs {
     const entries = params.errors ? tab.console.filter(({ level }) => level === 'error' || level === 'exception') : tab.console;
     const body = entries.map(({ level, text, at }) => `[${level}] ${text}${at ? ` (${at})` : ''}`).join('\n');
     const { dropped } = tab;
-    const out = { ...await this.describe(tab), entries: entries.length, ...(dropped ? { dropped } : {}) };
+    const out = { ...await this.describe(tab, limit), entries: entries.length, ...(dropped ? { dropped } : {}) };
     if (params.clear) {
       tab.console = [];
       tab.dropped = 0;
@@ -440,7 +565,7 @@ export class Tabs {
         result = { moved: before?.y !== after?.y, inView: Boolean(after && view && after.y < view.height && after.y + after.height > 0) };
       });
     } catch (error) {
-      throw actionFailure(error);
+      throw this.explain(tab, error);
     }
     const out = await this.describe(tab);
     if (tab.dialog || !result) return out;
@@ -479,7 +604,7 @@ export class Tabs {
         result = { dismissed: open < after, by: `button "${name}"`, open };
       });
     } catch (error) {
-      throw failure('action_failed', error.message.split('\n')[0]);
+      throw this.explain(tab, error);
     }
     const out = await this.describe(tab);
     return result ? { ...out, ...result } : out;
@@ -497,7 +622,7 @@ export class Tabs {
           : await tab.page.screenshot({ fullPage: Boolean(params.fullPage), timeout: ACTION_TIMEOUT_MS });
       });
     } catch (error) {
-      throw actionFailure(error);
+      throw this.explain(tab, error);
     }
     const out = await this.describe(tab);
     if (tab.dialog || image === undefined) return out;
@@ -516,9 +641,10 @@ export class Tabs {
         settled = await this.settled(tab, () => this.perform(tab, params));
       });
     } catch (error) {
-      throw actionFailure(error);
+      if (tab.gone === 'closed') return this.outcome(tab);
+      throw this.explain(tab, error);
     }
-    return { ...await this.describe(tab), ...(settled === false ? { settled } : {}) };
+    return this.outcome(tab, settled);
   }
 
   locate(tab, ref) {
@@ -530,22 +656,26 @@ export class Tabs {
   async present(tab, ...refs) {
     for (const ref of refs) {
       if (!ref) continue;
-      if (await this.locate(tab, ref).count().catch(() => 0) === 0) throw failure('stale_ref', `no element ${ref}: the page changed or a newer snapshot replaced it; take a new snapshot and use its refs`);
+      const found = await within(this.locate(tab, ref).count(), ACTION_TIMEOUT_MS, 'the page did not respond within 10 s; it may still be loading. Wait, or navigate somewhere else').catch(error => {
+        if (/invalid frame in aria-ref|frame was detached|execution context was destroyed/i.test(error.message)) return 0;
+        throw error;
+      });
+      if (found === 0) throw failure('stale_ref', `no element ${ref}: the page changed or a newer snapshot replaced it; take a new snapshot and use its refs`);
     }
   }
 
   async perform(tab, { kind, ref, target, text, key, values, files }) {
     const timeout = ACTION_TIMEOUT_MS;
     switch (kind) {
-      case 'click': return this.locate(tab, ref).click({ timeout });
+      case 'click': return this.locate(tab, ref).click({ timeout, noWaitAfter: true });
       case 'hover': return this.locate(tab, ref).hover({ timeout });
       case 'type': return this.locate(tab, ref).fill(text ?? '', { timeout });
-      case 'select': return this.locate(tab, ref).selectOption(values ?? [], { timeout });
+      case 'select': return this.locate(tab, ref).selectOption(values ?? [], { timeout, noWaitAfter: true });
       case 'upload': return this.locate(tab, ref).setInputFiles(files ?? [], { timeout });
       case 'drag': return this.locate(tab, ref).dragTo(this.locate(tab, target), { timeout });
       case 'press':
         if (!key) throw failure('invalid', 'key is required, for example Enter');
-        return ref ? this.locate(tab, ref).press(key, { timeout }) : tab.page.keyboard.press(key);
+        return ref ? this.locate(tab, ref).press(key, { timeout, noWaitAfter: true }) : tab.page.keyboard.press(key);
     }
   }
 
@@ -565,7 +695,7 @@ export class Tabs {
       });
     } catch (error) {
       if (error.name === 'TimeoutError') throw failure('timeout', error.message.split('\n')[0]);
-      throw actionFailure(error);
+      throw this.explain(tab, error);
     }
     return this.describe(tab);
   }
@@ -576,10 +706,15 @@ export class Tabs {
     if (!dialog) throw failure('no_dialog', 'no dialog is open on this tab');
     tab.dialog = null;
     let settled;
-    await this.guarded(tab, async () => {
-      settled = await this.settled(tab, () => params.accept ? dialog.accept(params.text) : dialog.dismiss());
-    });
-    return { ...await this.describe(tab), ...(settled === false ? { settled } : {}) };
+    try {
+      await this.guarded(tab, async () => {
+        settled = await this.settled(tab, () => params.accept ? dialog.accept(params.text) : dialog.dismiss());
+      });
+    } catch (error) {
+      if (tab.gone === 'closed') return this.outcome(tab);
+      throw this.explain(tab, error);
+    }
+    return this.outcome(tab, settled);
   }
 
   async resize(params) {
@@ -594,7 +729,9 @@ export class Tabs {
   async list({ owner }) {
     const tabs = [];
     for (const tab of this.tabs.values()) {
-      if (tab.owner === owner) tabs.push(await this.describe(tab));
+      if (tab.owner !== owner) continue;
+      const entry = await this.describe(tab).catch(error => { if (!tab.gone) throw error; });
+      if (entry) tabs.push(entry);
     }
     return { tabs };
   }
@@ -609,9 +746,9 @@ export class Tabs {
   async closeOwner({ owner }) {
     const closed = [...this.tabs.values()].filter(tab => tab.owner === owner).map(tab => tab.id);
     for (const id of closed) this.tabs.delete(id);
-    const context = this.contexts.get(owner);
+    const pending = this.contexts.get(owner);
     this.contexts.delete(owner);
-    await context?.close().catch(() => {});
+    await pending?.then(context => context.close()).catch(() => {});
     this.output.removeOwner(owner);
     return { closed };
   }

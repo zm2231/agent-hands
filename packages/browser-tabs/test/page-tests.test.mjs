@@ -13,6 +13,11 @@ test('evaluate returns values, waits for promises, reads one element and reports
   assert.equal((await run('evaluate', { expression: 'async () => "called"' })).result, 'called');
   assert.equal((await run('evaluate', { expression: 'await Promise.resolve(4)' })).result, '4');
   assert.equal((await run('evaluate', { expression: 'const r = await Promise.resolve(5); return r' })).result, '5');
+  for (const [expression, result] of [
+    ['(function () { return 42 })', '42'], ['((() => 43))', '43'], ['() => 44;', '44'], ['/* why */ () => 45', '45'], ['x => typeof x', 'undefined'],
+    ['const n = await Promise.resolve(5); n + 1', '6'], ['if (true) { 7 }', '7'], ['const f = () => 8; f', '() => 8'], ['let e = document.querySelector("input"); e', 'input'],
+    ['const list = [1, { a: 2 }]; list', JSON.stringify([1, { a: 2 }], null, 2)],
+  ]) assert.equal((await run('evaluate', { expression })).result, result, expression);
   assert.equal((await run('evaluate', { expression: '(() => 6)()' })).result, '6');
   assert.equal((await run('evaluate', { expression: 'window.clicks = 0; window.bump = () => ++clicks; 1' })).result, '1');
   await run('evaluate', { expression: 'window.bump' });
@@ -22,6 +27,8 @@ test('evaluate returns values, waits for promises, reads one element and reports
   assert.match((await run('evaluate', { expression: 'const o = { n: 1n }; o.self = o; o' })).result, /1n/);
   const { snapshot } = await run('snapshot');
   assert.equal((await run('evaluate', { ref: ref(snapshot, 'textbox "Name"'), expression: 'el => el.value' })).result, 'Ada');
+  assert.equal((await run('evaluate', { ref: ref(snapshot, 'textbox "Name"'), expression: '(async function (el) { return el.value })' })).result, 'Ada');
+  assert.equal((await fail('evaluate', { ref: ref(snapshot, 'textbox "Name"'), expression: 'const v = element.value; v' })).code, 'invalid');
 
   const thrown = await fail('evaluate', { expression: 'null.missing' });
   assert.equal(thrown.code, 'evaluate_failed');
@@ -118,10 +125,12 @@ test('refs work inside iframes and shadow DOM, and a covered or disabled button 
   const [covered, off] = await Promise.all(['Covered', 'Off'].map(name => fail('act', { kind: 'click', ref: ref(snapshot, `button "${name}"`) })));
   assert.match(covered.message, /id="cover".*intercepts pointer events/);
   assert.match(off.message, /element is not enabled/);
+  await run('evaluate', { expression: 'document.querySelector("iframe").remove()' });
+  assert.equal((await fail('act', { kind: 'click', ref: ref(snapshot, 'button "Inside"') })).code, 'stale_ref');
 });
 
 test('an action waits for the page to go still, but no longer than two seconds', async t => {
-  const { run } = await open(t, {
+  const { run, fail, url } = await open(t, {
     '/': `<p id=out>none</p><button onclick="let n = 0; const id = setInterval(() => { out.textContent = 'step ' + ++n; if (n === 5) clearInterval(id) }, 50)">Steps</button>
       <button onclick="setInterval(() => { out.textContent = Math.random() }, 20)">Forever</button><a href="/slow">Slow</a><a href="/empty">Empty</a>`,
     '/slow': () => {},
@@ -139,4 +148,8 @@ test('an action waits for the page to go still, but no longer than two seconds',
   assert.ok(empty.ms < 1500 && empty.settled === undefined, JSON.stringify(empty));
   const forever = await click('button "Forever"');
   assert.ok(forever.ms >= 1900 && forever.ms < 3500 && forever.settled === false, JSON.stringify(forever));
+  const slow = await click('link "Slow"');
+  assert.ok(slow.ms >= 1900 && slow.ms < 3500 && slow.settled === false, JSON.stringify(slow));
+  assert.equal((await fail('act', { kind: 'click', ref: ref(snapshot, 'button "Steps"') })).code, 'timeout');
+  assert.match((await run('navigate', { url: `${url}/` })).url, /\/$/);
 });

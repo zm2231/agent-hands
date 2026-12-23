@@ -24,10 +24,8 @@ export interface Paged {
   full?: string;
 }
 
-/** Present and false when the page was still changing or loading after two seconds. */
-export interface Settled {
-  settled?: false;
-}
+/** `settled` is present and false when the page was still changing or loading after two seconds. */
+export type Outcome = (TabState & { settled?: false; closed?: undefined }) | { tab: string; closed: true };
 
 export interface OwnedTab {
   owner: string;
@@ -35,7 +33,7 @@ export interface OwnedTab {
 }
 
 export interface Limited extends OwnedTab {
-  /** Most bytes the encoded result may take, at least 1024. The rest is in `file`. */
+  /** Most bytes the encoded result may take, at least 2048. The rest is in `file`. */
   limit: number;
 }
 
@@ -67,10 +65,10 @@ export class Tabs {
   console(params: Limited & { errors?: boolean; clear?: boolean }): Promise<TabState & Paged & { console: string; entries: number; dropped?: number }>;
   screenshot(params: OwnedTab & { ref?: string; fullPage?: boolean }): Promise<TabState & { file?: string; bytes?: number; width?: number; height?: number }>;
   scroll(params: OwnedTab & { to?: 'top' | 'bottom'; by?: number; ref?: string; idle?: boolean }): Promise<TabState & { moved?: boolean; inView?: boolean; scroller?: 'page' | 'element'; scrollTop?: number; scrollHeight?: number; clientHeight?: number; atEnd?: boolean; idle?: boolean }>;
-  act(params: Action): Promise<TabState & Settled>;
+  act(params: Action): Promise<Outcome>;
   dismiss(params: OwnedTab): Promise<TabState & { dismissed?: boolean; by?: string; detail?: string; open?: number }>;
   wait(params: OwnedTab & { text?: string; ref?: string; selector?: string; expression?: string; url?: string; idle?: boolean; timeoutMs?: number }): Promise<TabState>;
-  dialog(params: OwnedTab & { accept?: boolean; text?: string }): Promise<TabState & Settled>;
+  dialog(params: OwnedTab & { accept?: boolean; text?: string }): Promise<Outcome>;
   resize(params: OwnedTab & { width: number; height: number }): Promise<TabState>;
   list(params: { owner: string }): Promise<{ tabs: TabState[] }>;
   close(params: OwnedTab): Promise<{ closed: string[] }>;
