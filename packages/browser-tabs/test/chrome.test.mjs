@@ -33,6 +33,7 @@ for (const end of ['SIGKILL', 'both', 'abort', 'exit', 'close']) {
   test(`Chrome and its folders go when the owner ends by ${end}`, async t => {
     const dir = folder(t);
     const owner = spawn(process.execPath, [new URL('owner.mjs', import.meta.url).pathname, dir, end], { stdio: ['ignore', 'pipe', 'inherit'] });
+    t.after(() => owner.kill('SIGKILL'));
     let out = '';
     owner.stdout.on('data', chunk => { out += chunk; });
     await new Promise(resolve => owner.once('close', resolve));
@@ -52,6 +53,7 @@ test('an owner killed at any moment of a launch leaves nothing behind', async t 
     const dir = folder(t);
     const temp = path.dirname(dir);
     const owner = spawn(process.execPath, [new URL('owner.mjs', import.meta.url).pathname, dir, 'launching'], { stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, TMPDIR: temp } });
+    t.after(() => owner.kill('SIGKILL'));
     await new Promise(resolve => owner.stdout.once('data', resolve));
     await new Promise(resolve => setTimeout(resolve, delay));
     owner.kill('SIGKILL');
@@ -68,6 +70,7 @@ test('a Chrome that dies with its owner during a launch leaves nothing behind', 
     const dir = folder(t);
     const temp = path.dirname(dir);
     const owner = spawn(process.execPath, [new URL('owner.mjs', import.meta.url).pathname, dir, 'launching'], { stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, TMPDIR: temp } });
+    t.after(() => owner.kill('SIGKILL'));
     let started;
     assert.ok(await until(() => {
       started = execFileSync('ps', ['-axww', '-o', 'pid=,args='], { encoding: 'utf8' }).split('\n').find(line => line.includes(`--browser-tabs-files=${dir}`));
