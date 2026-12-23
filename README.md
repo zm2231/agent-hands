@@ -152,7 +152,7 @@ The result starts with a `ref_id` such as `qa/t3f9a1c2b4d5`, which later calls u
 
 ### Reading only what changed
 
-Every `open` answer has a `revision`. Pass it back as `since` to get only the lines removed and added after that read. Or add `"observe": true` to an action such as `click` or `type`, and its answer includes what changed since the page was last read:
+Every `open` and `find` answer has a `revision` of the whole page. Pass it back as `since` to get only the lines removed and added after that read. Or add `"observe": true` to an action such as `click` or `type`, and its answer includes what changed since the page was last read:
 
 ```
 ref_id: qa/t1f0c

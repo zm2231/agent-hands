@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { renderSnapshot, takeSnapshot } from "../src/browser/snapshot.js";
+import { renderSnapshot, takeSnapshot, readPage } from "../src/browser/snapshot.js";
 import { ElementRefs } from "../src/browser/element-refs.js";
 import { resolveElement } from "../src/browser/actions/element-resolve.js";
 import { createFakeCDP } from "./fake-cdp.js";
@@ -77,6 +77,36 @@ function pageOf(nodes: Array<{ role: string; name: string; id?: number }>) {
 }
 
 describe("renderSnapshot", () => {
+  const read = async (...nodes: Array<[string, string, string[]?, string?]>) => {
+    const parent = new Map(nodes.flatMap(([, , childIds], i) => (childIds ?? []).map((id) => [id, String(i)])));
+    const cdp = createFakeCDP([{ method: "Accessibility.getFullAXTree", result: { nodes: nodes.map(([role, name, childIds, value], i) => ({
+      nodeId: String(i), parentId: parent.get(String(i)), childIds: childIds ?? [], role: { value: role }, name: { value: name }, value: { value }, backendDOMNodeId: i + 1,
+    })) } }]);
+    return (await readPage(cdp, "session-1", new ElementRefs())).lines;
+  };
+
+  it("keeps text its button or heading does not already show", async () => {
+    const shown = async (...nodes: Parameters<typeof read>) => (await read(...nodes)).map(({ text }) => text);
+    expect(await shown(["button", "Cart", ["1"]], ["StaticText", "art"])).toEqual(["[1] button Cart", "art"]);
+    expect(await shown(["link", "Read more", ["1", "2"]], ["StaticText", "Read "], ["StaticText", "more"])).toEqual(["[1] link Read more"]);
+    expect(await shown(["textbox", "Note", ["1"], "milk"], ["StaticText", "milk"])).toEqual(["[1] textbox Note = milk"]);
+    const long = `${"x".repeat(2_500)}END`;
+    expect((await shown(["heading", long, ["1"]], ["StaticText", long])).join("")).toContain("END");
+  });
+
+  it("compares names past the point where they are cut", async () => {
+    const long = "x".repeat(2_500);
+    for (const role of ["heading", "image", "button", "row"]) {
+      const compared = async (end: string) => (await read([role, long + end])).map((line) => line.compare ?? line.text).join("\n");
+      expect(await compared("a"), role).not.toBe(await compared("b"));
+    }
+  });
+
+  it("does not let page text pass for a change marker", async () => {
+    for (const text of ["+ approved", "- removed", "@ line 4"]) expect((await read(["StaticText", text]))[0].text).toBe(`\\${text}`);
+    expect((await read(["StaticText", "+1 555 0100"]))[0].text).toBe("+1 555 0100");
+  });
+
   it("reads in page order, keeps a sentence together and says nothing twice", async () => {
     const node = (nodeId: string, parentId: string | undefined, role: string, name: string, childIds: string[] = []) =>
       ({ nodeId, parentId, childIds, role: { value: role }, name: { value: name }, backendDOMNodeId: Number(nodeId) });

@@ -16,6 +16,7 @@ export interface PageRead {
 export interface Change {
   sign: "+" | "-" | "@";
   line: PageLine;
+  at: number;
 }
 
 const KEPT = 5;
@@ -56,13 +57,14 @@ export function changesBetween(before: PageLine[], after: PageLine[]): Change[] 
     endAfter--;
   }
   const edits = shortestEdit(before.slice(start, endBefore).map(compared), after.slice(start, endAfter).map(compared));
-  if (!edits || edits.length >= after.length) return undefined;
+  if (!edits || (edits.length > 0 && edits.length >= after.length)) return undefined;
 
   const changes: Change[] = [];
   let expected = { x: -1, y: -1 };
   for (const { x, y, added } of edits) {
-    if (x !== expected.x || y !== expected.y) changes.push({ sign: "@", line: { text: `line ${start + y + 1}` } });
-    changes.push(added ? { sign: "+", line: after[start + y] } : { sign: "-", line: before[start + x] });
+    const at = start + y + 1;
+    if (x !== expected.x || y !== expected.y) changes.push({ sign: "@", line: { text: `line ${at}` }, at });
+    changes.push(added ? { sign: "+", line: after[start + y], at } : { sign: "-", line: before[start + x], at });
     expected = added ? { x, y: y + 1 } : { x: x + 1, y };
   }
   return changes;

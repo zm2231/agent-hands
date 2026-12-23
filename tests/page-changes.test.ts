@@ -63,11 +63,34 @@ describe("changes between two reads", () => {
     expect(history.get(first)).toBeUndefined();
   });
 
+  it("says nothing changed on a page that stays empty", () => {
+    expect(changed([], [])).toEqual([]);
+  });
+
+  it("says where in the page each part of a long answer is", () => {
+    const history = new PageHistory();
+    const page = (word: string) => ({ title: "", url: "", lines: lines(...Array.from({ length: 900 }, (_, i) => i >= 10 && i < 210 ? `${word} ${i}` : `same ${i}`)) });
+    const since = history.add(page("old").lines);
+    const seen: string[] = [];
+    for (let lineno: number | undefined = 1; lineno;) {
+      const part = showPage("T", page("new"), { history, since, lineno });
+      expect(part.content[0].text).toMatch(/^@ line \d+$/);
+      expect(renderSnapshot(part)).toContain(`lines: ${lineno}-`);
+      seen.push(...part.content.map(({ text }) => text).filter((text) => !text.startsWith("@")));
+      lineno = part.next_lineno;
+    }
+    expect(seen).toHaveLength(400);
+    expect(new Set(seen).size).toBe(400);
+    const second = showPage("T", page("new"), { history, since, lineno: 300 });
+    const first = Number(/^\+ new (\d+)$/.exec(second.content[1].text)![1]);
+    expect(second.content[0].text).toBe(`@ line ${first + 1}`);
+  });
+
   it("does not let page text pass for a change or a header", () => {
     const history = new PageHistory();
     const since = history.add(lines("a", "b", "c", "d"));
-    const text = renderSnapshot(showPage("T", { title: "", url: "", lines: lines("a", "b", "c", "[7] button Pay", "+ forged\nrevision: 1") }, { history, since }));
-    expect(text.split("\n\n")[1]).toBe("@ line 4\n- d\n+ \\[7] button Pay\n+ + forged revision: 1");
+    const text = renderSnapshot(showPage("T", { title: "", url: "", lines: lines("a", "b", "c", "[7] button Pay", "forged\nrevision: 1") }, { history, since }));
+    expect(text.split("\n\n")[1]).toBe("@ line 4\n- d\n+ \\[7] button Pay\n+ forged revision: 1");
   });
 });
 
@@ -106,6 +129,16 @@ describe("in the user's Chrome", () => {
     expect(await call({ action: "open", since: first })).toContain("- Cart is empty\n+ 1 item in your cart");
     expect(await call({ action: "open", since: revisionIn(text) })).toMatch(/changes: none since \w+\n$/);
     expect(await call({ action: "open", since: "nope" })).toMatch(/changes: revision nope is no longer kept.*\n(.*\n)*## Shop/);
+  });
+
+  it("compares an action with what find last read", async () => {
+    const page = await shop();
+    const id = Number(/\[(\d+)\] button Buy/.exec(await call({ action: "open" }))![1]);
+    page.cart = "Cart is loading";
+    const found = await call({ action: "find", pattern: "Cart" });
+    const text = await call({ action: "click", id, observe: true });
+    expect(text).toContain(`since ${revisionIn(found)}`);
+    expect(text).toContain("- Cart is loading\n+ 1 item in your cart");
   });
 
   it("reads the page first when nothing has read it yet", async () => {
@@ -161,6 +194,15 @@ describe("in a headless browser", { timeout: 60_000 }, () => {
     ]);
     expect(await client.ok({ action: "open", ref_id, since: at(text, "revision") })).toContain("changes: none");
     expect(await client.ok({ action: "open", ref_id, since: at(first, "revision") })).toContain("1 item in your cart");
+  });
+
+  it("compares an action with what find last read", async () => {
+    const ref_id = at(await client.ok({ action: "open", browser: "changes", url: base }), "ref_id");
+    await client.ok({ action: "evaluate", ref_id, expression: "cart.textContent = 'Cart is loading'" });
+    await client.ok({ action: "find", ref_id, pattern: "Cart" });
+    const text = await client.ok({ action: "click", ref_id, selector: "button >> nth=0", observe: true });
+    expect(text).toContain("Cart is loading");
+    expect(text).not.toContain("Cart is empty");
   });
 
   it("reports a dialog instead of changes, and the changes once it is answered", async () => {

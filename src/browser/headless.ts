@@ -1,7 +1,7 @@
 // Named headless browsers: one Chrome per agent-hands process, private cookies and tabs per name.
 
 import { randomUUID } from "node:crypto";
-import { rmSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -223,9 +223,9 @@ export class HeadlessBrowsers {
   }
 
   private async read(tabs: Tabs, name: string, tab: string): Promise<{ state: TabState; page?: PageRead }> {
-    const { snapshot, ...state } = await tabs.snapshot({ owner: name, tab, limit: WHOLE_RESULT_BYTES });
+    const { snapshot, truncated, file, ...state } = await tabs.snapshot({ owner: name, tab, limit: WHOLE_RESULT_BYTES });
     if (snapshot === undefined) return { state };
-    const lines = snapshot.split("\n").filter(Boolean)
+    const lines = (truncated ? readFileSync(file!, "utf8") : snapshot).split("\n").filter(Boolean)
       .map((text) => ({
         text: text.length > LINE_CHARS ? `${text.slice(0, LINE_CHARS)}… (cut; use the text action)` : text,
         // The page itself is marked active only while nothing in it has the focus.

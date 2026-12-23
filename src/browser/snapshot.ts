@@ -73,6 +73,8 @@ function oneLine(s: string): string {
 
 const RESERVED_LINE = /^\s*(\[\d+\]|(ref_id|title|url|revision|result|settled|opened|opened_more|changes|pattern|lines|next_lineno):)/i;
 
+const CHANGE_MARKER = /^(?:[+-](?=\s|$)|@ line \d)/;
+
 // Page text that looks like an element or header line is escaped so a page cannot forge one.
 function escapeLine(raw: string, elementId?: number): string {
   const text = oneLine(raw);
@@ -103,6 +105,7 @@ export interface WindowOptions {
   pattern?: string;
   lineno?: number;
   responseLength?: string;
+  lead?: (index: number) => string | undefined;
   landed?: Pick<SnapshotResult, "settled" | "opened" | "opened_more" | "revision" | "result" | "changes">;
 }
 
@@ -114,8 +117,7 @@ export interface ReadOptions extends WindowOptions {
 // Shows a page, or only what changed in it since an earlier read.
 export function showPage(refId: string, { title, url, lines }: PageRead, { history, since, ...options }: ReadOptions): SnapshotResult {
   if (!history || options.pattern) {
-    if (history && !history.latest) history.add(lines);
-    return fitLines(refId, title, url, lines, options);
+    return fitLines(refId, title, url, lines, history ? { ...options, landed: { ...options.landed, revision: history.add(lines) } } : options);
   }
   const before = since === undefined ? undefined : history.get(since);
   const landed = { ...options.landed, revision: history.add(lines) };
@@ -125,7 +127,12 @@ export function showPage(refId: string, { title, url, lines }: PageRead, { histo
   if (!changes) return fitLines(refId, title, url, lines, { ...options, landed: { ...landed, changes: `most of the page since ${since}, so this is the whole page` } });
   const count = (sign: string) => changes.filter((change) => change.sign === sign).length;
   const said = changes.length === 0 ? `none since ${since}` : `${count("-")} lines removed, ${count("+")} added since ${since}`;
-  return fitLines(refId, title, url, changes.map(({ sign, line }) => ({ text: `${sign} ${escapeLine(line.text, line.elementId)}` })), { ...options, landed: { ...landed, changes: said } });
+  return fitLines(refId, title, url, changes.map(({ sign, line }) => ({ text: `${sign} ${escapeLine(line.text, line.elementId)}` })), {
+    ...options,
+    landed: { ...landed, changes: said },
+    // A window that starts inside a group says where in the page it is.
+    lead: (index) => changes[index].sign === "@" ? undefined : `@ line ${changes[index].at}`,
+  });
 }
 
 // Keeps the lines that match, start at lineno and fit one answer.
@@ -159,6 +166,9 @@ export function fitLines(refId: string, title: string, url: string, allLines: Pa
     }
     content.push(cl);
   }
+
+  const lead = content.length > 0 ? options.lead?.(startIdx) : undefined;
+  if (lead) content.unshift({ line: startIdx + 1, text: lead });
 
   const cappedPattern = options.pattern
     ? byteCap(cap(options.pattern, FIELD_CAPS.pattern), 4_000)
@@ -202,8 +212,9 @@ interface Placed {
   node: AXNode;
   /** The element whose line of text this belongs to. */
   block?: AXNode;
-  /** The name and value already shown for the link, field or heading around this node. */
-  namedBy: string;
+  parent?: Placed;
+  /** The link, field or heading around this node already shows all the text in it. */
+  alreadyShown: boolean;
   /** Its name is only the text inside it, which follows line by line. */
   repeatsContents: boolean;
 }
@@ -221,17 +232,16 @@ function inPageOrder(nodes: AXNode[]): Placed[] {
   const texts = new Map<AXNode, string>();
   const placed: Placed[] = [];
   const pending: Placed[] = nodes.filter((node) => !node.parentId || !byId.has(node.parentId)).reverse()
-    .map((node) => ({ node, namedBy: "", repeatsContents: false }));
+    .map((node) => ({ node, alreadyShown: false, repeatsContents: false }));
   while (pending.length > 0) {
     const at = pending.pop()!;
     placed.push(at);
     const role = String(at.node.role?.value ?? "");
     const inline = at.node.ignored || INLINE_ROLES.has(role) || (role === "generic" && besideText(byId.get(at.node.parentId)));
-    const named = role === "heading" || INTERACTIVE_ROLES.has(role);
-    const inside = { block: inline ? at.block : at.node, namedBy: named ? `${at.node.name?.value ?? ""}\n${at.node.value?.value ?? ""}` : at.namedBy };
+    const inside = { block: inline ? at.block : at.node, parent: at, alreadyShown: false, repeatsContents: false };
     for (const id of [...(at.node.childIds ?? [])].reverse()) {
       const child = byId.get(id);
-      if (child) pending.push({ node: child, ...inside, repeatsContents: false });
+      if (child) pending.push({ node: child, ...inside });
     }
   }
   for (const at of [...placed].reverse()) {
@@ -240,6 +250,13 @@ function inPageOrder(nodes: AXNode[]): Placed[] {
     const inside = (at.node.childIds ?? []).map((id) => texts.get(byId.get(id)!) ?? "").join("");
     texts.set(at.node, role === "StaticText" ? squeezed(at.node.name?.value) : inside || squeezed(at.node.name?.value));
     at.repeatsContents = inside !== "" && inside === squeezed(at.node.name?.value);
+    const shows = (text: unknown, max: number) => inside === squeezed(text) && String(text ?? "").length <= max;
+    at.alreadyShown = (role === "heading" || INTERACTIVE_ROLES.has(role))
+      && (shows(at.node.name?.value, FIELD_CAPS.elementName) || shows(at.node.value?.value, FIELD_CAPS.elementValue));
+  }
+  for (const at of placed) {
+    const role = String(at.node.role?.value ?? "");
+    if (role !== "heading" && !INTERACTIVE_ROLES.has(role)) at.alreadyShown = at.parent?.alreadyShown ?? false;
   }
   return placed;
 }
@@ -252,6 +269,10 @@ export async function takeSnapshot(
   options: ReadOptions = {}
 ): Promise<SnapshotResult> {
   return showPage(refId, await readPage(cdp, sessionId, elementRefs), options);
+}
+
+function cutLine(text: string, whole: string): PageLine {
+  return whole === text ? { text } : { text, compare: whole };
 }
 
 export async function readPage(cdp: CDPClient, sessionId: string, elementRefs: ElementRefs): Promise<PageRead> {
@@ -282,7 +303,7 @@ export async function readPage(cdp: CDPClient, sessionId: string, elementRefs: E
   const allLines: PageLine[] = [];
 
   let textBlock: AXNode | undefined;
-  for (const { node, block, namedBy, repeatsContents } of nodes) {
+  for (const { node, block, alreadyShown, repeatsContents } of nodes) {
     const role = String(node.role?.value ?? "");
     const name = String(node.name?.value ?? "");
     const value = String(node.value?.value ?? "");
@@ -294,7 +315,7 @@ export async function readPage(cdp: CDPClient, sessionId: string, elementRefs: E
     if (role === "StaticText") {
       // Coalesce into previous text.
       const text = name || value;
-      if (text && !namedBy.includes(text.trim())) {
+      if (text && !alreadyShown) {
         const prev = allLines.at(-1);
         if (prev && block && textBlock === block) {
           if (prev.text.length + text.length <= TEXT_PIECE_LEN) {
@@ -311,12 +332,12 @@ export async function readPage(cdp: CDPClient, sessionId: string, elementRefs: E
     textBlock = undefined;
 
     if (role === "heading") {
-      allLines.push({ text: `## ${cap(name, FIELD_CAPS.elementName)}` });
+      allLines.push(cutLine(`## ${cap(name, FIELD_CAPS.elementName)}`, `## ${name}`));
       continue;
     }
 
     if (role === "image") {
-      allLines.push({ text: `[image: ${cap(name || "unnamed", FIELD_CAPS.elementName)}]` });
+      allLines.push(cutLine(`[image: ${cap(name || "unnamed", FIELD_CAPS.elementName)}]`, `[image: ${name || "unnamed"}]`));
       continue;
     }
 
@@ -327,7 +348,7 @@ export async function readPage(cdp: CDPClient, sessionId: string, elementRefs: E
       if (value) parts.push(`= ${cap(value, FIELD_CAPS.elementValue)}`);
       const text = parts.join(" ");
       const whole = [`[${id}]`, role, ...(name ? [name] : []), ...(value ? [`= ${value}`] : [])].join(" ");
-      allLines.push({ text, elementId: id, ...(whole === text ? {} : { compare: whole }) });
+      allLines.push({ ...cutLine(text, whole), elementId: id });
       continue;
     }
 
@@ -338,8 +359,10 @@ export async function readPage(cdp: CDPClient, sessionId: string, elementRefs: E
       for (let i = 0; i < text.length; i += TEXT_PIECE_LEN) {
         allLines.push({ text: text.slice(i, i + TEXT_PIECE_LEN) });
       }
+      const whole = name || value;
+      if (whole.length > text.length) allLines[allLines.length - 1].compare = whole;
     }
   }
 
-  return { title, url, lines: allLines.map((line) => line.elementId == null ? { ...line, text: line.text.trim() } : line) };
+  return { title, url, lines: allLines.map((line) => line.elementId == null ? { ...line, text: line.text.trim().replace(CHANGE_MARKER, "\\$&") } : line) };
 }
