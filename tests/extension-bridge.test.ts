@@ -16,6 +16,7 @@ async function load() {
   const tabs = new Map<number, Message>([[1, { id: 1, windowId: 10, active: true }], [2, { id: 2, windowId: 10, active: false }]]);
   const windows: Message[] = [{ id: 10, focused: true }];
   const did: string[] = [];
+  const expire: Array<() => void> = [];
   const posted: Message[] = [];
   const port = { onMessage: event(), onDisconnect: event(), postMessage: (message: Message) => posted.push(JSON.parse(JSON.stringify(message))) };
   const connect = event();
@@ -41,7 +42,7 @@ async function load() {
     webNavigation: { onCreatedNavigationTarget: event() },
   };
   let uuid = 0;
-  runInContext(await readFile(join(import.meta.dirname, "../extension/background.js"), "utf8"), createContext({ chrome, crypto: { randomUUID: () => `s${++uuid}` }, setTimeout: (run: () => void, ms: number) => { if (ms === 500) run(); return 1; }, clearTimeout() {} }));
+  runInContext(await readFile(join(import.meta.dirname, "../extension/background.js"), "utf8"), createContext({ chrome, navigator: { userAgent: "Mozilla/5.0 (Macintosh) Chrome/143.0.0.0" }, crypto: { randomUUID: () => `s${++uuid}` }, setTimeout: (run: () => void, ms: number) => { if (ms === 1000) expire.push(run); return 1; }, clearTimeout() {} }));
   await settle();
   let id = 0;
   const ask = async (controllerId: string, message: Message) => {
@@ -50,7 +51,7 @@ async function load() {
     await settle();
     return posted.find((reply) => reply.id === mine)!;
   };
-  return { chrome, tabs, did, posted, ask };
+  return { chrome, tabs, did, posted, ask, expire };
 }
 
 describe("the extension's bridge messages", () => {
@@ -108,13 +109,89 @@ describe("the extension's bridge messages", () => {
     expect(await ask("b", { kind: "control", op: "attach", tabId: 3 })).toMatchObject({ ok: false });
   });
 
-  it.each([[10, "focus 10 true"], [-1, "focus 11 false"]])("puts the focus back after a pop-up window when it was on %i", async (focused, expected) => {
-    const { chrome, tabs, ask, did } = page;
-    chrome.windows.onFocusChanged.fire(focused);
+  describe.each([[10, "focus 10 true"], [-1, "focus 11 false"]])("when the focus was on window %i", (focused, expected) => {
+    it.each(["before", "after"])("puts it back when a pop-up window takes it %s the pop-up is reported", async (order) => {
+      const { chrome, tabs, ask, did } = page;
+      chrome.windows.onFocusChanged.fire(focused);
+      await ask("a", { kind: "control", op: "attach", tabId: 2, frames: true });
+      tabs.set(4, { id: 4, windowId: 11, active: true });
+      if (order === "before") chrome.windows.onFocusChanged.fire(11);
+      chrome.webNavigation.onCreatedNavigationTarget.fire({ sourceTabId: 2, tabId: 4 });
+      await settle();
+      if (order === "after") chrome.windows.onFocusChanged.fire(11);
+      await settle();
+      expect(did.at(-1)).toBe(expected);
+    });
+  });
+
+  it("leaves the focus alone when a pop-up window never takes it, or the user picks the window later", async () => {
+    const { chrome, tabs, ask, did, expire } = page;
     await ask("a", { kind: "control", op: "attach", tabId: 2, frames: true });
     tabs.set(4, { id: 4, windowId: 11, active: true });
+    chrome.windows.onFocusChanged.fire(11);
+    chrome.windows.onFocusChanged.fire(-1);
     chrome.webNavigation.onCreatedNavigationTarget.fire({ sourceTabId: 2, tabId: 4 });
     await settle();
-    expect(did.at(-1)).toBe(expected);
+    expire.forEach((run) => run());
+    chrome.windows.onFocusChanged.fire(11);
+    await settle();
+    expect(did.some((entry) => entry.startsWith("focus"))).toBe(false);
+  });
+
+  it("never takes over a tab another controller claimed before the page that opened it was reported", async () => {
+    const { chrome, tabs, posted, ask } = page;
+    await ask("a", { kind: "control", op: "attach", tabId: 2, frames: true });
+    tabs.set(3, { id: 3, windowId: 10, active: false });
+    await ask("b", { kind: "control", op: "attach", tabId: 3, frames: true });
+    chrome.webNavigation.onCreatedNavigationTarget.fire({ sourceTabId: 2, tabId: 3 });
+    await settle();
+    expect(posted.some(({ kind }) => kind === "opened")).toBe(false);
+    expect(await ask("a", { kind: "control", op: "closeTab", tabId: 3 })).toMatchObject({ ok: false });
+    expect(await ask("b", { kind: "control", op: "closeTab", tabId: 3 })).toMatchObject({ ok: true });
+  });
+
+  it("reports the tabs a claimed pop-up opens before the pop-up is attached", async () => {
+    const { chrome, tabs, posted, ask } = page;
+    await ask("a", { kind: "control", op: "attach", tabId: 2, frames: true });
+    for (const id of [3, 4]) tabs.set(id, { id, windowId: 10, active: false });
+    chrome.webNavigation.onCreatedNavigationTarget.fire({ sourceTabId: 2, tabId: 3 });
+    chrome.webNavigation.onCreatedNavigationTarget.fire({ sourceTabId: 3, tabId: 4 });
+    expect(posted.at(-1)).toEqual({ kind: "opened", controllerId: "a", tabId: 4, openerTabId: 3 });
+  });
+
+  it.each(["succeeds", "fails"])("keeps a new owner's claim when the first one leaves and its attach then %s", async (outcome) => {
+    const { chrome, ask, did } = page;
+    let finish!: () => void;
+    const attach = chrome.debugger.attach;
+    chrome.debugger.attach = async (target: Message) => {
+      chrome.debugger.attach = attach;
+      did.push("attach started");
+      await new Promise<void>((resolve, reject) => { finish = outcome === "succeeds" ? resolve : () => reject(new Error("no")); });
+    };
+    const first = ask("a", { kind: "control", op: "attach", tabId: 2 });
+    await settle();
+    void ask("a", { kind: "control", op: "disconnect" });
+    const second = ask("b", { kind: "control", op: "attach", tabId: 2 });
+    await settle();
+    expect(did).toEqual(["attach started"]);
+    finish();
+    await settle();
+    expect(await ask("b", { kind: "control", op: "attach", tabId: 2 })).toMatchObject({ ok: true });
+    expect(did.at(-1)).toBe("attach 2");
+    expect(await ask("a", { kind: "control", op: "attach", tabId: 2 })).toMatchObject({ ok: false });
+    await Promise.all([first, second]);
+  });
+
+  it("closes a tab created for a controller that has left, and leaves no claim on it", async () => {
+    const { chrome, ask, did } = page;
+    let created!: () => void;
+    chrome.tabs.create = async () => { await new Promise<void>((resolve) => { created = resolve; }); return { id: 5 }; };
+    void ask("a", { kind: "control", op: "createTarget", background: true });
+    await settle();
+    void ask("a", { kind: "control", op: "disconnect" });
+    created();
+    await settle();
+    expect(did.at(-1)).toBe("remove 5");
+    expect(await ask("b", { kind: "control", op: "attach", tabId: 5 })).toMatchObject({ ok: true });
   });
 });

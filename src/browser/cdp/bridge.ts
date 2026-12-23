@@ -7,11 +7,13 @@ import { attachFrames, connectBroker, encode, type Broker, type HostMessage } fr
 type Params = Record<string, unknown>;
 type Command = { id: number; method: string; params?: Params; sessionId?: string };
 type TargetInfo = { targetId: string } & Params;
-type Reply = (error: Error | undefined, result: Params) => void;
+type Reply = { resolve(result: Params): void; reject(error: Error): void };
 type Tab = { tabId: number; sessionId: string; info: TargetInfo; aliases: Set<string> };
 
 const BROWSER_SESSION = "browser";
-const IGNORED = new Set(["Target.setAutoAttach", "Target.setDiscoverTargets", "Browser.setDownloadBehavior"]);
+const CLOSED = "The connection to Chrome closed.";
+const UNSUPPORTED = "Unsupported host message.";
+const IGNORED = new Set(["Target.setDiscoverTargets", "Browser.setDownloadBehavior"]);
 
 /** Serves the tabs one agent claims in the user's Chrome as a browser that Playwright can connect to. */
 export class Bridge {
@@ -21,9 +23,13 @@ export class Bridge {
   private readonly sessions = new Map<string, Tab>();
   private readonly attaching = new Map<number, Promise<Tab>>();
   private engine?: WebSocket;
+  private introducing = false;
+  private closed = false;
+  private userAgent = "";
 
   private constructor(private readonly broker: Broker, private readonly server: WebSocketServer, readonly url: string) {
-    attachFrames(broker.socket, (message) => this.fromChrome(message), () => void this.close());
+    // One message per turn, so that whatever a reply sets off is passed on before the event behind it.
+    attachFrames(broker.socket, (message) => void setImmediate(() => this.fromChrome(message)), () => void this.close());
     server.on("connection", (socket) => {
       if (this.engine) return socket.close();
       this.engine = socket;
@@ -37,7 +43,15 @@ export class Bridge {
     const path = `/${randomBytes(32).toString("hex")}`;
     const server = new WebSocketServer({ host: "127.0.0.1", port: 0, path });
     await once(server, "listening");
-    return new Bridge(broker, server, `ws://127.0.0.1:${(server.address() as AddressInfo).port}${path}`);
+    const bridge = new Bridge(broker, server, `ws://127.0.0.1:${(server.address() as AddressInfo).port}${path}`);
+    try {
+      bridge.userAgent = String((await bridge.ask({ kind: "control", op: "version" })).userAgent);
+      return bridge;
+    } catch (error) {
+      await bridge.close();
+      if ((error as Error).message !== UNSUPPORTED) throw error;
+      throw new Error("The agent-hands extension running in Chrome is older than this version. Reload it at chrome://extensions.");
+    }
   }
 
   async claim(tabId: number): Promise<string> {
@@ -50,47 +64,65 @@ export class Bridge {
   }
 
   async close(): Promise<void> {
+    this.closed = true;
     this.engine?.terminate();
     this.server.close();
-    for (const reply of this.waiting.values()) reply(new Error("The connection to Chrome closed."), {});
+    for (const { reject } of this.waiting.values()) reject(new Error(CLOSED));
     this.waiting.clear();
     await this.broker.close();
   }
 
-  private send(message: HostMessage, reply: Reply): void {
-    const id = ++this.nextId;
-    const frame = encode({ ...message, id, controllerId: this.broker.controllerId });
-    this.waiting.set(id, reply);
-    this.broker.socket.write(frame);
-  }
-
   private ask(message: HostMessage): Promise<Params> {
-    return new Promise((resolve, reject) => this.send(message, (error, result) => error ? reject(error) : resolve(result)));
+    const id = ++this.nextId;
+    return new Promise((resolve, reject) => {
+      if (this.closed) throw new Error(CLOSED);
+      const frame = encode({ ...message, id, controllerId: this.broker.controllerId });
+      this.waiting.set(id, { resolve, reject });
+      this.broker.socket.write(frame);
+    });
   }
 
-  private attach(tabId: number, opener?: Tab): Promise<Tab> {
+  private attach(tabId: number, { opener, created = false }: { opener?: Promise<Tab>; created?: boolean } = {}): Promise<Tab> {
     const known = this.tabs.get(tabId);
     if (known) return Promise.resolve(known);
     let attaching = this.attaching.get(tabId);
     if (!attaching) {
-      attaching = this.introduce(tabId, opener).finally(() => this.attaching.delete(tabId));
+      attaching = this.introduce(tabId, opener, created).finally(() => this.attaching.delete(tabId));
       this.attaching.set(tabId, attaching);
     }
     return attaching;
   }
 
-  private async introduce(tabId: number, opener?: Tab): Promise<Tab> {
-    const { sessionId } = await this.ask({ kind: "control", op: "attach", tabId, frames: true }) as { sessionId: string };
-    const command = (method: string, params: Params = {}) => this.ask({ kind: "cdp", sessionId, method, params });
-    const { targetInfo } = await command("Target.getTargetInfo") as { targetInfo: TargetInfo };
-    // Without it a page in a background tab draws no frames, and a click waits for one.
-    await command("Emulation.setFocusEmulationEnabled", { enabled: true });
-    const info = { ...targetInfo, attached: true, ...(opener ? { openerId: opener.info.targetId } : {}) };
-    const tab = { tabId, sessionId, info, aliases: new Set<string>() };
-    this.tabs.set(tabId, tab);
-    this.sessions.set(sessionId, tab);
+  private async introduce(tabId: number, opener: Promise<Tab> | undefined, created: boolean): Promise<Tab> {
+    let sessionId: string | undefined;
+    try {
+      sessionId = String((await this.ask({ kind: "control", op: "attach", tabId, frames: true })).sessionId);
+      const { targetInfo } = await this.ask({ kind: "cdp", sessionId, method: "Target.getTargetInfo" }) as { targetInfo: TargetInfo };
+      await this.ask({ kind: "cdp", sessionId, method: "Emulation.setFocusEmulationEnabled", params: { enabled: true } });
+      const from = await opener?.catch(() => undefined);
+      const info = { ...targetInfo, attached: true, ...(from ? { openerId: from.info.targetId } : {}) };
+      const tab = { tabId, sessionId, info, aliases: new Set<string>() };
+      this.tabs.set(tabId, tab);
+      this.sessions.set(sessionId, tab);
+      if (this.introducing) this.present(tab);
+      return tab;
+    } catch (error) {
+      if (created) await this.ask({ kind: "control", op: "closeTab", tabId }).catch(() => {});
+      else if (sessionId) await this.ask({ kind: "control", op: "detach", sessionId }).catch(() => {});
+      throw error;
+    }
+  }
+
+  private present({ sessionId, info }: Tab): void {
     this.tell({ method: "Target.attachedToTarget", params: { sessionId, waitingForDebugger: false, targetInfo: info } });
-    return tab;
+  }
+
+  private forget(tab: Tab): void {
+    this.tabs.delete(tab.tabId);
+    for (const sessionId of [tab.sessionId, ...tab.aliases]) {
+      this.sessions.delete(sessionId);
+      this.tell({ method: "Target.detachedFromTarget", params: { sessionId, targetId: tab.info.targetId } });
+    }
   }
 
   private tell(message: Params): void {
@@ -101,22 +133,19 @@ export class Bridge {
     if (message.id != null) {
       const reply = this.waiting.get(message.id);
       this.waiting.delete(message.id);
-      reply?.(message.ok === false ? new Error(message.error?.message ?? "Chrome refused the command.") : undefined, message.result ?? {});
+      if (message.ok === false) reply?.reject(new Error(message.error?.message ?? "Chrome refused the command."));
+      else reply?.resolve(message.result ?? {});
       return;
     }
     if (message.kind === "opened") {
-      const opener = this.tabs.get(message.openerTabId!);
-      if (opener) this.attach(message.tabId!, opener).catch(() => {});
+      const known = this.tabs.get(message.openerTabId!);
+      const opener = known ? Promise.resolve(known) : this.attaching.get(message.openerTabId!);
+      this.attach(message.tabId!, { opener }).catch(() => {});
       return;
     }
     if (message.kind === "detached") {
       const tab = this.tabs.get(message.tabId!);
-      if (!tab) return;
-      this.tabs.delete(tab.tabId);
-      for (const sessionId of [tab.sessionId, ...tab.aliases]) {
-        this.sessions.delete(sessionId);
-        this.tell({ method: "Target.detachedFromTarget", params: { sessionId, targetId: tab.info.targetId } });
-      }
+      if (tab) this.forget(tab);
       return;
     }
     if (message.kind !== "event") return;
@@ -126,14 +155,12 @@ export class Bridge {
   }
 
   private async fromEngine({ id, method, params = {}, sessionId }: Command): Promise<void> {
-    const refuse = (error: unknown) => this.tell({ id, sessionId, error: { code: -32000, message: error instanceof Error ? error.message : String(error) } });
     try {
-      if (sessionId && sessionId !== BROWSER_SESSION) {
-        // Passed on in the same tick, because an event that overtakes the reply before it is lost to Playwright.
-        this.send({ kind: "cdp", sessionId: this.sessions.get(sessionId)?.sessionId ?? sessionId, method, params }, (error, result) => error ? refuse(error) : this.tell({ id, sessionId, result }));
-      } else this.tell({ id, sessionId, result: await this.browserCommand(method, params) });
+      const own = !sessionId || sessionId === BROWSER_SESSION;
+      const result = own ? await this.browserCommand(method, params) : await this.ask({ kind: "cdp", sessionId: this.sessions.get(sessionId)?.sessionId ?? sessionId, method, params });
+      this.tell({ id, sessionId, result });
     } catch (error) {
-      refuse(error);
+      this.tell({ id, sessionId, error: { code: -32000, message: error instanceof Error ? error.message : String(error) } });
     }
   }
 
@@ -145,7 +172,13 @@ export class Bridge {
     };
     switch (method) {
       case "Browser.getVersion":
-        return { protocolVersion: "1.3", product: "Chrome/agent-hands", revision: "", userAgent: "", jsVersion: "" };
+        return { protocolVersion: "1.3", product: /Chrome\/[\d.]+/.exec(this.userAgent)?.[0] ?? "Chrome/0", revision: "", userAgent: this.userAgent, jsVersion: "" };
+      case "Target.setAutoAttach":
+        if (!this.introducing) {
+          this.introducing = true;
+          for (const tab of this.tabs.values()) this.present(tab);
+        }
+        return {};
       case "Target.getTargetInfo":
         return { targetInfo: { targetId: "browser", type: "browser", title: "", url: "", attached: true, canAccessOpener: false } };
       case "Target.attachToBrowserTarget":
@@ -158,13 +191,19 @@ export class Bridge {
         return { sessionId: alias };
       }
       case "Target.detachFromTarget": {
-        const alias = String(params.sessionId);
-        this.sessions.get(alias)?.aliases.delete(alias);
+        const session = String(params.sessionId);
+        const tab = this.sessions.get(session);
+        if (!tab) throw new Error("Unknown or detached browser session.");
+        if (tab.aliases.delete(session)) this.sessions.delete(session);
+        else {
+          await this.ask({ kind: "control", op: "detach", sessionId: session });
+          this.forget(tab);
+        }
         return {};
       }
       case "Target.createTarget": {
         const { targetId } = await this.ask({ kind: "control", op: "createTarget", url: String(params.url ?? "about:blank"), background: true });
-        return { targetId: await this.claim(Number(targetId)) };
+        return { targetId: (await this.attach(Number(targetId), { created: true })).info.targetId };
       }
       case "Target.closeTarget":
         await this.ask({ kind: "control", op: "closeTab", tabId: target().tabId });

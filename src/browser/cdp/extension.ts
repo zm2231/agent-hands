@@ -19,7 +19,7 @@ export type HostMessage = {
   result?: Record<string, unknown>;
   error?: { code?: number | string; message: string };
   ok?: boolean;
-  op?: "listTabs" | "attach" | "detach" | "createTarget" | "closeTab" | "disconnect";
+  op?: "listTabs" | "attach" | "detach" | "createTarget" | "closeTab" | "disconnect" | "version";
   sessionId?: string;
   tabId?: number;
   openerTabId?: number;
