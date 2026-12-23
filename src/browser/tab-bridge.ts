@@ -1,6 +1,7 @@
 // TabBridge: per-tab CDP session with element refs and serialized operations.
 
 import type { CDPClient } from "./cdp/types.js";
+import { ElementRefs, type IdCounter } from "./element-refs.js";
 
 const TAB_IDLE_MS = 20 * 60 * 1000; // 20 minutes
 
@@ -8,7 +9,7 @@ export class TabBridge {
   readonly targetId: string;
   readonly sessionId: string;
   readonly cdp: CDPClient;
-  readonly elementRefs = new Map<number, number>(); // elementId -> backendDOMNodeId
+  readonly elementRefs: ElementRefs;
 
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private closed = false;
@@ -20,8 +21,10 @@ export class TabBridge {
     targetId: string,
     sessionId: string,
     cdp: CDPClient,
-    onClose?: () => void
+    onClose?: () => void,
+    ids?: IdCounter
   ) {
+    this.elementRefs = new ElementRefs(ids);
     this.targetId = targetId;
     this.sessionId = sessionId;
     this.cdp = cdp;

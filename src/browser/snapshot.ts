@@ -1,6 +1,7 @@
 // Snapshot: structured, bounded page view from the accessibility tree.
 
 import type { CDPClient } from "./cdp/types.js";
+import { currentDocument, type ElementRefs } from "./element-refs.js";
 
 const SNAPSHOT_LIMITS: Record<string, number> = {
   short: 60,
@@ -162,12 +163,10 @@ export async function takeSnapshot(
   cdp: CDPClient,
   sessionId: string,
   refId: string,
-  elementRefs: Map<number, number>,
+  elementRefs: ElementRefs,
   options: WindowOptions = {}
 ): Promise<SnapshotResult> {
-  // Clear element refs.
-  elementRefs.clear();
-  let nextElementId = 1;
+  elementRefs.enter(await currentDocument(cdp, sessionId));
 
   // Get page title and url.
   let title = "";
@@ -229,9 +228,7 @@ export async function takeSnapshot(
     }
 
     if (INTERACTIVE_ROLES.has(role) && backendDOMNodeId != null) {
-      const id = nextElementId++;
-      // Element ref stored temporarily; pruned after windowing to only include visible elements.
-      elementRefs.set(id, backendDOMNodeId);
+      const id = elementRefs.idFor(backendDOMNodeId);
       const parts = [`[${id}]`, cap(role, FIELD_CAPS.role)];
       if (name) parts.push(cap(name, FIELD_CAPS.elementName));
       if (value) parts.push(`= ${cap(value, FIELD_CAPS.elementValue)}`);
@@ -249,20 +246,5 @@ export async function takeSnapshot(
     }
   }
 
-  const result = fitLines(refId, title, url, allLines, options);
-
-  // Rebuild the used set from the FINAL content (after budget truncation).
-  const finalUsedIds = new Set<number>();
-  for (const cl of result.content) {
-    if (cl.element_id != null) finalUsedIds.add(cl.element_id);
-  }
-
-  // Prune element refs to only those included in the final response.
-  for (const [id] of elementRefs) {
-    if (!finalUsedIds.has(id)) {
-      elementRefs.delete(id);
-    }
-  }
-
-  return result;
+  return fitLines(refId, title, url, allLines, options);
 }

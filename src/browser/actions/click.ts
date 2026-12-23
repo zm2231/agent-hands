@@ -1,12 +1,13 @@
 // click action.
 
 import type { CDPClient } from "../cdp/types.js";
+import type { ElementRefs } from "../element-refs.js";
 import { resolveElement, releaseObject } from "./element-resolve.js";
 
 export async function clickAction(
   cdp: CDPClient,
   sessionId: string,
-  elementRefs: Map<number, number>,
+  elementRefs: ElementRefs,
   args: Record<string, unknown>
 ): Promise<string> {
   const id = args.id as number | undefined;
@@ -35,7 +36,7 @@ async function dispatchClick(cdp: CDPClient, sessionId: string, cx: number, cy: 
 
 async function clickById(
   cdp: CDPClient, sessionId: string,
-  elementRefs: Map<number, number>, id: number
+  elementRefs: ElementRefs, id: number
 ): Promise<string> {
   const { objectId } = await resolveElement(cdp, sessionId, elementRefs, id);
   try {

@@ -1,12 +1,13 @@
 // html action.
 
 import type { CDPClient } from "../cdp/types.js";
+import type { ElementRefs } from "../element-refs.js";
 import { resolveElement, releaseObject } from "./element-resolve.js";
 
 export async function htmlAction(
   cdp: CDPClient,
   sessionId: string,
-  elementRefs: Map<number, number>,
+  elementRefs: ElementRefs,
   args: Record<string, unknown>
 ): Promise<string> {
   const id = args.id as number | undefined;

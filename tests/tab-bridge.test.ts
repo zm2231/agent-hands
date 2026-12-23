@@ -34,7 +34,7 @@ describe("TabBridge", () => {
   it("clears element refs on close", () => {
     const cdp = createFakeCDP();
     const bridge = new TabBridge("t1", "s1", cdp);
-    bridge.elementRefs.set(1, 100);
+    bridge.elementRefs.idFor(100);
     bridge.close();
     expect(bridge.elementRefs.size).toBe(0);
   });

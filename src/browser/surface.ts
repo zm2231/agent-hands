@@ -7,6 +7,7 @@ import { createExtensionConnection } from "./cdp/extension.js";
 import { hasNativeMessagingHostManifest } from "./cdp/manifest.js";
 import { warnIfBrowserHostVersionDrift } from "./host-installer.js";
 import type { CDPClient } from "./cdp/types.js";
+import type { IdCounter } from "./element-refs.js";
 import { TabBridge } from "./tab-bridge.js";
 import { renderSnapshot, takeSnapshot } from "./snapshot.js";
 import { storedResult, readResult, discardResult } from "./artifacts.js";
@@ -79,6 +80,7 @@ const headless = new HeadlessBrowsers();
 let rootCDP: CDPClient | null = null;
 let extensionConnection: Awaited<ReturnType<typeof createExtensionConnection>> | null = null;
 const bridges = new Map<string, TabBridge>(); // targetId -> TabBridge
+const idCounters = new Map<string, IdCounter>();
 
 const AUTO_EXTENSION_TIMEOUT_MS = 3_000;
 const STOP_PENDING_MS = 2_000;
@@ -258,15 +260,18 @@ async function ensureBridge(cdp: CDPClient, targetId: string): Promise<TabBridge
     const result = await cdp.send("Target.attachToTarget", { targetId, flatten: true });
     const sessionId = result.sessionId as string;
 
+    const ids = idCounters.get(targetId) ?? { next: 1 };
+    idCounters.set(targetId, ids);
     const bridge = new TabBridge(targetId, sessionId, cdp, () => {
       // Only delete if this bridge is still the current one.
       if (bridges.get(targetId) === bridge) {
         bridges.delete(targetId);
       }
-    });
+    }, ids);
 
     const destroyHandler = (params: Record<string, unknown>) => {
       if (params.targetId === targetId) {
+        idCounters.delete(targetId);
         bridge.close();
       }
     };

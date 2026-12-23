@@ -1,13 +1,14 @@
 // screenshot action.
 
 import type { CDPClient } from "../cdp/types.js";
+import type { ElementRefs } from "../element-refs.js";
 import { resolveElement, releaseObject } from "./element-resolve.js";
 import { saveScreenshot } from "../artifacts.js";
 
 export async function screenshotAction(
   cdp: CDPClient,
   sessionId: string,
-  elementRefs: Map<number, number>,
+  elementRefs: ElementRefs,
   refId: string,
   args: Record<string, unknown>
 ): Promise<Record<string, unknown>> {
