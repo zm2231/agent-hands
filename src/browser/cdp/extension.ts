@@ -74,16 +74,30 @@ export function encode(message: HostMessage): Buffer {
 }
 
 export function attachFrames(socket: Socket, onMessage: (message: HostMessage) => boolean | void, onClose: () => void): void {
-  let buffered = Buffer.alloc(0);
+  let chunks: Buffer[] = [];
+  let received = 0;
+  let needed = 4;
+  const keep = (rest: Buffer) => {
+    chunks = [rest];
+    received = rest.length;
+  };
   const onData = (chunk: Buffer | string) => {
-    buffered = Buffer.concat([buffered, typeof chunk === "string" ? Buffer.from(chunk) : chunk]);
+    const bytes = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
+    chunks.push(bytes);
+    received += bytes.length;
+    if (received < needed) return;
+    let buffered = Buffer.concat(chunks);
+    needed = 4;
     while (buffered.length >= 4) {
       const length = buffered.readUInt32LE(0);
       if (length > MAX_EXTENSION_TO_HOST_BYTES) {
         socket.destroy(new Error("Extension message exceeds the 64 MB native-messaging limit."));
         return;
       }
-      if (buffered.length < length + 4) return;
+      if (buffered.length < length + 4) {
+        needed = length + 4;
+        break;
+      }
       const body = buffered.subarray(4, length + 4);
       buffered = buffered.subarray(length + 4);
       let message: HostMessage;
@@ -98,6 +112,7 @@ export function attachFrames(socket: Socket, onMessage: (message: HostMessage) =
         return;
       }
     }
+    keep(buffered);
   };
   socket.on("data", onData);
   socket.once("close", onClose);

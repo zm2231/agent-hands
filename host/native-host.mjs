@@ -7,6 +7,7 @@ import { join } from "node:path";
 
 const MAX_EXTENSION_TO_HOST_BYTES = 64 * 1024 * 1024;
 const MAX_HOST_TO_EXTENSION_BYTES = 1024 * 1024;
+const MAX_UNREAD_BYTES = 4 * MAX_EXTENSION_TO_HOST_BYTES;
 const socketPath = process.env.AGENT_HANDS_BROWSER_BROKER_SOCKET ?? join(process.env.XDG_RUNTIME_DIR ?? tmpdir(), "agent-hands-browser.sock");
 const controllerDirectory = process.env.AGENT_HANDS_BROWSER_CONTROLLER_DIR ?? join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "agent-hands", "browser-host.d");
 const controllers = new Map();
@@ -21,29 +22,42 @@ function frame(value, maxBytes) {
 }
 
 function readFrames(stream, maxBytes, handler, onInvalid) {
-  let buffered = Buffer.alloc(0);
+  let chunks = [];
+  let received = 0;
+  let needed = 4;
   stream.on("data", (chunk) => {
+    chunks.push(chunk);
+    received += chunk.length;
+    if (received < needed) return;
+    let buffered = Buffer.concat(chunks);
     try {
-      buffered = Buffer.concat([buffered, chunk]);
       while (buffered.length >= 4) {
         const size = buffered.readUInt32LE(0);
         if (size > maxBytes) throw new Error("Native messaging frame exceeds its allowed size.");
-        if (buffered.length < size + 4) return;
+        needed = size + 4;
+        if (buffered.length < needed) break;
         const body = buffered.subarray(4, size + 4);
-        buffered = buffered.subarray(size + 4);
+        buffered = buffered.subarray(needed);
+        needed = 4;
         handler(JSON.parse(body.toString("utf8")));
       }
     } catch { onInvalid(); }
+    chunks = [buffered];
+    received = buffered.length;
   });
 }
 
 function sendNative(message) {
-  try { process.stdout.write(frame(message, MAX_HOST_TO_EXTENSION_BYTES)); } catch { process.exit(1); }
+  process.stdout.write(frame(message, MAX_HOST_TO_EXTENSION_BYTES));
+}
+
+function removeToken(controllerId) {
+  return rm(join(controllerDirectory, `${controllerId}.json`), { force: true }).catch((error) => console.error(`Could not remove a controller token: ${error.message}`));
 }
 
 function disconnectController(controllerId) {
   if (!controllers.delete(controllerId)) return;
-  void rm(join(controllerDirectory, `${controllerId}.json`), { force: true });
+  void removeToken(controllerId);
   sendNative({ kind: "control", op: "disconnect", controllerId });
 }
 
@@ -78,9 +92,15 @@ const server = createServer((socket) => {
       return;
     }
     if (message.controllerId !== controllerId) return socket.destroy();
-    sendNative(message);
+    try {
+      sendNative(message);
+    } catch (error) {
+      const { id, kind, op } = message;
+      socket.write(frame({ id, kind, op, controllerId, ok: false, error: { code: -32000, message: error.message } }, MAX_EXTENSION_TO_HOST_BYTES));
+    }
   }, () => socket.destroy());
   socket.on("error", () => socket.destroy());
+  socket.once("end", () => socket.destroy());
   socket.once("close", () => { if (controllerId) disconnectController(controllerId); });
 });
 server.on("error", async (error) => {
@@ -101,10 +121,14 @@ server.listen(socketPath, async () => {
 readFrames(process.stdin, MAX_EXTENSION_TO_HOST_BYTES, (message) => {
   if (typeof message.controllerId !== "string") return;
   const socket = controllers.get(message.controllerId);
-  if (socket?.writable) socket.write(frame(message, MAX_EXTENSION_TO_HOST_BYTES));
+  if (!socket?.writable) return;
+  socket.write(frame(message, MAX_EXTENSION_TO_HOST_BYTES));
+  if (socket.writableLength > MAX_UNREAD_BYTES) socket.destroy();
 }, () => process.exit(1));
-process.stdin.once("end", () => {
-  for (const socket of controllers.values()) socket.destroy();
+process.stdin.once("end", async () => {
+  const left = [...controllers];
   controllers.clear();
+  for (const [, socket] of left) socket.destroy();
+  await Promise.all(left.map(([controllerId]) => removeToken(controllerId)));
   server.close(() => process.exit(0));
 });
