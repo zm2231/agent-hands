@@ -141,7 +141,9 @@ function adoptRoot({ client, extensionConnection: connection }: RootConnection):
   rootCDP = client;
   extensionConnection = connection;
   client.on("close", () => {
-    void connection?.close();
+    connection?.close().catch((error: unknown) => {
+      process.stderr.write(`Browser extension cleanup failed: ${errorMessage(error)}\n`);
+    });
     if (rootCDP !== client) return;
     rootCDP = null;
     extensionConnection = null;
@@ -160,9 +162,12 @@ export async function closeBrowserConnection(): Promise<void> {
   for (const bridge of bridges.values()) bridge.close();
   bridges.clear();
   pending?.controller.abort(new Error("The browser connection was stopped while it was starting."));
-  await connection?.close();
-  cdp?.close();
-  if (pending) await settledWithin(pending.work, STOP_PENDING_MS);
+  try {
+    await connection?.close();
+  } finally {
+    cdp?.close();
+    if (pending) await settledWithin(pending.work, STOP_PENDING_MS);
+  }
 }
 
 async function settledWithin(work: Promise<unknown>, ms: number): Promise<void> {

@@ -8,6 +8,7 @@ import type { CDPClient, CDPMessage, CDPTransport } from "./types.js";
 
 const MAX_HOST_TO_EXTENSION_BYTES = 1024 * 1024;
 const MAX_EXTENSION_TO_HOST_BYTES = 64 * 1024 * 1024;
+const DISCONNECT_TIMEOUT_MS = 1_000;
 export const CONNECTION_TIMEOUT_MS = 60_000;
 
 type HostMessage = {
@@ -237,8 +238,10 @@ export async function createExtensionConnection(timeoutMs = CONNECTION_TIMEOUT_M
     const disconnect = async () => {
       if (socket.writable) {
         await new Promise<void>((resolve) => {
-          socket.once("close", resolve);
-          socket.end(encode({ kind: "control", op: "disconnect", controllerId }), resolve);
+          const timer = setTimeout(() => socket.destroy(), DISCONNECT_TIMEOUT_MS);
+          const done = () => { clearTimeout(timer); resolve(); };
+          socket.once("close", done);
+          socket.end(encode({ kind: "control", op: "disconnect", controllerId }), done);
         });
       }
       await removeControllerToken(controllerId);
