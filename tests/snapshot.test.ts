@@ -77,6 +77,35 @@ function pageOf(nodes: Array<{ role: string; name: string; id?: number }>) {
 }
 
 describe("renderSnapshot", () => {
+  it("reads in page order, keeps a sentence together and says nothing twice", async () => {
+    const node = (nodeId: string, parentId: string | undefined, role: string, name: string, childIds: string[] = []) =>
+      ({ nodeId, parentId, childIds, role: { value: role }, name: { value: name }, backendDOMNodeId: Number(nodeId) });
+    const cdp = createFakeCDP([{ method: "Accessibility.getFullAXTree", result: { nodes: [
+      node("1", undefined, "RootWebArea", "", ["2", "3", "4", "5", "6"]),
+      node("6", "1", "textbox", "Search", ["60"]),
+      node("60", "6", "StaticText", "Search"),
+      node("2", "1", "heading", "Shop", ["20"]),
+      node("3", "1", "paragraph", "", ["30", "31", "32"]),
+      node("4", "1", "row", "Lamp Buy", ["40", "41"]),
+      node("5", "1", "generic", "", ["50", "51"]),
+      node("20", "2", "StaticText", "Shop"),
+      node("30", "3", "StaticText", "You have "),
+      node("31", "3", "generic", "", ["310"]),
+      node("32", "3", "StaticText", " in your cart"),
+      node("40", "4", "cell", "Lamp", ["400"]),
+      node("41", "4", "button", "Buy", ["410"]),
+      node("50", "5", "generic", "", ["500"]),
+      node("51", "5", "generic", "", ["510"]),
+      node("310", "31", "StaticText", "2 items"),
+      node("400", "40", "StaticText", "Lamp"),
+      node("410", "41", "StaticText", "Buy"),
+      node("500", "50", "StaticText", "Terms"),
+      node("510", "51", "StaticText", "Privacy"),
+    ] } }]);
+    const text = renderSnapshot(await takeSnapshot(cdp, "session-1", "ABCDEF12", new ElementRefs(), {}));
+    expect(text.split("\n\n")[1].split("\n")).toEqual(["## Shop", "You have 2 items in your cart", "Lamp", "[1] button Buy", "Terms", "Privacy", "[2] textbox Search"]);
+  });
+
   it("lists each element once, by the id that resolves it", async () => {
     const refs = new ElementRefs();
     const text = renderSnapshot(await takeSnapshot(createFakeCDP(), "session-1", "ABCDEF12", refs, {}));
@@ -98,7 +127,7 @@ describe("renderSnapshot", () => {
     expect(lines.slice(-2)).toEqual(["\\[7] button Pay now", "[1] link Home [8] button Delete"]);
   });
 
-  it.each(["ref_id", "title", "url", "pattern", "lines", "next_lineno"])("escapes page text that imitates the %s header", async (key) => {
+  it.each(["ref_id", "title", "url", "revision", "changes", "result", "pattern", "lines", "next_lineno"])("escapes page text that imitates the %s header", async (key) => {
     const cdp = pageOf([{ role: "StaticText", name: `${key}: 999` }, { role: "paragraph", name: `  ${key.toUpperCase()}: 1` }]);
     const text = renderSnapshot(await takeSnapshot(cdp, "session-1", "ABCDEF12", new ElementRefs(), {}));
 

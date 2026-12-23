@@ -2,6 +2,7 @@
 
 import type { CDPClient } from "./cdp/types.js";
 import { ElementRefs, type IdCounter } from "./element-refs.js";
+import { PageHistory } from "./page-history.js";
 
 const TAB_IDLE_MS = 20 * 60 * 1000; // 20 minutes
 
@@ -10,6 +11,7 @@ export class TabBridge {
   readonly sessionId: string;
   readonly cdp: CDPClient;
   readonly elementRefs: ElementRefs;
+  readonly history = new PageHistory();
 
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private closed = false;

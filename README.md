@@ -150,6 +150,26 @@ The result starts with a `ref_id` such as `qa/t3f9a1c2b4d5`, which later calls u
 - Opening a url in a batch returns only the new `ref_id`. Add `{ "action": "open" }` to read the page.
 - Long results are shortened to fit one answer, each with a handle for `read_result`.
 
+### Reading only what changed
+
+Every `open` answer has a `revision`. Pass it back as `since` to get only the lines removed and added after that read. Or add `"observe": true` to an action such as `click` or `type`, and its answer includes what changed since the page was last read:
+
+```
+ref_id: qa/t1f0c
+result: Clicked e5
+title: Shop
+url: http://localhost:3000/
+revision: 9b1d22c4
+changes: 1 lines removed, 1 added since 41e07a9f
+lines: 1-3
+
+@ line 12
+- - text: Cart is empty
++ - text: 1 item in your cart
+```
+
+The last 5 revisions of a tab are kept. With an older one, or when most of the page changed, you get the whole page. In your Chrome an element keeps its number for as long as the page is open, and a number from a page the tab has left is refused.
+
 ### Browser via extension (no debug port)
 
 By default the browser surface uses the unpacked MV3 extension when its native-host manifest is installed and reachable. Otherwise it connects to Chrome over the remote-debugging port. The extension path drives your real Chrome profile without a `--remote-debugging-port` launch flag. Install agent-hands globally or use a source checkout. Running the host from `npx` is not supported because its cache path is not stable across updates.

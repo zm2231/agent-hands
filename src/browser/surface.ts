@@ -9,7 +9,8 @@ import { warnIfBrowserHostVersionDrift } from "./host-installer.js";
 import type { CDPClient } from "./cdp/types.js";
 import type { IdCounter } from "./element-refs.js";
 import { TabBridge } from "./tab-bridge.js";
-import { renderSnapshot, takeSnapshot } from "./snapshot.js";
+import { readPage, renderSnapshot, showPage, takeSnapshot } from "./snapshot.js";
+import { settle } from "./actions/settle.js";
 import { storedResult, readResult, discardResult } from "./artifacts.js";
 import { prepareSteps, renderSteps, runSteps, type Perform, type StepResult, type StepRun } from "./batch.js";
 import { validateArgs } from "../kernel/validate.js";
@@ -28,18 +29,18 @@ const USER_FIELDS: Record<string, Set<string>> = {
   help: new Set([]),
   start: new Set([]),
   tabs: new Set(["query", "offset"]),
-  open: new Set(["ref_id", "url", "lineno", "response_length"]),
+  open: new Set(["ref_id", "url", "since", "lineno", "response_length"]),
   find: new Set(["ref_id", "pattern", "lineno", "response_length"]),
-  click: new Set(["ref_id", "id", "selector", "x", "y"]),
-  type: new Set(["ref_id", "id", "text"]),
-  press_key: new Set(["ref_id", "id", "key"]),
+  click: new Set(["ref_id", "id", "selector", "x", "y", "observe"]),
+  type: new Set(["ref_id", "id", "text", "observe"]),
+  press_key: new Set(["ref_id", "id", "key", "observe"]),
   close: new Set(["ref_id"]),
   screenshot: new Set(["ref_id", "id", "selector"]),
   html: new Set(["ref_id", "id", "selector"]),
   navigate: new Set(["ref_id", "url"]),
   evaluate: new Set(["ref_id", "expression"]),
   network: new Set(["ref_id"]),
-  load_all: new Set(["ref_id", "selector", "interval_ms"]),
+  load_all: new Set(["ref_id", "selector", "interval_ms", "observe"]),
   raw: new Set(["ref_id", "method", "params"]),
   read_result: new Set(["handle", "offset"]),
   discard_result: new Set(["handle"]),
@@ -49,21 +50,21 @@ const USER_FIELDS: Record<string, Set<string>> = {
 const HEADLESS_FIELDS: Record<string, Set<string>> = {
   start: new Set(["browser"]),
   tabs: new Set(["browser", "offset"]),
-  open: new Set(["browser", "ref_id", "url", "lineno", "response_length"]),
+  open: new Set(["browser", "ref_id", "url", "since", "lineno", "response_length"]),
   find: new Set(["ref_id", "pattern", "lineno", "response_length"]),
   text: new Set(["ref_id", "ref", "selector"]),
   links: new Set(["ref_id", "ref", "selector"]),
   html: new Set(["ref_id", "ref", "selector"]),
-  click: new Set(["ref_id", "ref", "selector", "x", "y"]),
-  hover: new Set(["ref_id", "ref", "selector", "x", "y"]),
-  type: new Set(["ref_id", "ref", "selector", "text"]),
-  press_key: new Set(["ref_id", "ref", "selector", "key"]),
-  select: new Set(["ref_id", "ref", "selector", "values"]),
-  drag: new Set(["ref_id", "ref", "selector", "target"]),
-  upload: new Set(["ref_id", "ref", "selector", "files"]),
+  click: new Set(["ref_id", "ref", "selector", "x", "y", "observe"]),
+  hover: new Set(["ref_id", "ref", "selector", "x", "y", "observe"]),
+  type: new Set(["ref_id", "ref", "selector", "text", "observe"]),
+  press_key: new Set(["ref_id", "ref", "selector", "key", "observe"]),
+  select: new Set(["ref_id", "ref", "selector", "values", "observe"]),
+  drag: new Set(["ref_id", "ref", "selector", "target", "observe"]),
+  upload: new Set(["ref_id", "ref", "selector", "files", "observe"]),
   scroll: new Set(["ref_id", "ref", "to", "by"]),
   wait: new Set(["ref_id", "ref", "selector", "text", "url", "expression", "ms", "timeout_ms"]),
-  dialog: new Set(["ref_id", "accept", "text"]),
+  dialog: new Set(["ref_id", "accept", "text", "observe"]),
   resize: new Set(["ref_id", "width", "height"]),
   screenshot: new Set(["ref_id", "ref", "selector", "full_page"]),
   navigate: new Set(["ref_id", "url"]),
@@ -497,10 +498,35 @@ async function performInTab(
   fields: Record<string, unknown>,
   signal?: AbortSignal
 ): Promise<Record<string, unknown> | string> {
+  if (fields.observe !== true) return actInTab(cdp, bridge, computedRefId, action, fields, signal);
+  if (signal?.aborted) throw new Error("Request aborted.");
+  const { history, elementRefs, sessionId } = bridge;
+  if (!history.latest) history.add((await readPage(cdp, sessionId, elementRefs)).lines);
+  const since = history.latest;
+  const outcome = await actInTab(cdp, bridge, computedRefId, action, fields, signal) as Record<string, unknown>;
+  try {
+    const settled = await settle(cdp, sessionId, signal);
+    const page = await readPage(cdp, sessionId, elementRefs);
+    return renderSnapshot(showPage(computedRefId, page, { history, since, landed: { result: String(outcome.result), ...(settled ? {} : { settled: false }) } }));
+  } catch (error) {
+    return { ...outcome, changes: `The page could not be read afterwards: ${errorMessage(error)}` };
+  }
+}
+
+async function actInTab(
+  cdp: CDPClient,
+  bridge: TabBridge,
+  computedRefId: string,
+  action: string,
+  fields: Record<string, unknown>,
+  signal?: AbortSignal
+): Promise<Record<string, unknown> | string> {
   if (signal?.aborted) throw new Error("Request aborted.");
   switch (action) {
     case "open": {
       const snapshot = await takeSnapshot(cdp, bridge.sessionId, computedRefId, bridge.elementRefs, {
+        history: bridge.history,
+        since: fields.since as string | undefined,
         lineno: fields.lineno as number | undefined,
         responseLength: fields.response_length as string | undefined,
       });
@@ -508,6 +534,7 @@ async function performInTab(
     }
     case "find": {
       const snapshot = await takeSnapshot(cdp, bridge.sessionId, computedRefId, bridge.elementRefs, {
+        history: bridge.history,
         pattern: fields.pattern as string,
         lineno: fields.lineno as number | undefined,
         responseLength: fields.response_length as string | undefined,
@@ -659,6 +686,8 @@ export function createBrowserSurface(): SurfaceDescriptor {
         params: { type: "object" },
         handle: { type: "string" },
         offset: { type: "integer" },
+        since: { type: "string", description: "With open: a revision from an earlier read of this tab, to get only what changed after it." },
+        observe: { type: "boolean", description: "With an action such as click or type: also return what changed on the page since it was last read." },
         lineno: { type: "integer" },
         response_length: { type: "string", enum: ["short", "medium", "long"] },
         interval_ms: { type: "integer" },
