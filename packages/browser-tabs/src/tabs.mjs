@@ -594,10 +594,11 @@ export class Tabs {
   async console(params) {
     const tab = this.tab(params);
     const limit = this.limit(params);
+    const described = await this.describe(tab, limit);
     const entries = params.errors ? tab.console.filter(({ level }) => level === 'error' || level === 'exception') : tab.console;
     const body = entries.map(({ level, text, at }) => `[${level}] ${text}${at ? ` (${at})` : ''}`).join('\n');
     const { dropped } = tab;
-    const out = { ...await this.describe(tab, limit), entries: entries.length, ...(dropped ? { dropped } : {}) };
+    const out = { ...described, entries: entries.length, ...(dropped ? { dropped } : {}) };
     if (params.clear) {
       tab.console = [];
       tab.dropped = 0;
