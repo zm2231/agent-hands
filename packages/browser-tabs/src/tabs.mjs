@@ -230,7 +230,7 @@ export class Tabs {
       throw pending.closed ? closedWhileOpening() : error;
     });
     if (pending.closed) {
-      page.close().catch(() => {});
+      await within(page.close(), RESPOND_MS, 'still closing').catch(() => {});
       throw closedWhileOpening();
     }
     const tab = this.adopt(owner, page, Promise.resolve(session));
@@ -301,7 +301,7 @@ export class Tabs {
         await within(Promise.resolve(this.prepare?.(owner, context)), RESPOND_MS, 'the browser did not get the session ready in time; try again');
       } catch (error) {
         context.off('close', closed);
-        context.close().catch(() => {});
+        await within(context.close(), RESPOND_MS, 'still closing').catch(() => {});
         throw error;
       }
       return context;
