@@ -17,7 +17,7 @@ const SETTLE_MS = 2_000;
 const SETTLE_POLL_MS = 10;
 const RESPOND_MS = 12_000;
 const TITLE_MS = 2_000;
-const RESPONSIVE_MS = 500;
+const BLOCKED_MS = 3_000;
 const CLOSING_MS = 300;
 const CONSOLE_ENTRIES = 500;
 const CONSOLE_ENTRY_BYTES = 2 << 10;
@@ -507,12 +507,15 @@ export class Tabs {
     throw new Error(message);
   }
 
-  // A script stuck in a loop would hang every later call on its tab. Chrome
-  // only ends it through a session opened before the loop began.
+  // A script stuck in a loop would hang every later call on its tab, so one
+  // still holding the page BLOCKED_MS past its time limit is ended. Chrome only
+  // does that through a session opened before the loop began.
   async unblock(tab) {
-    if (tab.gone || tab.dialog) return;
-    if (await within(tab.session.send('Runtime.evaluate', { expression: '1' }), RESPONSIVE_MS, 'busy').catch(() => false)) return;
-    await within(tab.session.send('Runtime.terminateExecution'), RESPONSIVE_MS, 'busy').catch(() => {});
+    if (tab.gone || tab.dialog) return false;
+    const answers = () => within(tab.session.send('Runtime.evaluate', { expression: '1' }), BLOCKED_MS, 'busy').then(() => true, () => false);
+    if (await answers() || tab.gone || tab.dialog) return false;
+    await within(tab.session.send('Runtime.terminateExecution'), BLOCKED_MS, 'busy').catch(() => {});
+    return true;
   }
 
   async evaluate(params) {
@@ -532,7 +535,7 @@ export class Tabs {
         body = shown(await within(work, timeout, `the expression did not finish within ${timeout} ms; what it started may still be running in the page`));
       }, timeout + RESPOND_MS);
     } catch (error) {
-      if (error.code === 'timeout') await this.unblock(tab);
+      if (error.code === 'timeout' && await this.unblock(tab)) throw failure('timeout', `the expression held the page for ${BLOCKED_MS} ms past its ${timeout} ms limit, so it was stopped partway`);
       if (error instanceof TabError || tab.gone) throw this.explain(tab, error);
       throw failure('evaluate_failed', clipText(error.message.replace(/^\w+\.evaluate: /, ''), MESSAGE_BYTES));
     }

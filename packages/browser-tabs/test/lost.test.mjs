@@ -152,11 +152,18 @@ test('a crash or a stopped browser during an action is reported as a lost tab, n
   assert.match(error.message, /browser stopped/);
 });
 
-test('a script stuck in a loop is ended at its timeout and the tab still works', async t => {
-  const { run, fail } = await open(t, { '/': '<title>Loop</title>' });
+test('a slow script finishes after its timeout, and one stuck in a loop is stopped without breaking the page', async t => {
+  const { run, fail } = await open(t, { '/': '<title>Loop</title><script>window.ticks = 0; setInterval(() => ticks++, 20)</script>' });
+  const slow = await fail('evaluate', { expression: 'const end = Date.now() + 1500; while (Date.now() < end); window.finished = 1', timeoutMs: 100 });
+  assert.match(slow.message, /may still be running/);
+  assert.equal((await run('evaluate', { expression: 'window.finished' })).result, '1');
   for (const expression of ['while (true) {}', '(() => { while (true) {} })()']) {
-    assert.equal((await fail('evaluate', { expression, timeoutMs: 300 })).code, 'timeout');
+    const stuck = await fail('evaluate', { expression, timeoutMs: 300 });
+    assert.equal(stuck.code, 'timeout');
+    assert.match(stuck.message, /stopped partway/);
     assert.equal((await run('evaluate', { expression: 'document.title' })).result, 'Loop');
+    const ticks = Number((await run('evaluate', { expression: 'ticks' })).result);
+    await run('wait', { expression: `ticks > ${ticks}`, timeoutMs: 2000 });
   }
   const late = await fail('evaluate', { expression: 'new Promise(done => setTimeout(() => { window.late = 1; done() }, 600))', timeoutMs: 200 });
   assert.match(late.message, /may still be running/);
