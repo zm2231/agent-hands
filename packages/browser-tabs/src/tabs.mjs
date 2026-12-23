@@ -422,6 +422,7 @@ export class Tabs {
 
   async navigate(params) {
     const tab = this.tab(params);
+    if (tab.dialog) throw failure('dialog_open', 'a dialog is open; answer it with the dialog action first');
     return this.state(tab, await this.goto(tab, params.url));
   }
 
@@ -755,6 +756,7 @@ export class Tabs {
   async wait(params) {
     const tab = this.tab(params);
     const timeout = Math.min(Math.max(Number(params.timeoutMs) || MAX_WAIT_MS, 1), MAX_WAIT_MS);
+    if (tab.dialog) throw failure('dialog_open', 'a dialog is open; answer it with the dialog action first');
     try {
       await this.guarded(tab, async () => {
         await this.present(tab, params.ref);
@@ -799,6 +801,7 @@ export class Tabs {
     const width = Number(params.width);
     const height = Number(params.height);
     if (!(width >= 200 && width <= 3840 && height >= 200 && height <= 2160)) throw failure('invalid', 'width must be 200 to 3840 and height 200 to 2160');
+    if (tab.dialog) throw failure('dialog_open', 'a dialog is open; answer it with the dialog action first');
     await this.guarded(tab, () => tab.page.setViewportSize({ width, height }));
     return this.describe(tab);
   }

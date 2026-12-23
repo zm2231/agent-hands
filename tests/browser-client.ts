@@ -21,6 +21,7 @@ export async function connectBrowser(home: string, env: Record<string, string> =
     fail: expecting("browser", true),
     batch: expecting("browser_batch", false),
     failBatch: expecting("browser_batch", true),
+    raw: client,
     pid: transport.pid!,
     close: () => client.close(),
   };

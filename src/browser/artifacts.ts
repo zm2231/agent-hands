@@ -14,13 +14,19 @@ function assertHandle(h: string): void {
   if (!HANDLE_RE.test(h)) throw new Error("Invalid result handle.");
 }
 
-let artifactDir: string | null = null;
+let artifactDir: Promise<string> | null = null;
 let lastCleanup = 0;
 const CLEANUP_INTERVAL_MS = 300_000; // 5 minutes
 
-async function ensureArtifactDir(): Promise<string> {
-  if (artifactDir) return artifactDir;
+function ensureArtifactDir(): Promise<string> {
+  artifactDir ??= makeArtifactDir().catch((error) => {
+    artifactDir = null;
+    throw error;
+  });
+  return artifactDir;
+}
 
+async function makeArtifactDir(): Promise<string> {
   let base: string;
   if (process.env.XDG_RUNTIME_DIR) {
     base = join(process.env.XDG_RUNTIME_DIR, "browser-tool");
@@ -45,7 +51,6 @@ async function ensureArtifactDir(): Promise<string> {
     throw new Error(`Artifact directory has group/other permissions (${mode.toString(8)}).`);
   }
 
-  artifactDir = base;
   return base;
 }
 
@@ -54,7 +59,7 @@ async function sweepExpired(): Promise<void> {
   if (now - lastCleanup < CLEANUP_INTERVAL_MS) return;
   lastCleanup = now;
 
-  const dir = artifactDir;
+  const dir = await artifactDir?.catch(() => null);
   if (!dir) return;
 
   try {

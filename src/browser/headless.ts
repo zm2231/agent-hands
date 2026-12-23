@@ -9,6 +9,7 @@ import { Chrome, Output, Tabs, type Action, type Landed, type TabState } from "@
 import { parseKey } from "./actions/press-key.js";
 import { NETWORK_EXPRESSION, formatNetwork } from "./actions/network.js";
 import { saveScreenshot, storedResult } from "./artifacts.js";
+import { KeyedQueue } from "./keyed-queue.js";
 import { PageHistory, type PageRead } from "./page-history.js";
 import { renderSnapshot, showPage } from "./snapshot.js";
 import type { Perform } from "./batch.js";
@@ -51,6 +52,10 @@ function brief(value: unknown): string {
   return text.length > ECHO_CHARS ? `${text.slice(0, ECHO_CHARS)}…` : text;
 }
 
+function blockedBy({ dialog }: TabState, outcome: string): Error {
+  return new Error(`A dialog is open${dialog ? ` (${dialog.type}: ${JSON.stringify(brief(dialog.message))})` : ""}, so ${outcome}. Answer it with the dialog action.`);
+}
+
 function named(fields: Fields): string {
   if (fields.ref) return brief(fields.ref);
   if (fields.selector) return brief(fields.selector);
@@ -60,7 +65,7 @@ function named(fields: Fields): string {
 export class HeadlessBrowsers {
   private readonly names = new Map<string, Entry>();
   private readonly ended = new Map<string, string>();
-  private readonly queues = new Map<string, Promise<unknown>>();
+  private readonly queue = new KeyedQueue();
   private readonly histories = new Map<string, PageHistory>();
   private engine: Engine | null = null;
 
@@ -77,7 +82,7 @@ export class HeadlessBrowsers {
   async batch(at: { refId: string } | { name: string; fields: Fields }, work: (refId: string, perform: Perform, opened?: Result) => Promise<void>, signal?: AbortSignal): Promise<void> {
     if ("refId" in at) {
       const { name, tab } = parseHeadlessRef(at.refId)!;
-      return this.use(name, (tabs) => this.queued(at.refId, () => work(at.refId, (action, fields) => this.perform(tabs, name, tab, action, fields))));
+      return this.use(name, (tabs) => this.queue.run(at.refId, () => work(at.refId, (action, fields) => this.perform(tabs, name, tab, action, fields))));
     }
     const { name, fields } = at;
     return this.opening(name, fields, signal, (tabs, tab, landed) =>
@@ -95,7 +100,7 @@ export class HeadlessBrowsers {
         const opened = (await tabs.open({ owner: name })).tab;
         tab = opened;
         signal?.throwIfAborted();
-        return await this.queued(`${name}/${opened}`, async () => {
+        return await this.queue.run(`${name}/${opened}`, async () => {
           const landed = await tabs.navigate({ owner: name, tab: opened, url: String(fields.url) });
           signal?.throwIfAborted();
           entry.opened = true;
@@ -115,7 +120,7 @@ export class HeadlessBrowsers {
 
   async run(action: string, refId: string, fields: Fields, signal?: AbortSignal): Promise<Result> {
     const { name, tab } = parseHeadlessRef(refId)!;
-    return this.use(name, (tabs) => this.queued(refId, () => {
+    return this.use(name, (tabs) => this.queue.run(refId, () => {
       signal?.throwIfAborted();
       return this.perform(tabs, name, tab, action, fields);
     }));
@@ -202,18 +207,6 @@ export class HeadlessBrowsers {
     entry.timer.unref();
   }
 
-  private async queued<T>(refId: string, work: () => Promise<T>): Promise<T> {
-    const before = this.queues.get(refId) ?? Promise.resolve();
-    const turn = before.then(work, work);
-    const settled = turn.then(() => {}, () => {});
-    this.queues.set(refId, settled);
-    try {
-      return await turn;
-    } finally {
-      if (this.queues.get(refId) === settled) this.queues.delete(refId);
-    }
-  }
-
   private history(refId: string): PageHistory {
     const known = this.histories.get(refId);
     if (known) return known;
@@ -236,7 +229,10 @@ export class HeadlessBrowsers {
 
   private async page(tabs: Tabs, name: string, tab: string, fields: Fields, pattern?: string, landed?: Landed): Promise<Result> {
     const { state, page } = await this.read(tabs, name, tab);
-    if (!page) return this.landed(name, { ...landed, ...state }, "A dialog is open, so the page cannot be read. Answer it with the dialog action.");
+    if (!page) {
+      if (!landed) throw blockedBy(state, "the page cannot be read");
+      return this.landed(name, { ...landed, ...state }, "A dialog is open, so the page cannot be read. Answer it with the dialog action.");
+    }
     const refId = `${name}/${tab}`;
     return renderSnapshot(showPage(refId, page, {
       history: this.history(refId),
@@ -293,7 +289,7 @@ export class HeadlessBrowsers {
 
   private async evaluated(tabs: Tabs, at: { owner: string; tab: string }, expression: string, ref?: string, timeoutMs?: number): Promise<{ state: TabState; value: string }> {
     const { result, ...state } = await tabs.evaluate({ ...at, limit: WHOLE_RESULT_BYTES, expression, ref, timeoutMs });
-    if (result === undefined) throw new Error("A dialog opened before the script finished. Answer it with the dialog action.");
+    if (result === undefined) throw blockedBy(state, "the script did not finish");
     return { state, value: result };
   }
 
@@ -344,6 +340,7 @@ export class HeadlessBrowsers {
           ms: fields.ms as number | undefined,
           timeoutMs: fields.timeout_ms as number | undefined,
         });
+        if (state.dialog) throw blockedBy(state, "the wait ended early");
         return this.answer(name, state, { result: "Done waiting." });
       }
       case "dialog": {
@@ -357,17 +354,19 @@ export class HeadlessBrowsers {
       }
       case "screenshot": {
         const shot = await tabs.screenshot({ ...at, ...part, fullPage: fields.full_page === true });
-        if (!shot.file) return this.answer(name, shot, { result: "A dialog is open, so no screenshot was taken. Answer it with the dialog action." });
+        if (!shot.file) throw blockedBy(shot, "no screenshot was taken");
         const file = await saveScreenshot(await readFile(shot.file), refId, undefined, "png");
         return { ref_id: refId, file, width: shot.width, height: shot.height, dpr: 1, coordinates: "CSS pixels" };
       }
       case "text": {
         const { text: body, ...state } = await tabs.text({ ...at, ...part, limit: WHOLE_RESULT_BYTES });
-        return this.answer(name, state, body === undefined ? {} : await storedResult("text", body));
+        if (body === undefined) throw blockedBy(state, "the text cannot be read");
+        return this.answer(name, state, await storedResult("text", body));
       }
       case "links": {
         const { links, ...state } = await tabs.links({ ...at, ...part, limit: WHOLE_RESULT_BYTES });
-        return this.answer(name, state, links === undefined ? {} : await storedResult("links", links));
+        if (links === undefined) throw blockedBy(state, "the links cannot be read");
+        return this.answer(name, state, await storedResult("links", links));
       }
       case "console": {
         const { console: body, entries, dropped, ...state } = await tabs.console({ ...at, limit: WHOLE_RESULT_BYTES, errors: fields.errors === true, clear: fields.clear === true });

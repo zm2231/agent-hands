@@ -5,6 +5,7 @@ import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fillStep } from "../src/browser/batch.js";
+import { renderSteps } from "../src/browser/batch.js";
 import { closeBrowserConnection, closeBrowsers, createBrowserSurface, ensureRoot } from "../src/browser/surface.js";
 import { connectBrowser } from "./browser-client.js";
 import { createFakeCDP } from "./fake-cdp.js";
@@ -148,6 +149,116 @@ describe("in the user's Chrome", () => {
   });
 });
 
+describe("a tab taken away while a batch works in it", () => {
+  afterEach(closeBrowserConnection);
+  const evaluate = (expression: string) => ({ action: "evaluate", expression });
+  const single = (args: Record<string, unknown>) => surface.handle("browser", args, {} as Context);
+
+  async function holding(expression: string) {
+    const events: string[] = [];
+    let release = () => {};
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const connect = async () => {
+      const client = createFakeCDP();
+      const send = client.send.bind(client);
+      client.send = async (method, params, sessionId) => {
+        if (method !== "Runtime.evaluate") return send(method, params, sessionId);
+        events.push(`start ${params?.expression}`);
+        if (params?.expression === expression) await held;
+        events.push(`end ${params?.expression}`);
+        return { result: { value: "done" } };
+      };
+      return { client, extensionConnection: null };
+    };
+    await ensureRoot(connect);
+    return { events, release, connect };
+  }
+
+  it.each([["the tab", { ref_id: "ABCDEF12" }], ["every tab", {}]])("runs nothing over the held step after stop on %s, and says what was left", async (_, which) => {
+    const { events, release, connect } = await holding("one");
+    const batch = direct({ ref_id: "ABCDEF12", steps: [evaluate("zero"), evaluate("one"), evaluate("two")] });
+    await vi.waitFor(() => expect(events).toContain("start one"));
+    await single({ action: "stop", ...which });
+    await ensureRoot(connect);
+    const later = single({ ...evaluate("later"), ref_id: "ABCDEF12" });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(events).not.toContain("start later");
+    release();
+    const { text, failed } = await batch;
+    await later;
+    expect(failed).toBe(true);
+    expect(text).toContain("result: 2 of 3 steps done; failed: step 3 (evaluate)\n");
+    expect(text).toContain("The connection to this tab was closed before this ran.");
+    expect(events).toEqual(["start zero", "end zero", "start one", "end one", "start later", "end later"]);
+  });
+
+  it("closes a new tab it could not attach to, or says it may be open", async () => {
+    for (const closes of [true, false]) {
+      const client = createFakeCDP();
+      const send = client.send.bind(client);
+      const closed: unknown[] = [];
+      client.send = async (method, params, sessionId) => {
+        if (method === "Target.attachToTarget") throw new Error("attach refused");
+        if (method === "Target.closeTarget") closed.push(params?.targetId);
+        if (method === "Target.closeTarget" && !closes) throw new Error("no");
+        return send(method, params, sessionId);
+      };
+      await ensureRoot(async () => ({ client, extensionConnection: null }));
+      const { text } = await direct({ steps: [{ action: "open", url: "https://example.com" }] });
+      expect(closed).toEqual(["NEWPAGE1234567890"]);
+      expect(text).toContain("attach refused");
+      expect(text.includes("The new tab NEWPAGE1 may still be open.")).toBe(!closes);
+      await closeBrowserConnection();
+    }
+  });
+
+  it("forgets a closed tab's element numbers even when its connection had ended", async () => {
+    const client = createFakeCDP();
+    const send = client.send.bind(client);
+    let gone = false;
+    client.send = async (method, params, sessionId) => {
+      if (method === "Target.getTargets" && gone) return { targetInfos: [] };
+      return send(method, params, sessionId);
+    };
+    await ensureRoot(async () => ({ client, extensionConnection: null }));
+    const read = async () => ((await single({ action: "open", ref_id: "ABCDEF12" })).content[0] as { text: string }).text;
+    const before = await read();
+    await single({ action: "stop", ref_id: "ABCDEF12" });
+    expect(await read()).not.toContain(before.match(/\[\d+\] button/)![0]);
+    await single({ action: "stop", ref_id: "ABCDEF12" });
+    gone = true;
+    await single({ action: "tabs" });
+    gone = false;
+    expect(await read()).toContain("[1] button");
+  });
+});
+
+describe("the size of an answer", () => {
+  it("counts the page's address and title, and refuses an endless ref_id", async () => {
+    const steps = Array.from({ length: 20 }, () => ({ action: "text", fields: {} }));
+    const runs = steps.map(({ action }) => ({ action, failed: false, result: {
+      text: "é\"".repeat(9_000), truncated: true, omitted_chars: 1, next_offset: 18_000, result_handle: "00000000-0000-0000-0000-000000000000",
+      url: `https://example.com/${"é".repeat(1_000)}`, title: "é".repeat(250),
+    } }));
+    expect(Buffer.byteLength(await renderSteps("qa/t1", steps, runs, false, true))).toBeLessThanOrEqual(38_000);
+    const refused = await direct({ ref_id: `qa/${"x".repeat(100_000)}`, steps: [{ action: "text" }] });
+    expect(refused).toEqual({ text: "That ref_id is too long to be one from tabs or open.", failed: true });
+  });
+
+  it("keeps every result readable when several are the first to be stored", async () => {
+    vi.resetModules();
+    vi.stubEnv("XDG_RUNTIME_DIR", "");
+    try {
+      const { storeText, readStored } = await import("../src/browser/artifacts.js");
+      const texts = ["a", "b", "c", "d"].map((letter) => letter.repeat(5_000));
+      const stored = await Promise.all(texts.map((text) => storeText(text, 100)));
+      expect(await Promise.all(stored.map(({ handle }) => readStored(handle!)))).toEqual(texts);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+});
+
 describe("in a headless browser", { timeout: 60_000 }, () => {
   const home = mkdtempSync(join(tmpdir(), "batch-home-"));
   let server: http.Server;
@@ -203,6 +314,32 @@ describe("in a headless browser", { timeout: 60_000 }, () => {
     expect(carried).toMatch(/result: 2 of 4 steps done; failed: step 2 \(evaluate\), 3 \(evaluate\)\n/);
     expect(carried).toContain('The step that sets "x" failed');
     expect(carried).toContain('{"value":"2"}');
+  });
+
+  it("counts a step a dialog blocked as failed", async () => {
+    const steps = [{ action: "open", url: base }, { action: "evaluate", expression: "setTimeout(() => alert('Stop'), 400)" }, { action: "wait", expression: "false" }, { action: "screenshot" }, { action: "dialog", accept: true }];
+    const stopped = await client.failBatch({ browser: "asks", steps });
+    expect(stopped).toContain("result: 2 of 5 steps done; failed: step 3 (wait); 2 not run");
+    const carried = await client.failBatch({ browser: "asks", steps, continue_on_error: true });
+    expect(carried).toContain("result: 3 of 5 steps done; failed: step 3 (wait), 4 (screenshot)\n");
+    expect(carried).toContain("no screenshot was taken");
+  });
+
+  it("runs no further step once the caller cancels, in a step or in the queue", async () => {
+    const ref_id = (await client.batch({ browser: "cancels", steps: [{ action: "open", url: base }] })).match(/^ref_id: (\S+)/)![1];
+    const cancelled = (steps: unknown[]) => {
+      const controller = new AbortController();
+      const call = client.raw.callTool({ name: "browser_batch", arguments: { ref_id, steps } }, undefined, { signal: controller.signal }).then(() => "answered", () => "cancelled");
+      return { controller, call };
+    };
+    const running = cancelled([{ action: "evaluate", expression: "window.began = 1" }, { action: "wait", ms: 1_000 }, { action: "evaluate", expression: "window.after = 1" }]);
+    const waiting = cancelled([{ action: "evaluate", expression: "window.queued = 1" }]);
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    running.controller.abort();
+    waiting.controller.abort();
+    expect(await Promise.all([running.call, waiting.call])).toEqual(["cancelled", "cancelled"]);
+    const state = await client.ok({ action: "evaluate", ref_id, expression: "[window.began, window.after, window.queued]" });
+    expect(JSON.parse(state).value.replace(/\s/g, "")).toBe("[1,null,null]");
   });
 
   it("keeps long answers within the limit, whole through read_result, and passes them on whole", async () => {

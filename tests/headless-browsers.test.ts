@@ -71,7 +71,12 @@ describe("named headless browsers", () => {
     expect(JSON.parse(await ok({ action: "text", ref_id, selector: "#out" })).text).toBe("Bought tea");
 
     expect(JSON.parse(await ok({ action: "click", ref_id, selector: "#ask" })).dialog).toEqual({ type: "confirm", message: "Sure?" });
-    expect(await ok({ action: "open", ref_id })).toContain("Answer it with the dialog action");
+    for (const blocked of [{ action: "open" }, { action: "find", pattern: "x" }, { action: "screenshot" }, { action: "text" }, { action: "links" }]) {
+      expect(await fail({ ...blocked, ref_id })).toMatch(/A dialog is open \(confirm: "Sure\?"\), so .*Answer it with the dialog action/);
+    }
+    for (const blocked of [{ action: "wait", ms: 1 }, { action: "navigate", url: base }, { action: "resize", width: 800, height: 600 }, { action: "html" }]) {
+      expect(await fail({ ...blocked, ref_id })).toContain("a dialog is open");
+    }
     await ok({ action: "dialog", ref_id, accept: true });
     await ok({ action: "wait", ref_id, text: "Yes" });
 

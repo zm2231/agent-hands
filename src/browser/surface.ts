@@ -9,6 +9,7 @@ import { warnIfBrowserHostVersionDrift } from "./host-installer.js";
 import type { CDPClient } from "./cdp/types.js";
 import type { IdCounter } from "./element-refs.js";
 import { TabBridge } from "./tab-bridge.js";
+import { KeyedQueue } from "./keyed-queue.js";
 import { readPage, renderSnapshot, showPage, takeSnapshot } from "./snapshot.js";
 import { settle } from "./actions/settle.js";
 import { storedResult, readResult, discardResult } from "./artifacts.js";
@@ -83,7 +84,9 @@ let rootCDP: CDPClient | null = null;
 let extensionConnection: Awaited<ReturnType<typeof createExtensionConnection>> | null = null;
 const bridges = new Map<string, TabBridge>(); // targetId -> TabBridge
 const idCounters = new Map<string, IdCounter>();
+const tabQueue = new KeyedQueue();
 
+const MAX_REF_ID = 100;
 const AUTO_EXTENSION_TIMEOUT_MS = 3_000;
 const STOP_PENDING_MS = 2_000;
 
@@ -218,6 +221,8 @@ async function settledWithin(work: Promise<unknown>, ms: number): Promise<void> 
 async function getPages(cdp: CDPClient): Promise<Array<{ targetId: string; title: string; url: string }>> {
   const result = await cdp.send("Target.getTargets");
   const targets = (result.targetInfos as any[]) ?? [];
+  const open = new Set(targets.map((t: any) => t.targetId));
+  for (const targetId of idCounters.keys()) if (!open.has(targetId)) idCounters.delete(targetId);
   return targets
     .filter((t: any) => t.type === "page" && !t.url?.startsWith("chrome://"))
     .map((t: any) => ({ targetId: t.targetId, title: t.title ?? "", url: t.url ?? "" }));
@@ -269,7 +274,7 @@ async function ensureBridge(cdp: CDPClient, targetId: string): Promise<TabBridge
       if (bridges.get(targetId) === bridge) {
         bridges.delete(targetId);
       }
-    }, ids);
+    }, ids, tabQueue);
 
     const destroyHandler = (params: Record<string, unknown>) => {
       if (params.targetId === targetId) {
@@ -486,8 +491,9 @@ async function openUserTab<T>(cdp: CDPClient, url: string, allIds: string[], sig
       return work(bridge, refId);
     });
   } catch (error) {
-    if (signal?.aborted && !handedOver) await cdp.send("Target.closeTarget", { targetId }).catch(() => {});
-    throw error;
+    if (handedOver) throw error;
+    const closed = await cdp.send("Target.closeTarget", { targetId }).then(() => true, () => false);
+    throw closed ? error : new Error(`${errorMessage(error)} The new tab ${refId} may still be open.`, { cause: error });
   }
 }
 
@@ -499,6 +505,7 @@ async function performInTab(
   fields: Record<string, unknown>,
   signal?: AbortSignal
 ): Promise<Record<string, unknown> | string> {
+  if (bridge.isClosed) throw new Error("The connection to this tab was closed before this ran.");
   if (fields.observe !== true) return actInTab(cdp, bridge, computedRefId, action, fields, signal);
   if (signal?.aborted) throw new Error("Request aborted.");
   const { history, elementRefs, sessionId } = bridge;
@@ -613,6 +620,7 @@ async function holdUserTab(refId: string | undefined, url: string, signal: Abort
 async function handleBatch(args: Record<string, unknown>, schema: Record<string, unknown>, signal?: AbortSignal): Promise<{ text: string; failed: boolean }> {
   const { browser, ref_id: refId, continue_on_error: continueOnError } = args as { browser?: string; ref_id?: string; continue_on_error?: boolean };
   if (browser !== undefined && refId !== undefined) throw new Error("Give browser or ref_id, not both: a ref_id already says which browser it is in.");
+  if (refId !== undefined && refId.length > MAX_REF_ID) throw new Error("That ref_id is too long to be one from tabs or open.");
   const headlessRef = parseHeadlessRef(refId);
   const inHeadless = browser !== undefined || headlessRef !== null;
   if (inHeadless) checkName(browser ?? headlessRef!.name);

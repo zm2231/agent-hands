@@ -100,9 +100,11 @@ async function cutTo(bytes: number, { action, result }: StepRun): Promise<string
   const field = VALUE_FIELD[action];
   if (typeof result !== "string" && typeof result.result_handle === "string") {
     const inline = result[field] as string;
-    const around = Buffer.byteLength(JSON.stringify({ ...result, [field]: "" }));
-    const end = findJsonSafeCut(inline, Math.max(bytes - around, 0));
-    return JSON.stringify({ ...result, [field]: inline.slice(0, end), omitted_chars: (result.omitted_chars as number) + inline.length - end, next_offset: end });
+    const around = Buffer.byteLength(JSON.stringify({ ...result, [field]: "" })) + CUT_NOTE_BYTES;
+    if (around <= bytes / 2) {
+      const end = findJsonSafeCut(inline, bytes - around);
+      return JSON.stringify({ ...result, [field]: inline.slice(0, end), omitted_chars: (result.omitted_chars as number) + inline.length - end, next_offset: end });
+    }
   }
   const cut = await storeText(asText(result), bytes - CUT_NOTE_BYTES);
   return `${cut.inline}\n[cut; the rest: {"action":"read_result","handle":"${cut.handle}","offset":${cut.nextOffset}}]`;
