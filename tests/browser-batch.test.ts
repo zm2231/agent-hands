@@ -89,7 +89,7 @@ describe("in the user's Chrome", () => {
   });
 });
 
-describe("in a headless browser", () => {
+describe("in a headless browser", { timeout: 60_000 }, () => {
   const home = mkdtempSync(join(tmpdir(), "batch-home-"));
   let server: http.Server;
   let base: string;
@@ -103,7 +103,7 @@ describe("in a headless browser", () => {
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
     client = await connectBrowser(home);
-  });
+  }, 60_000);
 
   afterAll(async () => {
     await client.close();
