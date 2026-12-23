@@ -239,6 +239,38 @@ describe.concurrent("the z-agent-browser command", { timeout: 60_000 }, () => {
     await end();
   });
 
+  it("waits for a browser that is already stopping before it says that it is closed", async () => {
+    const { run, ok, background, chromeOf, end } = shell();
+    for (const [command, answer] of [[["close", "--all"], "✓ Browser closed"], [["close"], "✓ Browser closed"], [["status"], "○ Browser not running"], [["open", base], "✓ Shop"]] as const) {
+      await ok("open", base);
+      const [server] = await background();
+      const chrome = await chromeOf(server);
+      process.kill(server, "SIGSTOP");
+      const asked = run(...command);
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      process.kill(server, "SIGTERM");
+      process.kill(server, "SIGCONT");
+      expect(await asked).toMatchObject({ code: 0, out: expect.stringMatching(new RegExp(`${answer}|Browser running`)) });
+      if (command[0] === "close") for (const pid of chrome) expect(() => process.kill(pid, 0)).toThrow();
+      await gone([server, ...chrome]);
+    }
+    await end();
+  });
+
+  it("waits out a process that turns connections away", async () => {
+    const { home, run, socket } = shell();
+    mkdirSync(join(home, "run"));
+    const leaving = net.createServer((connection) => connection.destroy());
+    await new Promise<void>((ready) => leaving.listen(socket, ready));
+    const asked = [run("close", "--all"), run("status")];
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    const gone = Date.now();
+    await new Promise((resolve) => leaving.close(resolve));
+    expect((await Promise.all(asked)).map(({ out }) => out)).toEqual(["✓ Browser closed", "○ Browser not running"]);
+    expect(Date.now() - gone).toBeLessThan(5_000);
+    rmSync(home, { recursive: true, force: true });
+  });
+
   it("gives up on a background process that never answers", async () => {
     const { home, run, socket } = shell();
     mkdirSync(join(home, "run"));

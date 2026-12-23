@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 import { runningVersion } from "../version.js";
 import { parseArgs, UsageError } from "./args.js";
-import type { Reply, Request } from "./channel.js";
-import { request } from "./client.js";
+import type { Request } from "./channel.js";
+import { request, type Answer } from "./client.js";
 import { helpFor } from "./help.js";
 import { print } from "./print.js";
 
@@ -10,7 +10,7 @@ for (const stream of [process.stdout, process.stderr]) stream.on("error", () => 
 
 const wantsJson = process.argv.includes("--json");
 
-async function run({ session, launch, command }: Request): Promise<Reply> {
+async function run({ session, launch, command }: Request): Promise<Answer> {
   if (command.name === "session") return { data: { session }, notes: [] };
   if (command.name === "install") return { data: { installed: true }, notes: [] };
   if (command.name === "wait" && command.ms !== undefined) {

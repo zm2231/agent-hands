@@ -28,7 +28,10 @@ const server = net.createServer((socket) => {
     leaveIfEmpty();
   });
   onLine(socket, (message) => {
-    if (stopping) return void socket.destroy();
+    if (stopping) {
+      sendLine(socket, { notStarted: true });
+      return void socket.end();
+    }
     used = true;
     const { session, launch, command } = message as Request;
     sessions.run(session, launch, command, gone.signal)

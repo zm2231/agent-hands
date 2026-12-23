@@ -5,7 +5,7 @@ import type { Command, Launch } from "./args.js";
 
 export interface Greeting { hello: string }
 export interface Request { session: string; launch: Launch; command: Command }
-export type Reply = { data: Record<string, unknown>; notes: string[] } | { error: string };
+export type Reply = { data: Record<string, unknown>; notes: string[] } | { error: string } | { notStarted: true };
 
 export const homeDir = () => process.env.AGENT_HANDS_BROWSER_DIR || join(homedir(), ".agent-hands");
 export const socketPath = () => process.platform === "win32" ? `\\\\.\\pipe\\z-agent-browser-${homeDir().replace(/[^\w]/g, "-")}` : join(homeDir(), "browser.sock");
