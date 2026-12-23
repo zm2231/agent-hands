@@ -87,7 +87,7 @@ describe("the extension's bridge messages", () => {
     expect(await ask("a", { kind: "cdp", sessionId: "frame", method: "Page.enable" })).toMatchObject({ ok: false });
   });
 
-  it.each(["Network.getAllCookies", "Network.getCookies", "Network.setCookie", "Network.deleteCookies", "Network.clearBrowserCookies", "Network.clearBrowserCache", "Storage.getCookies", "Storage.clearDataForOrigin", "CacheStorage.requestCacheNames", "Tracing.start", "Browser.close", "Target.getTargets", "Target.attachToTarget", "Target.createTarget", "Target.closeTarget", "Page.setDownloadBehavior"])("refuses %s on a bridged tab and its frames only", async (method) => {
+  it.each(["Network.getAllCookies", "Network.getCookies", "Network.setCookie", "Network.deleteCookies", "Network.clearBrowserCookies", "Network.clearBrowserCache", "Storage.getCookies", "Storage.clearDataForOrigin", "CacheStorage.requestCacheNames", "Tracing.start", "Browser.close", "Target.getTargets", "Target.attachToTarget", "Target.createTarget", "Target.closeTarget", "Page.setDownloadBehavior", "Page.getCookies", "Page.bringToFront", "Network.loadNetworkResource", "Security.setIgnoreCertificateErrors", "Unknown.command"])("refuses %s on a bridged tab and its frames only", async (method) => {
     const { chrome, ask, did } = page;
     await ask("a", { kind: "control", op: "attach", tabId: 2, frames: true });
     chrome.debugger.onEvent.fire({ tabId: 2 }, "Target.attachedToTarget", { sessionId: "frame" });

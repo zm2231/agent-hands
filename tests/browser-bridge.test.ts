@@ -134,6 +134,14 @@ describe("the bridge between the engine and the user's Chrome", () => {
     expect(asked.at(-1)).toMatchObject({ op: "closeTab", tabId: 7 });
   });
 
+  it("answers a request to bring a tab forward without passing it on", async () => {
+    const { call, asked } = await connect(() => {});
+    await call("Target.createTarget");
+    const before = asked.length;
+    expect((await call("Page.bringToFront", {}, "s7")).result).toEqual({});
+    expect(asked).toHaveLength(before);
+  });
+
   it("names the user's real browser", async () => {
     const { call } = await connect(() => {});
     expect((await call("Browser.getVersion")).result).toMatchObject({ product: "Chrome/143.0.0.0", userAgent });

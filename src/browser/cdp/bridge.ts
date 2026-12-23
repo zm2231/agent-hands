@@ -157,7 +157,7 @@ export class Bridge {
   private async fromEngine({ id, method, params = {}, sessionId }: Command): Promise<void> {
     try {
       const own = !sessionId || sessionId === BROWSER_SESSION;
-      const result = own ? await this.browserCommand(method, params) : await this.ask({ kind: "cdp", sessionId: this.sessions.get(sessionId)?.sessionId ?? sessionId, method, params });
+      const result = method === "Page.bringToFront" ? {} : own ? await this.browserCommand(method, params) : await this.ask({ kind: "cdp", sessionId: this.sessions.get(sessionId)?.sessionId ?? sessionId, method, params });
       this.tell({ id, sessionId, result });
     } catch (error) {
       this.tell({ id, sessionId, error: { code: -32000, message: error instanceof Error ? error.message : String(error) } });
