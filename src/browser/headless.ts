@@ -67,30 +67,34 @@ export class HeadlessBrowsers {
     return [...this.names.keys()];
   }
 
-  async open(name: string, fields: Fields): Promise<Result> {
-    return this.opening(name, fields, (tabs, tab, landed) => this.page(tabs, name, tab, fields, undefined, landed));
+  async open(name: string, fields: Fields, signal?: AbortSignal): Promise<Result> {
+    return this.opening(name, fields, signal, (tabs, tab, landed) => this.page(tabs, name, tab, fields, undefined, landed));
   }
 
-  async batch(at: { refId: string } | { name: string; fields: Fields }, work: (refId: string, perform: Perform, opened?: Result) => Promise<void>): Promise<void> {
+  async batch(at: { refId: string } | { name: string; fields: Fields }, work: (refId: string, perform: Perform, opened?: Result) => Promise<void>, signal?: AbortSignal): Promise<void> {
     if ("refId" in at) {
       const { name, tab } = parseHeadlessRef(at.refId)!;
       return this.use(name, (tabs) => this.queued(at.refId, () => work(at.refId, (action, fields) => this.perform(tabs, name, tab, action, fields))));
     }
     const { name, fields } = at;
-    return this.opening(name, fields, (tabs, tab, landed) =>
+    return this.opening(name, fields, signal, (tabs, tab, landed) =>
       work(`${name}/${tab}`, (action, given) => this.perform(tabs, name, tab, action, given), this.landed(name, landed, `Opened ${brief(fields.url)}`)));
   }
 
-  private async opening<T>(name: string, fields: Fields, work: (tabs: Tabs, tab: string, landed: Landed) => Promise<T>): Promise<T> {
+  private async opening<T>(name: string, fields: Fields, signal: AbortSignal | undefined, work: (tabs: Tabs, tab: string, landed: Landed) => Promise<T>): Promise<T> {
     checkName(name);
     const entry = this.enter(name);
     return this.use(name, async (tabs) => {
       let tab: string | undefined;
       try {
+        await this.started().chrome.launch();
+        signal?.throwIfAborted();
         const opened = (await tabs.open({ owner: name })).tab;
         tab = opened;
+        signal?.throwIfAborted();
         return await this.queued(`${name}/${opened}`, async () => {
           const landed = await tabs.navigate({ owner: name, tab: opened, url: String(fields.url) });
+          signal?.throwIfAborted();
           entry.opened = true;
           return work(tabs, opened, landed);
         });
@@ -106,9 +110,12 @@ export class HeadlessBrowsers {
       (await tabs.list({ owner: name })).tabs.map(({ tab, title, url }) => ({ ref_id: `${name}/${tab}`, title, url })));
   }
 
-  async run(action: string, refId: string, fields: Fields): Promise<Result> {
+  async run(action: string, refId: string, fields: Fields, signal?: AbortSignal): Promise<Result> {
     const { name, tab } = parseHeadlessRef(refId)!;
-    return this.use(name, (tabs) => this.queued(refId, () => this.perform(tabs, name, tab, action, fields)));
+    return this.use(name, (tabs) => this.queued(refId, () => {
+      signal?.throwIfAborted();
+      return this.perform(tabs, name, tab, action, fields);
+    }));
   }
 
   async close(name: string, why?: string): Promise<void> {

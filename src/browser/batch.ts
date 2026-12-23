@@ -108,13 +108,16 @@ async function cutTo(bytes: number, { action, result }: StepRun): Promise<string
   return `${cut.inline}\n[cut; the rest: {"action":"read_result","handle":"${cut.handle}","offset":${cut.nextOffset}}]`;
 }
 
-function summary(steps: Step[], runs: StepRun[], outOfTime: boolean): string {
+function summary(steps: Step[], runs: StepRun[], outOfTime: boolean, begun: boolean): string {
   const done = `${runs.filter((run) => !run.failed).length} of ${steps.length} steps done`;
   const failed = runs.flatMap((run, index) => run.failed ? [`${index + 1} (${run.action})`] : []);
   const parts = [done];
   if (failed.length > 0) parts.push(`failed: step ${failed.join(", ")}`);
-  if (outOfTime && runs.length < steps.length) parts.push(`out of time during step ${runs.length + 1} (${steps[runs.length].action}), which may still finish`);
-  const rest = steps.length - runs.length - (outOfTime ? 1 : 0);
+  const opening = !begun && steps[0].action === "open" && steps[0].fields.url !== undefined;
+  if (outOfTime && opening) parts.push("out of time during step 1 (open), so no tab was kept");
+  else if (outOfTime && !begun) parts.push("out of time waiting for other calls in this tab");
+  else if (outOfTime && runs.length < steps.length) parts.push(`out of time during step ${runs.length + 1} (${steps[runs.length].action}), which may still finish`);
+  const rest = steps.length - runs.length - (outOfTime && (begun || opening) ? 1 : 0);
   if (rest > 0) parts.push(`${rest} not run`);
   return parts.join("; ");
 }
@@ -130,10 +133,10 @@ function shareOf(sizes: number[], budget: number): number {
   return Infinity;
 }
 
-export async function renderSteps(refId: string | undefined, steps: Step[], runs: StepRun[], outOfTime: boolean): Promise<string> {
+export async function renderSteps(refId: string | undefined, steps: Step[], runs: StepRun[], outOfTime: boolean, begun: boolean): Promise<string> {
   const sizes = runs.map(({ result }) => Buffer.byteLength(asText(result)));
   const share = shareOf(sizes, STEPS_BUDGET_BYTES);
   const parts = await Promise.all(runs.map(async (run, index) =>
     `--- step ${index + 1}: ${run.action}${run.failed ? " FAILED" : ""}\n${sizes[index] <= share ? asText(run.result) : await cutTo(share, run)}`));
-  return [...(refId ? [`ref_id: ${refId}`] : []), `result: ${summary(steps, runs, outOfTime)}`, ...parts].join("\n");
+  return [...(refId ? [`ref_id: ${refId}`] : []), `result: ${summary(steps, runs, outOfTime, begun)}`, ...parts].join("\n");
 }

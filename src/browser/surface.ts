@@ -354,13 +354,13 @@ function fitTabs(all: Array<Record<string, unknown>>, from: unknown, more: Recor
   return result;
 }
 
-async function handleHeadless(action: string, fields: Record<string, unknown>): Promise<Record<string, unknown> | string> {
+async function handleHeadless(action: string, fields: Record<string, unknown>, signal?: AbortSignal): Promise<Record<string, unknown> | string> {
   const { browser, ref_id: refId } = fields as { browser?: string; ref_id?: string };
   if (browser !== undefined && refId !== undefined) throw new Error("Give browser or ref_id, not both: a ref_id already says which browser it is in.");
   checkName(browser ?? parseHeadlessRef(refId)!.name);
   if (browser === undefined) {
     if (action === "open" && fields.url) throw new Error("To open a url in this tab use navigate. To open another tab use open with browser and url.");
-    return headless.run(action, refId!, fields);
+    return headless.run(action, refId!, fields, signal);
   }
   if (action === "start") return { result: `Nothing to start: a headless browser starts when you open a page in it, with {"action":"open","browser":"${browser}","url":"..."}.` };
   if (action === "tabs") return fitTabs(await headless.tabs(browser), fields.offset);
@@ -370,7 +370,7 @@ async function handleHeadless(action: string, fields: Record<string, unknown>): 
     return { result: `Headless browser "${browser}" closed, with its tabs and cookies.` };
   }
   if (typeof fields.url !== "string" || !fields.url) throw new Error("open with browser requires a url.");
-  return headless.open(browser, fields);
+  return headless.open(browser, fields, signal);
 }
 
 async function handleSingleAction(
@@ -379,7 +379,7 @@ async function handleSingleAction(
 ): Promise<Record<string, unknown> | string> {
   const inHeadless = args.browser !== undefined || parseHeadlessRef(args.ref_id) !== null;
   const { action, fields } = validateAction(args, inHeadless);
-  if (inHeadless) return handleHeadless(action, fields);
+  if (inHeadless) return handleHeadless(action, fields, signal);
 
   // Actions that don't need CDP / ref_id.
   if (action === "help") return helpAction();
@@ -450,7 +450,7 @@ async function handleSingleAction(
   const allIds = pages.map((p) => p.targetId);
 
   if (action === "open" && fields.url && !fields.ref_id) {
-    return openUserTab(cdp, fields.url as string, allIds, (bridge, refId) => performInTab(cdp, bridge, refId, action, fields, signal));
+    return openUserTab(cdp, fields.url as string, allIds, signal, (bridge, refId) => performInTab(cdp, bridge, refId, action, fields, signal));
   }
 
   const refId = requireRefId(fields, action);
@@ -462,18 +462,31 @@ async function handleSingleAction(
   }
   const bridge = await ensureBridge(cdp, targetId);
 
-  return bridge.enqueue(() => performInTab(cdp, bridge, computedRefId, action, fields, signal));
+  return bridge.enqueue(() => {
+    signal?.throwIfAborted();
+    return performInTab(cdp, bridge, computedRefId, action, fields, signal);
+  });
 }
 
-async function openUserTab<T>(cdp: CDPClient, url: string, allIds: string[], work: (bridge: TabBridge, refId: string) => Promise<T>): Promise<T> {
+async function openUserTab<T>(cdp: CDPClient, url: string, allIds: string[], signal: AbortSignal | undefined, work: (bridge: TabBridge, refId: string) => Promise<T>): Promise<T> {
+  signal?.throwIfAborted();
   const targetId = (await cdp.send("Target.createTarget", { url })).targetId as string;
   const refId = computeRefId(targetId, [...allIds, targetId]);
-  const bridge = await ensureBridge(cdp, targetId);
-  return bridge.enqueue(async () => {
-    // Wait for load.
-    await new Promise((r) => setTimeout(r, 1000));
-    return work(bridge, refId);
-  });
+  let handedOver = false;
+  try {
+    signal?.throwIfAborted();
+    const bridge = await ensureBridge(cdp, targetId);
+    return await bridge.enqueue(async () => {
+      // Wait for load.
+      await new Promise((r) => setTimeout(r, 1000));
+      signal?.throwIfAborted();
+      handedOver = true;
+      return work(bridge, refId);
+    });
+  } catch (error) {
+    if (signal?.aborted && !handedOver) await cdp.send("Target.closeTarget", { targetId }).catch(() => {});
+    throw error;
+  }
 }
 
 async function performInTab(
@@ -563,7 +576,7 @@ async function holdUserTab(refId: string | undefined, url: string, signal: Abort
   const allIds = pages.map((p) => p.targetId);
   const run = (bridge: TabBridge, ref: string, opened?: StepResult) =>
     work(ref, (action, fields) => performInTab(cdp, bridge, ref, action, fields, signal), opened);
-  if (refId === undefined) return openUserTab(cdp, url, allIds, (bridge, ref) => run(bridge, ref, { result: `Opened ${url.slice(0, 300)}` }));
+  if (refId === undefined) return openUserTab(cdp, url, allIds, signal, (bridge, ref) => run(bridge, ref, { result: `Opened ${url.slice(0, 300)}` }));
   const targetId = resolveTargetId(refId, pages);
   const bridge = await ensureBridge(cdp, targetId);
   return bridge.enqueue(() => run(bridge, computeRefId(targetId, allIds)));
@@ -583,18 +596,21 @@ async function handleBatch(args: Record<string, unknown>, schema: Record<string,
 
   const runs: StepRun[] = [];
   let tab = refId;
+  let begun = false;
   const work: BatchWork = (ref, perform, opened) => {
+    if (signal?.aborted) return Promise.resolve();
     tab = ref;
+    begun = true;
     return runSteps(steps, perform, runs, { continueOnError: continueOnError === true, signal, opened });
   };
   const fields = steps[0].fields;
   const held = inHeadless
-    ? headless.batch(refId !== undefined ? { refId } : { name: browser!, fields }, work)
+    ? headless.batch(refId !== undefined ? { refId } : { name: browser!, fields }, work, signal)
     : holdUserTab(refId, String(fields.url), signal, work);
   const outOfTime = await untilAborted(held, signal);
   const shown = [...runs];
   return {
-    text: await renderSteps(tab, steps, shown, outOfTime),
+    text: await renderSteps(tab, steps, shown, outOfTime, begun),
     failed: outOfTime || shown.some((run) => run.failed),
   };
 }
