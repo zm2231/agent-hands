@@ -13,28 +13,18 @@ import { chromium } from 'playwright-core';
 // writing its last files.
 const OWNED = '--browser-tabs-files';
 const GUARD = `keep=
-profile=
 while IFS= read -r line; do
-  case $line in
-    (keep) keep=1 ;;
-    (*) profile=$line ;;
-  esac
+  [ "$line" = keep ] && keep=1
 done
 for _ in 1 2 3 4 5 6 7 8 9 10; do
-  found=$(ps -axww -o pid=,args= | while read -r pid args; do
+  ps -axww -o pid=,args= | while read -r pid args; do
     case $args in (*"${OWNED}=$FILES"*)
       case $(ps -ww -o args= -p "$pid") in (*"${OWNED}=$FILES"*)
         kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null ;;
       esac
-      case $args in (*--user-data-dir=*)
-        args=\${args#*--user-data-dir=}
-        printf '%s\n' "\${args%% --*}" ;;
-      esac ;;
     esac
-  done | head -n 1)
-  [ -n "$found" ] && profile=$found
+  done
   rm -rf -- "$FILES" "$TEMP"
-  [ -n "$profile" ] && rm -rf -- "$profile"
   [ -z "$keep" ] && rm -rf -- "$DIR"
   sleep 0.2
 done`;
@@ -46,18 +36,8 @@ async function guard(dir, files, temp) {
   shell.unref();
   shell.stdin.unref();
   return {
-    profile: folder => shell.stdin.write(`${folder}\n`),
     release: () => shell.stdin.end('keep\n'),
   };
-}
-
-async function profileOf(browser) {
-  const session = await browser.newBrowserCDPSession();
-  const { commandLine } = await session.send('SystemInfo.getInfo');
-  await session.detach();
-  const profile = commandLine.match(/--user-data-dir=(.*?)(?= --|$)/)?.[1];
-  if (!profile) throw new Error('Chrome did not report its profile folder');
-  return profile;
 }
 
 export class Chrome {
@@ -83,15 +63,16 @@ export class Chrome {
 
   async start(starting) {
     const files = path.join(this.dir, `chrome-${randomUUID()}`);
-    // Chrome on Linux leaves files in the temporary folder when it is killed. This
-    // path is short because a socket goes in it, and those allow 107 characters.
+    // Holds the profile, and on Linux the temporary files a killed Chrome leaves.
+    // This path is short because a socket goes in it, and those allow 107 characters.
+    // Only the shell removes it, since Chrome still writes here as it closes.
     const temp = path.join(os.tmpdir(), `bt-${randomUUID().slice(0, 13)}`);
     const guarded = await guard(this.dir, files, temp);
     let browser;
     try {
       fs.mkdirSync(files, { recursive: true, mode: 0o700 });
-      if (process.platform === 'linux') fs.mkdirSync(temp, { mode: 0o700 });
-      browser = await chromium.launch({
+      fs.mkdirSync(temp, { mode: 0o700 });
+      const own = await chromium.launchPersistentContext(path.join(temp, 'profile'), {
         headless: true,
         artifactsDir: files,
         args: [`${OWNED}=${files}`],
@@ -101,7 +82,8 @@ export class Chrome {
         handleSIGHUP: false,
         ...(this.executablePath ? { executablePath: this.executablePath } : { channel: 'chrome' }),
       });
-      guarded.profile(await profileOf(browser));
+      browser = own.browser();
+      await own.pages()[0]?.close();
       if (starting.closed) throw new Error('Chrome was closed while it was starting');
       if (!browser.isConnected()) throw new Error('Chrome stopped while it was starting');
     } catch (error) {

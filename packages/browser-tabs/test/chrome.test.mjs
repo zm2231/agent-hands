@@ -17,9 +17,9 @@ const alive = pid => {
   }
 };
 
-async function until(done) {
+async function until(done, every = 50) {
   const deadline = Date.now() + 8000;
-  while (!done() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 50));
+  while (!done() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, every));
   return done();
 }
 
@@ -60,6 +60,25 @@ test('an owner killed at any moment of a launch leaves nothing behind', async t 
     const left = fs.readdirSync(temp).filter(name => !name.startsWith('.') && fs.readdirSync(path.join(temp, name)).length > 0);
     assert.deepEqual(left, [], `files are left after ${delay} ms`);
     assert.equal(fs.existsSync(dir), false, `the browser folder is left after ${delay} ms`);
+  }));
+});
+
+test('a Chrome that dies with its owner during a launch leaves nothing behind', async t => {
+  await Promise.all([1, 2, 3, 4].map(async () => {
+    const dir = folder(t);
+    const temp = path.dirname(dir);
+    const owner = spawn(process.execPath, [new URL('owner.mjs', import.meta.url).pathname, dir, 'launching'], { stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, TMPDIR: temp } });
+    let started;
+    assert.ok(await until(() => {
+      started = execFileSync('ps', ['-axww', '-o', 'pid=,args='], { encoding: 'utf8' }).split('\n').find(line => line.includes(`--browser-tabs-files=${dir}`));
+      const kept = fs.readdirSync(temp).find(name => name.startsWith('bt-'));
+      return started && fs.existsSync(path.join(temp, kept, 'profile')) && fs.readdirSync(path.join(temp, kept, 'profile')).length > 0;
+    }, 5), 'Chrome did not start');
+    process.kill(-Number(started.trim().split(' ')[0]), 'SIGKILL');
+    owner.kill('SIGKILL');
+    await new Promise(resolve => setTimeout(resolve, 3000));
+    assert.deepEqual(running(dir), []);
+    assert.deepEqual(fs.readdirSync(temp).filter(name => /^(bt-|playwright_)/.test(name)), []);
   }));
 });
 
