@@ -1,4 +1,6 @@
 tests/
+packages/
+
 design/
 .DS_Store
 *.tsbuildinfo

@@ -19,6 +19,7 @@ jobs:
     outputs:
       release_created: ${{ steps.release.outputs.release_created }}
       tag_name: ${{ steps.release.outputs.tag_name }}
+      browser_tabs_created: ${{ steps.release.outputs['packages/browser-tabs--release_created'] }}
     steps:
       - uses: googleapis/release-please-action@v4
         id: release
@@ -45,3 +46,22 @@ jobs:
       - run: npm run build
       - run: npm test
       - run: npm publish --provenance --access public --loglevel verbose
+
+  publish-browser-tabs:
+    needs: release-please
+    if: needs.release-please.outputs.browser_tabs_created == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+          cache: npm
+      - run: npm install -g npm@latest
+      - run: npm ci
+      - run: npm run test:tabs
+      - run: npm publish --workspace @zmerchant/browser-tabs --provenance --access public --loglevel verbose
