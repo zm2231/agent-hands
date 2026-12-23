@@ -1,5 +1,6 @@
 // Screenshot and large-text artifact storage.
 
+import { cutIndex } from "../kernel/cut.js";
 import { mkdir, writeFile, readFile, unlink, stat, lstat, chmod } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -14,13 +15,19 @@ function assertHandle(h: string): void {
   if (!HANDLE_RE.test(h)) throw new Error("Invalid result handle.");
 }
 
-let artifactDir: string | null = null;
+let artifactDir: Promise<string> | null = null;
 let lastCleanup = 0;
 const CLEANUP_INTERVAL_MS = 300_000; // 5 minutes
 
-async function ensureArtifactDir(): Promise<string> {
-  if (artifactDir) return artifactDir;
+function ensureArtifactDir(): Promise<string> {
+  artifactDir ??= makeArtifactDir().catch((error) => {
+    artifactDir = null;
+    throw error;
+  });
+  return artifactDir;
+}
 
+async function makeArtifactDir(): Promise<string> {
   let base: string;
   if (process.env.XDG_RUNTIME_DIR) {
     base = join(process.env.XDG_RUNTIME_DIR, "browser-tool");
@@ -45,7 +52,6 @@ async function ensureArtifactDir(): Promise<string> {
     throw new Error(`Artifact directory has group/other permissions (${mode.toString(8)}).`);
   }
 
-  artifactDir = base;
   return base;
 }
 
@@ -54,7 +60,7 @@ async function sweepExpired(): Promise<void> {
   if (now - lastCleanup < CLEANUP_INTERVAL_MS) return;
   lastCleanup = now;
 
-  const dir = artifactDir;
+  const dir = await artifactDir?.catch(() => null);
   if (!dir) return;
 
   try {
@@ -104,10 +110,10 @@ export interface TextResult {
   nextOffset?: number;
 }
 
-export async function storeText(text: string): Promise<TextResult> {
+export async function storeText(text: string, budget: number = TEXT_BUDGET_BYTES): Promise<TextResult> {
   sweepExpired().catch(() => {}); // Non-blocking cleanup.
   const encoded = Buffer.from(JSON.stringify(text));
-  if (encoded.length <= TEXT_BUDGET_BYTES) {
+  if (encoded.length <= budget) {
     return { inline: text, truncated: false };
   }
   // Store full text and return a handle.
@@ -117,7 +123,7 @@ export async function storeText(text: string): Promise<TextResult> {
   await writeFile(filepath, text, { mode: 0o600 });
 
   // Return first chunk.
-  const chunkEnd = findJsonSafeCut(text, TEXT_BUDGET_BYTES);
+  const chunkEnd = findJsonSafeCut(text, budget);
   return {
     inline: text.slice(0, chunkEnd),
     truncated: true,
@@ -187,6 +193,11 @@ export async function readResult(
   };
 }
 
+export async function readStored(handle: string): Promise<string> {
+  assertHandle(handle);
+  return readFile(join(await ensureArtifactDir(), `result-${handle}.txt`), "utf-8");
+}
+
 export async function discardResult(handle: string): Promise<void> {
   assertHandle(handle);
   const dir = await ensureArtifactDir();
@@ -194,9 +205,9 @@ export async function discardResult(handle: string): Promise<void> {
   await unlink(filepath).catch(() => {});
 }
 
-function findJsonSafeCut(text: string, budget: number): number {
+export function findJsonSafeCut(text: string, budget: number): number {
   if (Buffer.from(JSON.stringify(text.slice(0, budget))).length <= budget) {
-    return Math.min(budget, text.length);
+    return cutIndex(text, budget);
   }
   // Binary search for the right cut point.
   let lo = 0;
@@ -209,5 +220,5 @@ function findJsonSafeCut(text: string, budget: number): number {
       hi = mid - 1;
     }
   }
-  return lo;
+  return cutIndex(text, lo);
 }

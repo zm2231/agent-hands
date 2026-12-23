@@ -1,12 +1,13 @@
 // type action.
 
 import type { CDPClient } from "../cdp/types.js";
+import type { ElementRefs } from "../element-refs.js";
 import { resolveElement, releaseObject } from "./element-resolve.js";
 
 export async function typeAction(
   cdp: CDPClient,
   sessionId: string,
-  elementRefs: Map<number, number>,
+  elementRefs: ElementRefs,
   args: Record<string, unknown>
 ): Promise<string> {
   const text = args.text as string;
@@ -20,7 +21,7 @@ export async function typeAction(
 
 async function typeById(
   cdp: CDPClient, sessionId: string,
-  elementRefs: Map<number, number>, id: number, text: string
+  elementRefs: ElementRefs, id: number, text: string
 ): Promise<string> {
   const { objectId } = await resolveElement(cdp, sessionId, elementRefs, id);
   try {

@@ -11,6 +11,8 @@ export interface ToolResult {
   content: ContentBlock[];
   structuredContent?: Record<string, unknown>;
   isError: boolean;
+  /** The surface already cleaned its error text, so the server passes the rest through whole. */
+  errorsCleaned?: boolean;
   [key: string]: unknown;
 }
 

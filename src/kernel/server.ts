@@ -79,7 +79,7 @@ export function createServer(surfaces: SurfaceDescriptor[]): {
   });
 
   // call-tool: route to the owning surface, re-checking availability.
-  server.setRequestHandler(CallToolRequestSchema, async (request, _extra) => {
+  server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
     const { name, arguments: rawArgs } = request.params;
 
     // Status tool.
@@ -125,7 +125,7 @@ export function createServer(surfaces: SurfaceDescriptor[]): {
     }
 
     const ctx: CallContext = {
-      signal: AbortSignal.timeout(120_000),
+      signal: AbortSignal.any([extra.signal, AbortSignal.timeout(120_000)]),
       elicit: async () => ({ action: "cancel" as const }),
       audit: async (record) => {
         await auditAppend(record);
@@ -133,9 +133,9 @@ export function createServer(surfaces: SurfaceDescriptor[]): {
     };
 
     try {
-      const result = await surface.handle(name, (rawArgs ?? {}) as Record<string, unknown>, ctx);
+      const { errorsCleaned, ...result } = await surface.handle(name, (rawArgs ?? {}) as Record<string, unknown>, ctx);
       // Sanitize all text blocks in error results from surfaces.
-      if (result.isError && result.content) {
+      if (result.isError && !errorsCleaned && result.content) {
         for (const block of result.content) {
           if (block.type === "text" && block.text) {
             block.text = sanitizeError(block.text);

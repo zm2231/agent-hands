@@ -1,6 +1,9 @@
 // TabBridge: per-tab CDP session with element refs and serialized operations.
 
 import type { CDPClient } from "./cdp/types.js";
+import { ElementRefs, type IdCounter } from "./element-refs.js";
+import { KeyedQueue } from "./keyed-queue.js";
+import { PageHistory } from "./page-history.js";
 
 const TAB_IDLE_MS = 20 * 60 * 1000; // 20 minutes
 
@@ -8,11 +11,11 @@ export class TabBridge {
   readonly targetId: string;
   readonly sessionId: string;
   readonly cdp: CDPClient;
-  readonly elementRefs = new Map<number, number>(); // elementId -> backendDOMNodeId
+  readonly elementRefs: ElementRefs;
+  readonly history = new PageHistory();
 
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private closed = false;
-  private tailPromise: Promise<unknown> = Promise.resolve();
   private onClose?: () => void;
   private cleanups: Array<() => void> = [];
 
@@ -20,8 +23,11 @@ export class TabBridge {
     targetId: string,
     sessionId: string,
     cdp: CDPClient,
-    onClose?: () => void
+    onClose?: () => void,
+    ids?: IdCounter,
+    private readonly queue = new KeyedQueue()
   ) {
+    this.elementRefs = new ElementRefs(ids);
     this.targetId = targetId;
     this.sessionId = sessionId;
     this.cdp = cdp;
@@ -46,9 +52,7 @@ export class TabBridge {
   /** Serialize operations on this tab. */
   enqueue<T>(fn: () => Promise<T>): Promise<T> {
     this.resetIdle();
-    const p = this.tailPromise.then(fn, fn);
-    this.tailPromise = p.catch(() => {});
-    return p;
+    return this.queue.run(this.targetId, fn);
   }
 
   close(): void {

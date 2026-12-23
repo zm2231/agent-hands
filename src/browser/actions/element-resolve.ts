@@ -1,19 +1,15 @@
 // Element resolution: id -> backendDOMNodeId -> live JS object.
 
 import type { CDPClient } from "../cdp/types.js";
+import type { ElementRefs } from "../element-refs.js";
 
 export async function resolveElement(
   cdp: CDPClient,
   sessionId: string,
-  elementRefs: Map<number, number>,
+  elementRefs: ElementRefs,
   id: number
 ): Promise<{ objectId: string; backendNodeId: number }> {
-  const backendNodeId = elementRefs.get(id);
-  if (backendNodeId == null) {
-    throw new Error(
-      `Unknown element id ${id}; run open again and use a current element id.`
-    );
-  }
+  const backendNodeId = await elementRefs.node(cdp, sessionId, id);
 
   const result = await cdp.send("DOM.resolveNode", { backendNodeId }, sessionId);
   const objectId = (result.object as any)?.objectId;

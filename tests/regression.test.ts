@@ -1,3 +1,4 @@
+import { ElementRefs } from "../src/browser/element-refs.js";
 import { describe, it, expect } from "vitest";
 import { TabBridge } from "../src/browser/tab-bridge.js";
 import { createFakeCDP } from "./fake-cdp.js";
@@ -62,7 +63,7 @@ describe("snapshot metadata byte budget", () => {
         result: { result: { value: { title: "Test", url: controlUrl } } },
       },
     ]);
-    const refs = new Map<number, number>();
+    const refs = new ElementRefs();
     const result = await takeSnapshot(cdp, "session-1", "ABCDEF12", refs, {});
     const serialized = JSON.stringify(result);
     const byteSize = Buffer.byteLength(serialized, "utf8");

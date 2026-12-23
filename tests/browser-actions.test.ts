@@ -10,25 +10,32 @@ import { htmlAction } from "../src/browser/actions/html.js";
 import { networkAction } from "../src/browser/actions/network.js";
 import { rawAction } from "../src/browser/actions/raw.js";
 import { helpAction } from "../src/browser/actions/help.js";
+import { ElementRefs } from "../src/browser/element-refs.js";
+
+function refsTo(node: number): ElementRefs {
+  const refs = new ElementRefs();
+  refs.idFor(node);
+  return refs;
+}
 
 describe("click action", () => {
   it("clicks by element id", async () => {
     const cdp = createFakeCDP();
-    const refs = new Map<number, number>([[1, 101]]);
+    const refs = refsTo(101);
     const result = await clickAction(cdp, "s1", refs, { id: 1 });
     expect(result).toContain("Clicked element 1");
   });
 
   it("clicks by coordinates", async () => {
     const cdp = createFakeCDP();
-    const refs = new Map<number, number>();
+    const refs = new ElementRefs();
     const result = await clickAction(cdp, "s1", refs, { x: 100, y: 200 });
     expect(result).toContain("Clicked at CSS (100, 200)");
   });
 
   it("rejects unknown element id", async () => {
     const cdp = createFakeCDP();
-    const refs = new Map<number, number>();
+    const refs = new ElementRefs();
     await expect(clickAction(cdp, "s1", refs, { id: 99 })).rejects.toThrow(
       "Unknown element id 99"
     );
@@ -36,7 +43,7 @@ describe("click action", () => {
 
   it("requires id, selector, or coordinates", async () => {
     const cdp = createFakeCDP();
-    const refs = new Map<number, number>();
+    const refs = new ElementRefs();
     await expect(clickAction(cdp, "s1", refs, {})).rejects.toThrow(
       "click requires"
     );
@@ -52,7 +59,7 @@ describe("type action", () => {
         result: { result: { value: { tag: "INPUT", before: "" } } },
       },
     ]);
-    const refs = new Map<number, number>([[1, 102]]);
+    const refs = refsTo(102);
     const result = await typeAction(cdp, "s1", refs, { id: 1, text: "hello" });
     expect(result).toContain("Typed 5 characters");
   });
@@ -92,8 +99,8 @@ describe("press_key action", () => {
     const cdp = createFakeCDP([
       { method: "Runtime.callFunctionOn", sessionFilter: "s1", result: { result: { value: true } } },
     ]);
-    const result = await pressKeyAction(cdp, "s1", new Map([[3, 103]]), { key: "Escape", id: 3 });
-    expect(result).toBe("Pressed Escape in element 3");
+    const result = await pressKeyAction(cdp, "s1", refsTo(103), { key: "Escape", id: 1 });
+    expect(result).toBe("Pressed Escape in element 1");
   });
 
   it("treats a trailing plus as the plus key", () => {

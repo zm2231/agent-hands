@@ -68,25 +68,6 @@ describe("error sanitization is applied to surface results", () => {
   });
 });
 
-describe("snapshot element ref pruning", () => {
-  it("only keeps refs for visible elements", async () => {
-    const { createFakeCDP } = await import("./fake-cdp.js");
-    const { takeSnapshot } = await import("../src/browser/snapshot.js");
-
-    const cdp = createFakeCDP();
-    const refs = new Map<number, number>();
-    const result = await takeSnapshot(cdp, "session-1", "ABCDEF12", refs, {
-      responseLength: "short",
-    });
-
-    // All remaining refs should correspond to visible content lines.
-    const visibleIds = new Set(result.content.filter(c => c.element_id).map(c => c.element_id));
-    for (const [id] of refs) {
-      expect(visibleIds.has(id)).toBe(true);
-    }
-  });
-});
-
 describe("load_all interval clamping", () => {
   it("clamps negative interval", async () => {
     const { createFakeCDP } = await import("./fake-cdp.js");

@@ -1,3 +1,4 @@
+import { cut } from "./cut.js";
 // Error and content sanitizing for agent-hands.
 
 const HOME_RE = /\/Users\/[^/\s]+/g;
@@ -12,6 +13,6 @@ export function sanitizeError(msg: string): string {
     .replace(URL_RE, "[url]")
     .replace(TOKEN_RE, "[redacted]")
     .replace(CONTROL_RE, "");
-  if (s.length > MAX_LEN) s = s.slice(0, MAX_LEN) + "…";
+  if (s.length > MAX_LEN) s = cut(s, MAX_LEN) + "…";
   return s;
 }

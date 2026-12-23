@@ -1,5 +1,6 @@
 // Browser Control surface: single "browser" action tool.
 
+import { cut } from "../kernel/cut.js";
 import type { SurfaceDescriptor, ToolDefinition, ToolResult, CallContext, SurfaceStatus, ContentBlock } from "../kernel/types.js";
 import { discoverEndpoint } from "./cdp/discovery.js";
 import { createCDPClient } from "./cdp/websocket.js";
@@ -7,9 +8,15 @@ import { createExtensionConnection } from "./cdp/extension.js";
 import { hasNativeMessagingHostManifest } from "./cdp/manifest.js";
 import { warnIfBrowserHostVersionDrift } from "./host-installer.js";
 import type { CDPClient } from "./cdp/types.js";
+import type { IdCounter } from "./element-refs.js";
 import { TabBridge } from "./tab-bridge.js";
-import { renderSnapshot, takeSnapshot } from "./snapshot.js";
+import { KeyedQueue } from "./keyed-queue.js";
+import { readPage, renderSnapshot, showPage, takeSnapshot } from "./snapshot.js";
+import { settle } from "./actions/settle.js";
 import { storedResult, readResult, discardResult } from "./artifacts.js";
+import { prepareSteps, renderSteps, runSteps, type Perform, type StepResult, type StepRun } from "./batch.js";
+import { sanitizeError } from "../kernel/sanitize.js";
+import { validateArgs } from "../kernel/validate.js";
 import { checkName, HEADLESS_HINT, HeadlessBrowsers, parseHeadlessRef } from "./headless.js";
 import {
   clickAction, typeAction, pressKeyAction, parseKey, closeTabAction, screenshotAction, navigateAction,
@@ -25,18 +32,18 @@ const USER_FIELDS: Record<string, Set<string>> = {
   help: new Set([]),
   start: new Set([]),
   tabs: new Set(["query", "offset"]),
-  open: new Set(["ref_id", "url", "lineno", "response_length"]),
+  open: new Set(["ref_id", "url", "since", "lineno", "response_length"]),
   find: new Set(["ref_id", "pattern", "lineno", "response_length"]),
-  click: new Set(["ref_id", "id", "selector", "x", "y"]),
-  type: new Set(["ref_id", "id", "text"]),
-  press_key: new Set(["ref_id", "id", "key"]),
+  click: new Set(["ref_id", "id", "selector", "x", "y", "observe"]),
+  type: new Set(["ref_id", "id", "text", "observe"]),
+  press_key: new Set(["ref_id", "id", "key", "observe"]),
   close: new Set(["ref_id"]),
   screenshot: new Set(["ref_id", "id", "selector"]),
   html: new Set(["ref_id", "id", "selector"]),
   navigate: new Set(["ref_id", "url"]),
   evaluate: new Set(["ref_id", "expression"]),
   network: new Set(["ref_id"]),
-  load_all: new Set(["ref_id", "selector", "interval_ms"]),
+  load_all: new Set(["ref_id", "selector", "interval_ms", "observe"]),
   raw: new Set(["ref_id", "method", "params"]),
   read_result: new Set(["handle", "offset"]),
   discard_result: new Set(["handle"]),
@@ -46,21 +53,21 @@ const USER_FIELDS: Record<string, Set<string>> = {
 const HEADLESS_FIELDS: Record<string, Set<string>> = {
   start: new Set(["browser"]),
   tabs: new Set(["browser", "offset"]),
-  open: new Set(["browser", "ref_id", "url", "lineno", "response_length"]),
+  open: new Set(["browser", "ref_id", "url", "since", "lineno", "response_length"]),
   find: new Set(["ref_id", "pattern", "lineno", "response_length"]),
   text: new Set(["ref_id", "ref", "selector"]),
   links: new Set(["ref_id", "ref", "selector"]),
   html: new Set(["ref_id", "ref", "selector"]),
-  click: new Set(["ref_id", "ref", "selector", "x", "y"]),
-  hover: new Set(["ref_id", "ref", "selector", "x", "y"]),
-  type: new Set(["ref_id", "ref", "selector", "text"]),
-  press_key: new Set(["ref_id", "ref", "selector", "key"]),
-  select: new Set(["ref_id", "ref", "selector", "values"]),
-  drag: new Set(["ref_id", "ref", "selector", "target"]),
-  upload: new Set(["ref_id", "ref", "selector", "files"]),
+  click: new Set(["ref_id", "ref", "selector", "x", "y", "observe"]),
+  hover: new Set(["ref_id", "ref", "selector", "x", "y", "observe"]),
+  type: new Set(["ref_id", "ref", "selector", "text", "observe"]),
+  press_key: new Set(["ref_id", "ref", "selector", "key", "observe"]),
+  select: new Set(["ref_id", "ref", "selector", "values", "observe"]),
+  drag: new Set(["ref_id", "ref", "selector", "target", "observe"]),
+  upload: new Set(["ref_id", "ref", "selector", "files", "observe"]),
   scroll: new Set(["ref_id", "ref", "to", "by"]),
   wait: new Set(["ref_id", "ref", "selector", "text", "url", "expression", "ms", "timeout_ms"]),
-  dialog: new Set(["ref_id", "accept", "text"]),
+  dialog: new Set(["ref_id", "accept", "text", "observe"]),
   resize: new Set(["ref_id", "width", "height"]),
   screenshot: new Set(["ref_id", "ref", "selector", "full_page"]),
   navigate: new Set(["ref_id", "url"]),
@@ -77,7 +84,10 @@ const headless = new HeadlessBrowsers();
 let rootCDP: CDPClient | null = null;
 let extensionConnection: Awaited<ReturnType<typeof createExtensionConnection>> | null = null;
 const bridges = new Map<string, TabBridge>(); // targetId -> TabBridge
+const idCounters = new Map<string, IdCounter>();
+const tabQueue = new KeyedQueue();
 
+const MAX_REF_ID = 100;
 const AUTO_EXTENSION_TIMEOUT_MS = 3_000;
 const STOP_PENDING_MS = 2_000;
 
@@ -212,6 +222,8 @@ async function settledWithin(work: Promise<unknown>, ms: number): Promise<void> 
 async function getPages(cdp: CDPClient): Promise<Array<{ targetId: string; title: string; url: string }>> {
   const result = await cdp.send("Target.getTargets");
   const targets = (result.targetInfos as any[]) ?? [];
+  const open = new Set(targets.map((t: any) => t.targetId));
+  for (const targetId of idCounters.keys()) if (!open.has(targetId)) idCounters.delete(targetId);
   return targets
     .filter((t: any) => t.type === "page" && !t.url?.startsWith("chrome://"))
     .map((t: any) => ({ targetId: t.targetId, title: t.title ?? "", url: t.url ?? "" }));
@@ -256,15 +268,18 @@ async function ensureBridge(cdp: CDPClient, targetId: string): Promise<TabBridge
     const result = await cdp.send("Target.attachToTarget", { targetId, flatten: true });
     const sessionId = result.sessionId as string;
 
+    const ids = idCounters.get(targetId) ?? { next: 1 };
+    idCounters.set(targetId, ids);
     const bridge = new TabBridge(targetId, sessionId, cdp, () => {
       // Only delete if this bridge is still the current one.
       if (bridges.get(targetId) === bridge) {
         bridges.delete(targetId);
       }
-    });
+    }, ids, tabQueue);
 
     const destroyHandler = (params: Record<string, unknown>) => {
       if (params.targetId === targetId) {
+        idCounters.delete(targetId);
         bridge.close();
       }
     };
@@ -347,13 +362,13 @@ function fitTabs(all: Array<Record<string, unknown>>, from: unknown, more: Recor
   return result;
 }
 
-async function handleHeadless(action: string, fields: Record<string, unknown>): Promise<Record<string, unknown> | string> {
+async function handleHeadless(action: string, fields: Record<string, unknown>, signal?: AbortSignal): Promise<Record<string, unknown> | string> {
   const { browser, ref_id: refId } = fields as { browser?: string; ref_id?: string };
   if (browser !== undefined && refId !== undefined) throw new Error("Give browser or ref_id, not both: a ref_id already says which browser it is in.");
   checkName(browser ?? parseHeadlessRef(refId)!.name);
   if (browser === undefined) {
     if (action === "open" && fields.url) throw new Error("To open a url in this tab use navigate. To open another tab use open with browser and url.");
-    return headless.run(action, refId!, fields);
+    return headless.run(action, refId!, fields, signal);
   }
   if (action === "start") return { result: `Nothing to start: a headless browser starts when you open a page in it, with {"action":"open","browser":"${browser}","url":"..."}.` };
   if (action === "tabs") return fitTabs(await headless.tabs(browser), fields.offset);
@@ -363,7 +378,7 @@ async function handleHeadless(action: string, fields: Record<string, unknown>): 
     return { result: `Headless browser "${browser}" closed, with its tabs and cookies.` };
   }
   if (typeof fields.url !== "string" || !fields.url) throw new Error("open with browser requires a url.");
-  return headless.open(browser, fields);
+  return headless.open(browser, fields, signal);
 }
 
 async function handleSingleAction(
@@ -372,7 +387,7 @@ async function handleSingleAction(
 ): Promise<Record<string, unknown> | string> {
   const inHeadless = args.browser !== undefined || parseHeadlessRef(args.ref_id) !== null;
   const { action, fields } = validateAction(args, inHeadless);
-  if (inHeadless) return handleHeadless(action, fields);
+  if (inHeadless) return handleHeadless(action, fields, signal);
 
   // Actions that don't need CDP / ref_id.
   if (action === "help") return helpAction();
@@ -426,8 +441,8 @@ async function handleSingleAction(
     const names = headless.list();
     return fitTabs(filtered.map((p) => ({
       ref_id: computeRefId(p.targetId, allIds),
-      title: p.title.slice(0, 500),
-      url: p.url.slice(0, 8000),
+      title: cut(p.title, 500),
+      url: cut(p.url, 8000),
     })), fields.offset, names.length ? { headless_browsers: names } : {});
   }
 
@@ -443,22 +458,7 @@ async function handleSingleAction(
   const allIds = pages.map((p) => p.targetId);
 
   if (action === "open" && fields.url && !fields.ref_id) {
-    // Open new tab.
-    const url = fields.url as string;
-    const result = await cdp.send("Target.createTarget", { url });
-    const targetId = result.targetId as string;
-    const refId = computeRefId(targetId, [...allIds, targetId]);
-    const bridge = await ensureBridge(cdp, targetId);
-
-    return bridge.enqueue(async () => {
-      // Wait for load.
-      await new Promise((r) => setTimeout(r, 1000));
-      const snapshot = await takeSnapshot(cdp, bridge.sessionId, refId, bridge.elementRefs, {
-        lineno: fields.lineno as number | undefined,
-        responseLength: fields.response_length as string | undefined,
-      });
-      return renderSnapshot(snapshot);
-    });
+    return openUserTab(cdp, fields.url as string, allIds, signal, (bridge, refId) => performInTab(cdp, bridge, refId, action, fields, signal));
   }
 
   const refId = requireRefId(fields, action);
@@ -470,80 +470,205 @@ async function handleSingleAction(
   }
   const bridge = await ensureBridge(cdp, targetId);
 
-  if (action === "close") {
-    try {
-      const result = await bridge.enqueue(() =>
-        closeTabAction(cdp, bridge.sessionId, async () => (await getPages(cdp)).some((p) => p.targetId === targetId))
-      );
-      return { ref_id: computedRefId, result };
-    } finally {
-      bridge.close();
-    }
-  }
-
-  return bridge.enqueue(async (): Promise<Record<string, unknown> | string> => {
-    if (signal?.aborted) throw new Error("Request aborted.");
-    switch (action) {
-      case "open": {
-        const snapshot = await takeSnapshot(cdp, bridge.sessionId, computedRefId, bridge.elementRefs, {
-          lineno: fields.lineno as number | undefined,
-          responseLength: fields.response_length as string | undefined,
-        });
-        return renderSnapshot(snapshot);
-      }
-      case "find": {
-        const snapshot = await takeSnapshot(cdp, bridge.sessionId, computedRefId, bridge.elementRefs, {
-          pattern: fields.pattern as string,
-          lineno: fields.lineno as number | undefined,
-          responseLength: fields.response_length as string | undefined,
-        });
-        return renderSnapshot(snapshot);
-      }
-      case "click": {
-        const result = await clickAction(cdp, bridge.sessionId, bridge.elementRefs, fields);
-        return { ref_id: computedRefId, result };
-      }
-      case "type": {
-        if (typeof fields.text !== "string" || !fields.text) throw new Error("type requires non-empty text.");
-        const result = await typeAction(cdp, bridge.sessionId, bridge.elementRefs, fields);
-        return { ref_id: computedRefId, result };
-      }
-      case "press_key": {
-        const result = await pressKeyAction(cdp, bridge.sessionId, bridge.elementRefs, fields);
-        return { ref_id: computedRefId, result };
-      }
-      case "screenshot": {
-        return screenshotAction(cdp, bridge.sessionId, bridge.elementRefs, computedRefId, fields);
-      }
-      case "html": {
-        const raw = await htmlAction(cdp, bridge.sessionId, bridge.elementRefs, fields);
-        return { ref_id: computedRefId, ...await storedResult("html", raw) };
-      }
-      case "navigate": {
-        const result = await navigateAction(cdp, bridge.sessionId, fields, signal);
-        return { ref_id: computedRefId, result };
-      }
-      case "evaluate": {
-        const raw = await evaluateAction(cdp, bridge.sessionId, fields);
-        return { ref_id: computedRefId, ...await storedResult("value", raw) };
-      }
-      case "network": {
-        const raw = await networkAction(cdp, bridge.sessionId);
-        return { ref_id: computedRefId, ...await storedResult("network", raw) };
-      }
-      case "raw": {
-        const raw = await rawAction(cdp, bridge.sessionId, fields);
-        return { ref_id: computedRefId, ...await storedResult("raw", raw) };
-      }
-      case "load_all": {
-        if (typeof fields.selector !== "string" || !fields.selector) throw new Error("load_all requires a selector.");
-        const result = await loadAllAction(cdp, bridge.sessionId, fields, signal);
-        return { ref_id: computedRefId, result };
-      }
-      default:
-        throw new Error(`Unhandled action: ${action}`);
-    }
+  return bridge.enqueue(() => {
+    signal?.throwIfAborted();
+    return performInTab(cdp, bridge, computedRefId, action, fields, signal);
   });
+}
+
+async function openUserTab<T>(cdp: CDPClient, url: string, allIds: string[], signal: AbortSignal | undefined, work: (bridge: TabBridge, refId: string) => Promise<T>): Promise<T> {
+  signal?.throwIfAborted();
+  const targetId = (await cdp.send("Target.createTarget", { url })).targetId as string;
+  const refId = computeRefId(targetId, [...allIds, targetId]);
+  let handedOver = false;
+  try {
+    signal?.throwIfAborted();
+    const bridge = await ensureBridge(cdp, targetId);
+    return await bridge.enqueue(async () => {
+      // Wait for load.
+      await new Promise((r) => setTimeout(r, 1000));
+      signal?.throwIfAborted();
+      handedOver = true;
+      return work(bridge, refId);
+    });
+  } catch (error) {
+    if (handedOver) throw error;
+    const closed = await cdp.send("Target.closeTarget", { targetId }).then(() => true, () => false);
+    throw closed ? error : new Error(`${errorMessage(error)} The new tab ${refId} may still be open.`, { cause: error });
+  }
+}
+
+async function performInTab(
+  cdp: CDPClient,
+  bridge: TabBridge,
+  computedRefId: string,
+  action: string,
+  fields: Record<string, unknown>,
+  signal?: AbortSignal
+): Promise<Record<string, unknown> | string> {
+  if (bridge.isClosed) throw new Error("The connection to this tab was closed before this ran.");
+  if (fields.observe !== true) return actInTab(cdp, bridge, computedRefId, action, fields, signal);
+  if (signal?.aborted) throw new Error("Request aborted.");
+  const { history, elementRefs, sessionId } = bridge;
+  if (!history.latest) history.add((await readPage(cdp, sessionId, elementRefs)).lines);
+  const since = history.latest;
+  const outcome = await actInTab(cdp, bridge, computedRefId, action, fields, signal) as Record<string, unknown>;
+  try {
+    const settled = await settle(cdp, sessionId, signal);
+    const page = await readPage(cdp, sessionId, elementRefs);
+    return renderSnapshot(showPage(computedRefId, page, { history, since, landed: { result: String(outcome.result), ...(settled ? {} : { settled: false }) } }));
+  } catch (error) {
+    return { ...outcome, changes: `The page could not be read afterwards: ${errorMessage(error)}` };
+  }
+}
+
+async function actInTab(
+  cdp: CDPClient,
+  bridge: TabBridge,
+  computedRefId: string,
+  action: string,
+  fields: Record<string, unknown>,
+  signal?: AbortSignal
+): Promise<Record<string, unknown> | string> {
+  if (signal?.aborted) throw new Error("Request aborted.");
+  switch (action) {
+    case "open": {
+      const snapshot = await takeSnapshot(cdp, bridge.sessionId, computedRefId, bridge.elementRefs, {
+        history: bridge.history,
+        since: fields.since as string | undefined,
+        lineno: fields.lineno as number | undefined,
+        responseLength: fields.response_length as string | undefined,
+      });
+      return renderSnapshot(snapshot);
+    }
+    case "find": {
+      const snapshot = await takeSnapshot(cdp, bridge.sessionId, computedRefId, bridge.elementRefs, {
+        history: bridge.history,
+        pattern: fields.pattern as string,
+        lineno: fields.lineno as number | undefined,
+        responseLength: fields.response_length as string | undefined,
+      });
+      return renderSnapshot(snapshot);
+    }
+    case "click": {
+      const result = await clickAction(cdp, bridge.sessionId, bridge.elementRefs, fields);
+      return { ref_id: computedRefId, result };
+    }
+    case "type": {
+      if (typeof fields.text !== "string" || !fields.text) throw new Error("type requires non-empty text.");
+      const result = await typeAction(cdp, bridge.sessionId, bridge.elementRefs, fields);
+      return { ref_id: computedRefId, result };
+    }
+    case "press_key": {
+      const result = await pressKeyAction(cdp, bridge.sessionId, bridge.elementRefs, fields);
+      return { ref_id: computedRefId, result };
+    }
+    case "screenshot": {
+      return screenshotAction(cdp, bridge.sessionId, bridge.elementRefs, computedRefId, fields);
+    }
+    case "html": {
+      const raw = await htmlAction(cdp, bridge.sessionId, bridge.elementRefs, fields);
+      return { ref_id: computedRefId, ...await storedResult("html", raw) };
+    }
+    case "navigate": {
+      const result = await navigateAction(cdp, bridge.sessionId, fields, signal);
+      return { ref_id: computedRefId, result };
+    }
+    case "evaluate": {
+      const raw = await evaluateAction(cdp, bridge.sessionId, fields);
+      return { ref_id: computedRefId, ...await storedResult("value", raw) };
+    }
+    case "network": {
+      const raw = await networkAction(cdp, bridge.sessionId);
+      return { ref_id: computedRefId, ...await storedResult("network", raw) };
+    }
+    case "raw": {
+      const raw = await rawAction(cdp, bridge.sessionId, fields);
+      return { ref_id: computedRefId, ...await storedResult("raw", raw) };
+    }
+    case "load_all": {
+      if (typeof fields.selector !== "string" || !fields.selector) throw new Error("load_all requires a selector.");
+      const result = await loadAllAction(cdp, bridge.sessionId, fields, signal);
+      return { ref_id: computedRefId, result };
+    }
+    case "close": {
+      try {
+        const result = await closeTabAction(cdp, bridge.sessionId, async () => (await getPages(cdp)).some((p) => p.targetId === bridge.targetId));
+        return { ref_id: computedRefId, result };
+      } finally {
+        bridge.close();
+      }
+    }
+    default:
+      throw new Error(`Unhandled action: ${action}`);
+  }
+}
+
+type BatchWork = (refId: string, perform: Perform, opened?: StepResult) => Promise<void>;
+
+async function holdUserTab(refId: string | undefined, url: string, signal: AbortSignal | undefined, work: BatchWork): Promise<void> {
+  const cdp = await ensureRoot();
+  const pages = await getPages(cdp);
+  const allIds = pages.map((p) => p.targetId);
+  const run = (bridge: TabBridge, ref: string, opened?: StepResult) =>
+    work(ref, (action, fields) => performInTab(cdp, bridge, ref, action, fields, signal), opened);
+  if (refId === undefined) return openUserTab(cdp, url, allIds, signal, (bridge, ref) => run(bridge, ref, { result: `Opened ${cut(url, 300)}` }));
+  const targetId = resolveTargetId(refId, pages);
+  const bridge = await ensureBridge(cdp, targetId);
+  return bridge.enqueue(() => run(bridge, computeRefId(targetId, allIds)));
+}
+
+async function handleBatch(args: Record<string, unknown>, schema: Record<string, unknown>, signal?: AbortSignal): Promise<{ text: string; failed: boolean }> {
+  const { browser, ref_id: refId, continue_on_error: continueOnError } = args as { browser?: string; ref_id?: string; continue_on_error?: boolean };
+  if (browser !== undefined && refId !== undefined) throw new Error("Give browser or ref_id, not both: a ref_id already says which browser it is in.");
+  if (refId !== undefined && refId.length > MAX_REF_ID) throw new Error("That ref_id is too long to be one from tabs or open.");
+  const headlessRef = parseHeadlessRef(refId);
+  const inHeadless = browser !== undefined || headlessRef !== null;
+  if (inHeadless) checkName(browser ?? headlessRef!.name);
+  const steps = prepareSteps(args.steps as unknown[], refId !== undefined, (step) => {
+    const wrong = validateArgs(step, schema);
+    if (wrong) throw new Error(wrong);
+    return validateAction(step, inHeadless);
+  });
+
+  const runs: StepRun[] = [];
+  let tab = refId;
+  let begun = false;
+  const work: BatchWork = (ref, perform, opened) => {
+    if (signal?.aborted) return Promise.resolve();
+    tab = ref;
+    begun = true;
+    return runSteps(steps, perform, runs, { continueOnError: continueOnError === true, signal, opened });
+  };
+  const fields = steps[0].fields;
+  const held = inHeadless
+    ? headless.batch(refId !== undefined ? { refId } : { name: browser!, fields }, work, signal)
+    : holdUserTab(refId, String(fields.url), signal, work);
+  const outOfTime = await untilAborted(held.catch((error) => {
+    if (begun || signal?.aborted) throw error;
+    runs.push({ action: steps[0].action, result: sanitizeError(errorMessage(error)), failed: true });
+  }), signal);
+  const shown = [...runs];
+  return {
+    text: await renderSteps(tab, steps, shown, outOfTime, begun),
+    failed: outOfTime || shown.some((run) => run.failed),
+  };
+}
+
+async function untilAborted(work: Promise<void>, signal?: AbortSignal): Promise<boolean> {
+  if (!signal) return work.then(() => false);
+  let stop = () => {};
+  const aborted = new Promise<boolean>((resolve) => {
+    stop = () => resolve(true);
+    signal.addEventListener("abort", stop, { once: true });
+    if (signal.aborted) stop();
+  });
+  try {
+    return await Promise.race([work.then(() => false), aborted]);
+  } finally {
+    signal.removeEventListener("abort", stop);
+    work.catch(() => {});
+  }
 }
 
 export function createBrowserSurface(): SurfaceDescriptor {
@@ -574,6 +699,8 @@ export function createBrowserSurface(): SurfaceDescriptor {
         params: { type: "object" },
         handle: { type: "string" },
         offset: { type: "integer" },
+        since: { type: "string", description: "With open: a revision from an earlier read of this tab, to get only what changed after it." },
+        observe: { type: "boolean", description: "With an action such as click or type: also return what changed on the page since it was last read." },
         lineno: { type: "integer" },
         response_length: { type: "string", enum: ["short", "medium", "long"] },
         interval_ms: { type: "integer" },
@@ -602,20 +729,58 @@ export function createBrowserSurface(): SurfaceDescriptor {
     },
   };
 
+  const batchTool: ToolDefinition = {
+    name: "browser_batch",
+    description:
+      "Run up to 20 browser actions in one tab with one call, such as open, wait, evaluate and screenshot. " +
+      "Steps are the browser tool's actions with the same fields, run in order; the first failure stops the rest. " +
+      "Give ref_id for an open tab, or make the first step open with a url (with browser for a headless one). " +
+      "In a batch, opening a url returns only the new ref_id; add an open step without a url to read the page. " +
+      'A step with "as": "name" keeps its result, and later steps can use %{name}; in an expression it becomes a quoted string, so write no quotes around it.',
+    inputSchema: {
+      type: "object",
+      properties: {
+        ref_id: { type: "string", description: "The open tab to work in." },
+        browser: { type: "string", description: "Name of a private headless browser, when the first step opens a url. Leave out for the user's Chrome." },
+        steps: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              action: { type: "string", description: "A browser action that works in a tab." },
+              as: { type: "string", description: "Keep this step's result under this name." },
+            },
+            required: ["action"],
+          },
+          minItems: 1,
+          maxItems: 20,
+        },
+        continue_on_error: { type: "boolean", description: "Run the remaining steps after a failure. Default false." },
+      },
+      required: ["steps"],
+      additionalProperties: false,
+    },
+    annotations: browserTool.annotations,
+  };
+
   return {
     name: "browser",
-    tools: [browserTool],
+    tools: [browserTool, batchTool],
 
     isAvailable() {
       return true; // Browser need not be attachable yet; start/discovery handle it.
     },
 
     async handle(
-      _toolName: string,
+      toolName: string,
       args: Record<string, unknown>,
       ctx: CallContext
     ): Promise<ToolResult> {
       try {
+        if (toolName === batchTool.name) {
+          const { text, failed } = await handleBatch(args, browserTool.inputSchema, ctx.signal);
+          return { content: [{ type: "text", text }], isError: failed, errorsCleaned: true };
+        }
         const result = await handleSingleAction(args, ctx.signal);
         return {
           content: [{ type: "text", text: typeof result === "string" ? result : JSON.stringify(result) }],

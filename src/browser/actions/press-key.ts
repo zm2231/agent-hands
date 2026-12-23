@@ -1,4 +1,5 @@
 import type { CDPClient } from "../cdp/types.js";
+import type { ElementRefs } from "../element-refs.js";
 import { resolveElement, releaseObject } from "./element-resolve.js";
 
 interface KeyDef {
@@ -69,7 +70,7 @@ export function parseKey(spec: string): ParsedKey {
 export async function pressKeyAction(
   cdp: CDPClient,
   sessionId: string,
-  elementRefs: Map<number, number>,
+  elementRefs: ElementRefs,
   args: Record<string, unknown>
 ): Promise<string> {
   const { def, modifiers } = parseKey(args.key as string);
