@@ -1,5 +1,6 @@
 // Snapshot: structured, bounded page view from the accessibility tree.
 
+import { cut, cutIndex } from "../kernel/cut.js";
 import type { CDPClient } from "./cdp/types.js";
 import { currentDocument, type ElementRefs } from "./element-refs.js";
 import { changesBetween, PageHistory, type PageLine, type PageRead } from "./page-history.js";
@@ -53,10 +54,6 @@ export interface SnapshotResult {
   pattern?: string;
   truncated?: boolean;
   next_lineno?: number;
-}
-
-function cap(s: string, max: number): string {
-  return s.length > max ? s.slice(0, max) : s;
 }
 
 function byteCap(s: string, maxBytes: number): string {
@@ -171,13 +168,13 @@ export function fitLines(refId: string, title: string, url: string, allLines: Pa
   if (lead) content.unshift({ line: startIdx + 1, text: lead });
 
   const cappedPattern = options.pattern
-    ? byteCap(cap(options.pattern, FIELD_CAPS.pattern), 4_000)
+    ? byteCap(cut(options.pattern, FIELD_CAPS.pattern), 4_000)
     : undefined;
 
   const result: SnapshotResult = {
     ref_id: refId,
-    title: byteCap(cap(oneLine(title), FIELD_CAPS.title), 2_000),
-    url: byteCap(cap(oneLine(url), FIELD_CAPS.url), 8_000),
+    title: byteCap(cut(oneLine(title), FIELD_CAPS.title), 2_000),
+    url: byteCap(cut(oneLine(url), FIELD_CAPS.url), 8_000),
     lineno,
     content,
     ...options.landed,
@@ -273,19 +270,20 @@ export async function takeSnapshot(
 
 function asPageText({ text, compare }: PageLine): PageLine[] {
   const pieces = wrapAtSpaces(text.trim());
-  return pieces.map((piece, i) => cutLine(piece.replace(CHANGE_MARKER, "\\$&"), i === pieces.length - 1 ? compare ?? piece : piece));
+  return pieces.map(({ piece, whole }, i) => cutLine(piece.replace(CHANGE_MARKER, "\\$&"), i === pieces.length - 1 ? compare ?? whole : whole));
 }
 
-function wrapAtSpaces(text: string): string[] {
-  const pieces: string[] = [];
+function wrapAtSpaces(text: string): Array<{ piece: string; whole: string }> {
+  const pieces: Array<{ piece: string; whole: string }> = [];
   let rest = text;
   while (rest.length > TEXT_PIECE_LEN) {
     const space = rest.slice(0, TEXT_PIECE_LEN + 1).search(/\s\S*$/);
-    const at = space > 0 ? space : TEXT_PIECE_LEN;
-    pieces.push(rest.slice(0, at).trimEnd());
-    rest = rest.slice(at).trimStart();
+    const end = space > 0 ? space : cutIndex(rest, TEXT_PIECE_LEN);
+    const next = space > 0 ? end + 1 : end;
+    pieces.push({ piece: rest.slice(0, end), whole: rest.slice(0, next) });
+    rest = rest.slice(next);
   }
-  return [...pieces, rest];
+  return [...pieces, { piece: rest, whole: rest }];
 }
 
 function cutLine(text: string, whole: string): PageLine {
@@ -305,8 +303,8 @@ export async function readPage(cdp: CDPClient, sessionId: string, elementRefs: E
     }, sessionId);
     const value = (evalResult.result as any)?.value;
     if (value) {
-      title = cap(oneLine(String(value.title ?? "")), FIELD_CAPS.title);
-      url = cap(oneLine(String(value.url ?? "")), FIELD_CAPS.url);
+      title = cut(oneLine(String(value.title ?? "")), FIELD_CAPS.title);
+      url = cut(oneLine(String(value.url ?? "")), FIELD_CAPS.url);
     }
   } catch {
     // Non-fatal.
@@ -351,20 +349,20 @@ export async function readPage(cdp: CDPClient, sessionId: string, elementRefs: E
     textBlock = undefined;
 
     if (role === "heading") {
-      allLines.push(cutLine(`## ${cap(name, FIELD_CAPS.elementName)}`, `## ${name}`));
+      allLines.push(cutLine(`## ${cut(name, FIELD_CAPS.elementName)}`, `## ${name}`));
       continue;
     }
 
     if (role === "image") {
-      allLines.push(cutLine(`[image: ${cap(name || "unnamed", FIELD_CAPS.elementName)}]`, `[image: ${name || "unnamed"}]`));
+      allLines.push(cutLine(`[image: ${cut(name || "unnamed", FIELD_CAPS.elementName)}]`, `[image: ${name || "unnamed"}]`));
       continue;
     }
 
     if (INTERACTIVE_ROLES.has(role) && backendDOMNodeId != null) {
       const id = elementRefs.idFor(backendDOMNodeId);
-      const parts = [`[${id}]`, cap(role, FIELD_CAPS.role)];
-      if (name) parts.push(cap(name, FIELD_CAPS.elementName));
-      if (value) parts.push(`= ${cap(value, FIELD_CAPS.elementValue)}`);
+      const parts = [`[${id}]`, cut(role, FIELD_CAPS.role)];
+      if (name) parts.push(cut(name, FIELD_CAPS.elementName));
+      if (value) parts.push(`= ${cut(value, FIELD_CAPS.elementValue)}`);
       const text = parts.join(" ");
       const whole = [`[${id}]`, role, ...(name ? [name] : []), ...(value ? [`= ${value}`] : [])].join(" ");
       allLines.push({ ...cutLine(text, whole), elementId: id });
@@ -373,7 +371,7 @@ export async function readPage(cdp: CDPClient, sessionId: string, elementRefs: E
 
     // Other roles with content.
     if ((name || value) && !repeatsContents) {
-      const text = name ? cap(name, FIELD_CAPS.elementName) : cap(value, FIELD_CAPS.elementValue);
+      const text = name ? cut(name, FIELD_CAPS.elementName) : cut(value, FIELD_CAPS.elementValue);
       allLines.push(cutLine(text, name || value));
     }
   }

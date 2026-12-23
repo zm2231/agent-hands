@@ -1,5 +1,6 @@
 // Named headless browsers: one Chrome per agent-hands process, private cookies and tabs per name.
 
+import { cut } from "../kernel/cut.js";
 import { randomUUID } from "node:crypto";
 import { readFileSync, rmSync } from "node:fs";
 import { readFile } from "node:fs/promises";
@@ -49,7 +50,7 @@ function playwrightKey(key: string): string {
 
 function brief(value: unknown): string {
   const text = String(value);
-  return text.length > ECHO_CHARS ? `${text.slice(0, ECHO_CHARS)}…` : text;
+  return text.length > ECHO_CHARS ? `${cut(text, ECHO_CHARS)}…` : text;
 }
 
 function blockedBy({ dialog }: TabState, outcome: string): Error {
@@ -220,7 +221,7 @@ export class HeadlessBrowsers {
     if (snapshot === undefined) return { state };
     const lines = (truncated ? readFileSync(file!, "utf8") : snapshot).split("\n").filter(Boolean)
       .map((text) => ({
-        text: text.length > LINE_CHARS ? `${text.slice(0, LINE_CHARS)}… (cut; use the text action)` : text,
+        text: text.length > LINE_CHARS ? `${cut(text, LINE_CHARS)}… (cut; use the text action)` : text,
         // The page itself is marked active only while nothing in it has the focus.
         compare: text.replace(/^- generic \[active\]/, "- generic"),
       }));

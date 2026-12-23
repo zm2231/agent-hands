@@ -181,6 +181,15 @@ describe("renderSnapshot", () => {
     expect(await paragraph(`${"a".repeat(699)} word`)).toEqual(["a".repeat(699), "word"]);
     expect(await paragraph(`${"a".repeat(700)} word`)).toEqual(["a".repeat(700), "word"]);
     expect(await paragraph("b".repeat(1500))).toEqual(["b".repeat(700), "b".repeat(700), "b".repeat(100)]);
+    expect(await paragraph(`${"a".repeat(699)}😀b`)).toEqual(["a".repeat(699), "😀b"]);
+    expect((await paragraph(`${"a ".repeat(345)}   ${"b".repeat(20)}`)).join(" ")).toBe(`${"a ".repeat(345)}   ${"b".repeat(20)}`);
+  });
+
+  it("reports a change in the space where a long paragraph is cut", async () => {
+    const texts = [" word", "  word", "word"].map((end) => "a".repeat(699) + end);
+    const read = (text: string) => readPage(pageOf([{ role: "StaticText", name: text }, ...Array.from({ length: 9 }, (_, i) => ({ role: "StaticText", name: `line ${i}` }))]), "session-1", new ElementRefs());
+    const [one, two, none] = await Promise.all(texts.map(read));
+    for (const [before, after] of [[one, two], [two, one], [one, none]]) expect(changesBetween(before.lines, after.lines)).not.toEqual([]);
   });
 
   it("lists each element once, by the id that resolves it", async () => {

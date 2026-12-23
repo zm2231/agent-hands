@@ -1,5 +1,6 @@
 // Screenshot and large-text artifact storage.
 
+import { cutIndex } from "../kernel/cut.js";
 import { mkdir, writeFile, readFile, unlink, stat, lstat, chmod } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -206,7 +207,7 @@ export async function discardResult(handle: string): Promise<void> {
 
 export function findJsonSafeCut(text: string, budget: number): number {
   if (Buffer.from(JSON.stringify(text.slice(0, budget))).length <= budget) {
-    return Math.min(budget, text.length);
+    return cutIndex(text, budget);
   }
   // Binary search for the right cut point.
   let lo = 0;
@@ -219,5 +220,5 @@ export function findJsonSafeCut(text: string, budget: number): number {
       hi = mid - 1;
     }
   }
-  return lo;
+  return cutIndex(text, lo);
 }

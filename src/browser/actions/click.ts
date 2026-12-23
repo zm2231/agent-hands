@@ -105,7 +105,7 @@ async function clickBySelector(cdp: CDPClient, sessionId: string, selector: stri
       if (hit && hit !== el && !el.contains(hit)) {
         return { error: "Element center is covered by " + (hit.tagName || "another element") };
       }
-      return { cx, cy, tag: el.tagName, text: (el.textContent||"").slice(0,50) };
+      return { cx, cy, tag: el.tagName, text: (el.textContent||"").slice(0,50).replace(/[\ud800-\udbff]$/,"") };
     })()`,
     returnByValue: true,
   }, sessionId);

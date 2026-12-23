@@ -1,5 +1,6 @@
 // Browser Control surface: single "browser" action tool.
 
+import { cut } from "../kernel/cut.js";
 import type { SurfaceDescriptor, ToolDefinition, ToolResult, CallContext, SurfaceStatus, ContentBlock } from "../kernel/types.js";
 import { discoverEndpoint } from "./cdp/discovery.js";
 import { createCDPClient } from "./cdp/websocket.js";
@@ -440,8 +441,8 @@ async function handleSingleAction(
     const names = headless.list();
     return fitTabs(filtered.map((p) => ({
       ref_id: computeRefId(p.targetId, allIds),
-      title: p.title.slice(0, 500),
-      url: p.url.slice(0, 8000),
+      title: cut(p.title, 500),
+      url: cut(p.url, 8000),
     })), fields.offset, names.length ? { headless_browsers: names } : {});
   }
 
@@ -611,7 +612,7 @@ async function holdUserTab(refId: string | undefined, url: string, signal: Abort
   const allIds = pages.map((p) => p.targetId);
   const run = (bridge: TabBridge, ref: string, opened?: StepResult) =>
     work(ref, (action, fields) => performInTab(cdp, bridge, ref, action, fields, signal), opened);
-  if (refId === undefined) return openUserTab(cdp, url, allIds, signal, (bridge, ref) => run(bridge, ref, { result: `Opened ${url.slice(0, 300)}` }));
+  if (refId === undefined) return openUserTab(cdp, url, allIds, signal, (bridge, ref) => run(bridge, ref, { result: `Opened ${cut(url, 300)}` }));
   const targetId = resolveTargetId(refId, pages);
   const bridge = await ensureBridge(cdp, targetId);
   return bridge.enqueue(() => run(bridge, computeRefId(targetId, allIds)));
