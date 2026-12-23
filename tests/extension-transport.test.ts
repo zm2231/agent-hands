@@ -77,7 +77,7 @@ describe("extension broker transport", () => {
     expect(rejections).toEqual([]);
   });
 
-  it("reports a token it cannot remove instead of crashing", async () => {
+  it.each(["stop", "broker exit"])("reports a token it cannot remove instead of failing on %s", async (cause) => {
     const { controllers, rejections, broker } = await connectToFakeBroker();
     const [token] = await readdir(controllers);
     await rm(join(controllers, token));
@@ -85,7 +85,8 @@ describe("extension broker transport", () => {
     const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
     cleanups.push(() => stderr.mockRestore());
 
-    broker.end();
+    if (cause === "stop") await closeBrowserConnection();
+    else broker.end();
 
     await vi.waitFor(() => expect(stderr).toHaveBeenCalledWith(expect.stringContaining("Browser extension cleanup failed")));
     await new Promise((resolve) => setTimeout(resolve, 50));

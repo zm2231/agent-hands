@@ -141,9 +141,7 @@ function adoptRoot({ client, extensionConnection: connection }: RootConnection):
   rootCDP = client;
   extensionConnection = connection;
   client.on("close", () => {
-    connection?.close().catch((error: unknown) => {
-      process.stderr.write(`Browser extension cleanup failed: ${errorMessage(error)}\n`);
-    });
+    void connection?.close();
     if (rootCDP !== client) return;
     rootCDP = null;
     extensionConnection = null;

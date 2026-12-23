@@ -244,7 +244,9 @@ export async function createExtensionConnection(timeoutMs = CONNECTION_TIMEOUT_M
           socket.end(encode({ kind: "control", op: "disconnect", controllerId }), done);
         });
       }
-      await removeControllerToken(controllerId);
+      await removeControllerToken(controllerId).catch((error: unknown) => {
+        process.stderr.write(`Browser extension cleanup failed: ${error instanceof Error ? error.message : String(error)}\n`);
+      });
     };
     return {
       client: createCDPClient(transport),

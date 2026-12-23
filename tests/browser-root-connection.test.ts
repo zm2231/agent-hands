@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
 import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -51,6 +51,13 @@ describe("root connection", () => {
 
 async function waitForToken(directory: string): Promise<void> {
   await vi.waitFor(async () => expect(await readdir(directory)).toHaveLength(1), { timeout: 10_000 });
+}
+
+function startBrowser(child: { stdin: NodeJS.WritableStream }): void {
+  const send = (message: object) => child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
+  send({ id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1" } } });
+  send({ method: "notifications/initialized" });
+  send({ id: 2, method: "tools/call", params: { name: "browser", arguments: { action: "start" } } });
 }
 
 describe("stopping a pending connection", () => {
@@ -124,14 +131,43 @@ describe("stopping a pending connection", () => {
     await new Promise((resolve) => silent.close(resolve));
   });
 
+  it("process shutdown reports a token it cannot remove", async () => {
+    const { controllers, env } = await pendingEnv();
+    const broker = createServer((socket) => {
+      socket.once("data", (chunk) => {
+        const body = Buffer.from(JSON.stringify({ ...JSON.parse(chunk.subarray(4).toString()), ok: true }));
+        const size = Buffer.alloc(4);
+        size.writeUInt32LE(body.length);
+        socket.write(Buffer.concat([size, body]));
+        socket.resume();
+      });
+    });
+    await new Promise<void>((resolve) => broker.listen(env.AGENT_HANDS_BROWSER_BROKER_SOCKET, resolve));
+    const child = spawn(process.execPath, ["dist/index.js"], { env: { ...process.env, ...env }, stdio: ["pipe", "pipe", "pipe"] });
+    const exited = new Promise((resolve) => child.on("exit", resolve));
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk) => { stdout += chunk; });
+    child.stderr.on("data", (chunk) => { stderr += chunk; });
+    startBrowser(child);
+    await vi.waitFor(() => expect(stdout).toContain("Browser already attached."), { timeout: 10_000 });
+    const [token] = await readdir(controllers);
+    await rm(join(controllers, token));
+    await mkdir(join(controllers, token));
+
+    child.kill("SIGTERM");
+
+    expect(await exited).toBe(0);
+    expect(stderr).toContain("Browser extension cleanup failed");
+    expect(stderr).not.toContain("UnhandledPromiseRejection");
+    await new Promise((resolve) => broker.close(resolve));
+  }, 20_000);
+
   it("process shutdown removes the token", async () => {
     const { controllers, env } = await pendingEnv();
     const child = spawn(process.execPath, ["dist/index.js"], { env: { ...process.env, ...env }, stdio: ["pipe", "ignore", "ignore"] });
     const exited = new Promise((resolve) => child.on("exit", resolve));
-    const send = (message: object) => child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
-    send({ id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1" } } });
-    send({ method: "notifications/initialized" });
-    send({ id: 2, method: "tools/call", params: { name: "browser", arguments: { action: "start" } } });
+    startBrowser(child);
     await waitForToken(controllers);
 
     child.kill("SIGTERM");
