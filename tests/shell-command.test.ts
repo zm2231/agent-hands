@@ -56,10 +56,10 @@ describe.concurrent("the z-agent-browser command", { timeout: 60_000 }, () => {
   const heard: Array<{ site: string; url: string; token?: string; agent?: string; cookie?: string }> = [];
 
   beforeAll(async () => {
-    const serve = (site: string, answer: (url: string, response: http.ServerResponse) => void) => new Promise<http.Server>((ready) => {
+    const serve = (site: string, answer: (url: string, response: http.ServerResponse, request: http.IncomingMessage) => void) => new Promise<http.Server>((ready) => {
       const server = http.createServer((request, response) => {
         heard.push({ site, url: request.url!, token: request.headers.authorization, agent: request.headers["user-agent"], cookie: request.headers.cookie });
-        answer(request.url!, response);
+        answer(request.url!, response, request);
       }).listen(0, "127.0.0.1", () => ready(server));
     });
     const at = (server: http.Server) => `http://127.0.0.1:${(server.address() as net.AddressInfo).port}`;
@@ -68,7 +68,13 @@ describe.concurrent("the z-agent-browser command", { timeout: 60_000 }, () => {
       response.end("<title>Other</title>");
     });
     away = at(other);
-    shop = await serve("shop", (url, response) => {
+    shop = await serve("shop", (url, response, request) => {
+      if (url === "/api") return void response.end(JSON.stringify({ cookie: request.headers.cookie }));
+      if (url === "/form") {
+        response.writeHead(200, { "content-type": "text/html", "set-cookie": "sid=42" });
+        return void response.end(`<title>Form</title><button>Open</button><section aria-label="Folder"><button onclick="opened.textContent = 'in Folder'">Open</button></section><p id="opened"></p>
+          <label>Email <input id="email"></label><input type="file"><button data-testid="save" onclick="setTimeout(() => { note.textContent = 'Saved'; history.pushState(0, '', '/done') }, 300)">Save</button><p id="note"></p>`);
+      }
       if (url === "/leave") return void response.writeHead(302, { location: `${away}/landed` }).end();
       if (url === "/login") response.setHeader("set-cookie", "sid=42; Max-Age=3600");
       response.setHeader("content-type", "text/html");
@@ -124,6 +130,23 @@ describe.concurrent("the z-agent-browser command", { timeout: 60_000 }, () => {
     expect(await ok("close")).toBe("✓ Browser closed");
     await gone([server, ...chrome]);
     await end();
+  });
+
+  it("runs every Playwright example in its help as written", async () => {
+    const { home, env, ok } = shell();
+    const help = await ok("--help");
+    const examples = help.split("Coming from Playwright")[1].split("\n\n")[0].split("\n").slice(1, -1).map((line) => line.slice(42));
+    expect(examples).toHaveLength(9);
+    writeFileSync(join(home, "data.csv"), "a,b");
+    await ok("open", `${base}/form`);
+    const said: Record<string, string> = {};
+    for (const example of examples) {
+      said[example.split(" ")[0]] = await new Promise<string>((done, fail) => {
+        execFile("/bin/sh", ["-c", `"$NODE" "$MAIN" ${example}`], { env: { ...env, NODE: process.execPath, MAIN: main }, cwd: home }, (error, out, err) => error ? fail(new Error(`${example}: ${err}`)) : done(out));
+      });
+    }
+    expect(JSON.parse(said.eval)).toEqual({ cookie: "sid=42" });
+    expect(JSON.parse(await ok("eval", "[opened.textContent, email.value, document.querySelector('[type=file]').files[0].name, innerWidth]"))).toEqual(["in Folder", "a@b.c", "data.csv", 390]);
   });
 
   it("sends --headers to that site only, through redirects, new tabs and routes", async () => {
