@@ -25,6 +25,62 @@ test('tabs opened at once share one context, and closing the owner mid-open leav
   assert.ok((await host.tabs.open({ owner })).tab);
 });
 
+test('closing an owner while the browser is still starting fails the waiting open and returns at once', async t => {
+  const host = startHost(t);
+  let release;
+  host.hold(new Promise(resolve => { release = resolve; }));
+  const opening = call(host, 'open', { owner });
+  await new Promise(resolve => setImmediate(resolve));
+  await host.tabs.closeOwner({ owner });
+  const again = call(host, 'open', { owner });
+  release();
+  assert.equal((await opening).error?.code, 'not_found');
+  const { result } = await again;
+  assert.deepEqual((await host.tabs.list({ owner })).tabs.map(entry => entry.tab), [result.tab]);
+  assert.equal(host.chrome().contexts().length, 1);
+  assert.equal(host.chrome().contexts()[0].pages().length, 1);
+});
+
+test('an action whose tab something else closes reports a lost tab, not its own doing', async t => {
+  const { another, host } = await open(t, { '/': '<p>x</p>', '/busy': '<button onclick="setInterval(() => { document.title = Math.random() }, 20)">Busy</button><button onclick="confirm(1); setInterval(() => { document.title = Math.random() }, 20)">Ask</button>' });
+  for (const close of ['close', 'closeOwner']) {
+    for (const name of ['Busy', 'Ask']) {
+      const mine = await another('/busy', `${close}-${name}`);
+      const { snapshot, tab } = await mine('snapshot');
+      let acting = mine('act', { kind: 'click', ref: ref(snapshot, `button "${name}"`) });
+      if (name === 'Ask') {
+        await acting;
+        acting = mine('dialog', { accept: true });
+      }
+      setTimeout(() => host.tabs[close]({ owner: `${close}-${name}`, tab }), 300);
+      await assert.rejects(acting, error => error.code === 'not_found' && /was closed/.test(error.message), `${close} during ${name}`);
+    }
+  }
+});
+
+test('scripts still run, and stuck ones still end, after a navigation to another site', async t => {
+  const { run, fail, url } = await open(t, { '/': '<title>Site</title>' });
+  await run('navigate', { url: url.replace('127.0.0.1', 'localhost') });
+  assert.equal((await run('evaluate', { expression: 'const h = await Promise.resolve(location.hostname); h' })).result, 'localhost');
+  assert.equal((await fail('evaluate', { expression: 'while (true) {}', timeoutMs: 300 })).code, 'timeout');
+  assert.equal((await run('evaluate', { expression: 'document.title' })).result, 'Site');
+});
+
+test('every call returns while a navigation hangs', { timeout: 60_000 }, async t => {
+  const { run, host, url } = await open(t, { '/': '<a href="/slow">Slow</a>', '/slow': () => {} });
+  const { snapshot } = await run('snapshot');
+  assert.equal((await run('act', { kind: 'click', ref: ref(snapshot, 'link "Slow"') })).settled, false);
+  const calls = [['snapshot'], ['text'], ['links'], ['console'], ['evaluate', { expression: 'document.title', timeoutMs: 1000 }], ['evaluate', { expression: 'const t = 1; t', timeoutMs: 1000 }], ['screenshot'], ['scroll', { by: 10 }], ['dismiss'], ['resize', { width: 800, height: 600 }], ['wait', { selector: 'i', timeoutMs: 1000 }], ['list']];
+  await Promise.all(calls.map(async ([method, params]) => {
+    const started = Date.now();
+    await run(method, params).catch(error => assert.equal(error.code === 'timeout' || error.code === 'action_failed', true, `${method}: ${error.code} ${error.message}`));
+    assert.ok(Date.now() - started < 20_000, `${method} took ${Date.now() - started} ms`);
+  }));
+  await run('navigate', { url: `${url}/` });
+  assert.match((await run('text')).text, /Slow/);
+  assert.equal(host.chrome().contexts()[0].pages().length, 1);
+});
+
 test('an action that closes its own tab says so, and the tab is gone', async t => {
   const { fail, another, url } = await open(t, { '/': '<p>start</p>', '/child': '<button onclick="window.close()">Bye</button><button onclick="confirm(1); window.close()">Ask</button>' });
   for (const [name, finish] of [['Bye', false], ['Ask', true]]) {

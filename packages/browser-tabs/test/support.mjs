@@ -8,8 +8,10 @@ import { Output, Tabs } from '../src/index.mjs';
 
 class TestBrowser {
   browser = null;
+  held = null;
 
   async launch() {
+    await this.held;
     if (this.browser?.isConnected()) return;
     const executablePath = process.env.BROWSER_TABS_CHROME;
     this.browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : { channel: 'chrome' }) });
@@ -29,6 +31,7 @@ export function startHost(t) {
   return {
     tabs,
     dir,
+    hold(until) { browser.held = until; },
     chrome: () => browser.browser,
     async crashPage(index) {
       const page = browser.browser.contexts()[0].pages()[index];
@@ -72,7 +75,7 @@ export async function open(t, pages) {
   return {
     url,
     host,
-    another: async path => {
+    another: async (path, owner = 'session-a') => {
       const { tab: id } = await host.tabs.open({ owner, url: path === null ? undefined : url + path });
       return (method, params) => host.tabs[method]({ owner, tab: id, limit: LIMIT, ...params });
     },

@@ -15,6 +15,7 @@ const LOAD_STEP_MS = 500;
 const QUIET_MS = 100;
 const SETTLE_MS = 2_000;
 const SETTLE_POLL_MS = 10;
+const RESPOND_MS = 12_000;
 const TITLE_MS = 2_000;
 const RESPONSIVE_MS = 500;
 const CLOSING_MS = 300;
@@ -126,6 +127,7 @@ function actionFailure(error) {
 function within(work, ms, message) {
   let timer;
   const late = new Promise((_, reject) => { timer = setTimeout(() => reject(failure('timeout', message)), ms); });
+  timer.unref();
   return Promise.race([work, late]).finally(() => clearTimeout(timer));
 }
 
@@ -182,7 +184,6 @@ export class Tabs {
 
   async open({ owner, url }) {
     if (!owner) throw failure('invalid', 'owner is required');
-    await (this.launching ??= this.browser.launch().finally(() => { this.launching = null; }));
     const pending = this.context(owner);
     const [page, session] = await pending.then(async context => {
       // Playwright leaves newPage pending for good when its context closes first.
@@ -206,7 +207,7 @@ export class Tabs {
     const tab = { id: `t${randomBytes(6).toString('hex')}`, owner, page, session, dialog: null, console: [], dropped: 0 };
     page.on('dialog', dialog => { tab.dialog = dialog; });
     page.on('close', () => {
-      tab.gone ??= 'closed';
+      tab.gone ??= 'closed itself';
       this.tabs.delete(tab.id);
     });
     page.on('crash', () => {
@@ -224,11 +225,19 @@ export class Tabs {
     return this.describe(tab);
   }
 
+  async launch() {
+    this.launching ??= this.browser.launch().finally(() => { this.launching = null; });
+    await this.launching;
+  }
+
   context(owner) {
     const known = this.contexts.get(owner);
     if (known) return known;
     const forgetIt = () => { if (this.contexts.get(owner) === pending) this.contexts.delete(owner); };
-    const pending = this.browser.browser.newContext({ viewport: { width: 1280, height: 720 } }).then(context => {
+    const pending = this.launch().then(() => {
+      if (this.contexts.get(owner) !== pending) throw new Error('the owner closed during launch');
+      return this.browser.browser.newContext({ viewport: { width: 1280, height: 720 } });
+    }).then(context => {
       context.on('close', forgetIt);
       return context;
     });
@@ -248,7 +257,7 @@ export class Tabs {
   }
 
   lost(tab) {
-    const why = tab.gone === 'crashed' ? 'crashed' : this.stopped(tab) ? 'was lost when the browser stopped' : 'was closed';
+    const why = tab.gone === 'crashed' ? 'crashed' : tab.gone === 'closed itself' && this.stopped(tab) ? 'was lost when the browser stopped' : 'was closed';
     return failure('not_found', `tab ${tab.id} ${why}; open a new one`);
   }
 
@@ -276,7 +285,7 @@ export class Tabs {
 
   // An action may close its own tab, which is an outcome rather than a failure.
   async outcome(tab, settled) {
-    if (tab.gone === 'closed') {
+    if (tab.gone === 'closed itself') {
       // A stopping browser closes its pages just before it disconnects.
       await new Promise(resolve => setTimeout(resolve, SETTLE_POLL_MS));
       if (this.stopped(tab)) throw this.lost(tab);
@@ -298,14 +307,14 @@ export class Tabs {
     return this.output.write(tab.owner, tab.id, extension, data);
   }
 
-  async guarded(tab, run) {
+  async guarded(tab, run, ms = RESPOND_MS) {
     if (tab.dialog) return;
     let opened;
     const dialog = new Promise(resolve => { opened = resolve; });
     tab.page.on('dialog', opened);
     const work = run();
     try {
-      await Promise.race([work, dialog]);
+      await Promise.race([within(work, ms, 'the page did not respond in time; it may still be loading. Wait, or navigate somewhere else'), dialog]);
     } finally {
       tab.page.off('dialog', opened);
       work.catch(() => {});
@@ -350,7 +359,7 @@ export class Tabs {
 
   async goto(tab, url) {
     try {
-      await this.guarded(tab, () => tab.page.goto(url, { timeout: NAVIGATE_TIMEOUT_MS }));
+      await this.guarded(tab, () => tab.page.goto(url, { timeout: NAVIGATE_TIMEOUT_MS }), NAVIGATE_TIMEOUT_MS + RESPOND_MS);
     } catch (error) {
       if (tab.gone) throw this.lost(tab);
       throw failure('navigation_failed', error.message.split('\n')[0]);
@@ -448,7 +457,7 @@ export class Tabs {
         await this.present(tab, params.ref);
         if (params.scroll) loaded = await this.loadAll(tab);
         body = await (this.root(tab, params) ?? tab.page.locator('body')).innerText({ timeout: ACTION_TIMEOUT_MS });
-      });
+      }, params.scroll ? LOAD_ALL_MS + IDLE_MS + 2 * RESPOND_MS : RESPOND_MS);
     } catch (error) {
       throw this.explain(tab, error);
     }
@@ -514,7 +523,7 @@ export class Tabs {
         await this.present(tab, ref);
         const work = ref ? this.locate(tab, ref).evaluate(call) : call ? tab.page.evaluate(call) : this.script(tab, expression);
         body = shown(await within(work, timeout, `the expression did not finish within ${timeout} ms; what it started may still be running in the page`));
-      });
+      }, timeout + RESPOND_MS);
     } catch (error) {
       if (error.code === 'timeout') await this.unblock(tab);
       if (error instanceof TabError || tab.gone) throw this.explain(tab, error);
@@ -639,9 +648,9 @@ export class Tabs {
       await this.guarded(tab, async () => {
         await this.present(tab, params.ref, params.target);
         settled = await this.settled(tab, () => this.perform(tab, params));
-      });
+      }, 2 * RESPOND_MS + SETTLE_MS);
     } catch (error) {
-      if (tab.gone === 'closed') return this.outcome(tab);
+      if (tab.gone === 'closed itself') return this.outcome(tab);
       throw this.explain(tab, error);
     }
     return this.outcome(tab, settled);
@@ -692,7 +701,7 @@ export class Tabs {
         else if (params.url) await tab.page.waitForURL(url => url.href.includes(params.url), { timeout });
         else if (params.idle) await tab.page.waitForLoadState('networkidle', { timeout });
         else throw failure('invalid', 'wait needs text, ref, selector, expression, url or idle');
-      });
+      }, timeout + RESPOND_MS);
     } catch (error) {
       if (error.name === 'TimeoutError') throw failure('timeout', error.message.split('\n')[0]);
       throw this.explain(tab, error);
@@ -711,7 +720,7 @@ export class Tabs {
         settled = await this.settled(tab, () => params.accept ? dialog.accept(params.text) : dialog.dismiss());
       });
     } catch (error) {
-      if (tab.gone === 'closed') return this.outcome(tab);
+      if (tab.gone === 'closed itself') return this.outcome(tab);
       throw this.explain(tab, error);
     }
     return this.outcome(tab, settled);
@@ -738,19 +747,25 @@ export class Tabs {
 
   async close(params) {
     const tab = this.tab(params);
-    this.tabs.delete(tab.id);
+    this.drop(tab);
     await tab.page.close().catch(() => {});
     return { closed: [tab.id] };
   }
 
   async closeOwner({ owner }) {
     const closed = [...this.tabs.values()].filter(tab => tab.owner === owner).map(tab => tab.id);
-    for (const id of closed) this.tabs.delete(id);
+    for (const id of closed) this.drop(this.tabs.get(id));
     const pending = this.contexts.get(owner);
     this.contexts.delete(owner);
-    await pending?.then(context => context.close()).catch(() => {});
+    // While the browser launches there is no context yet, and none will be made.
+    if (!this.launching) await pending?.then(context => context.close()).catch(() => {});
     this.output.removeOwner(owner);
     return { closed };
+  }
+
+  drop(tab) {
+    tab.gone ??= 'closed';
+    this.tabs.delete(tab.id);
   }
 
   forget() {
