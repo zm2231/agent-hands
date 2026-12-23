@@ -1,6 +1,6 @@
 {
   "name": "@zmerchant/browser-tabs",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Headless browser tabs for agents: snapshots with element refs, actions, waits and screenshots, kept apart per owner.",
   "type": "module",
   "exports": {
