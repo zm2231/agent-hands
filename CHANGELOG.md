@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.9.1](https://github.com/zm2231/agent-hands/compare/agent-hands-v0.9.0...agent-hands-v0.9.1) (2026-12-23)
+
+
+### Bug Fixes
+
+* **browser-tabs:** run functions given to wait, and end every call in time ([#66](https://github.com/zm2231/agent-hands/issues/66)) ([4882b72](https://github.com/zm2231/agent-hands/commit/4882b726313888ca8828c676beb6fdb7008282c9))
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * @zmerchant/browser-tabs bumped from 0.1.0 to 0.1.1
+
 ## [0.9.0](https://github.com/zm2231/agent-hands/compare/agent-hands-v0.8.0...agent-hands-v0.9.0) (2026-12-23)
 
 

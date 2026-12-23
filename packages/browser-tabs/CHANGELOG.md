@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.1](https://github.com/zm2231/agent-hands/compare/browser-tabs-v0.1.0...browser-tabs-v0.1.1) (2026-12-23)
+
+
+### Bug Fixes
+
+* **browser-tabs:** run functions given to wait, and end every call in time ([#66](https://github.com/zm2231/agent-hands/issues/66)) ([4882b72](https://github.com/zm2231/agent-hands/commit/4882b726313888ca8828c676beb6fdb7008282c9))
+
 ## 0.1.0 (2026-12-23)
 
 
