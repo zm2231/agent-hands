@@ -64,6 +64,7 @@ test('console keeps messages, uncaught errors and failed requests across navigat
   const { run, url } = await open(t, {
     '/': '<script>console.log("hello", 7); console.error("bad"); setTimeout(() => { throw new Error("uncaught") })</script><img src="/gone.png">',
     '/next': '<script>console.warn("second page")</script>',
+    '/favicon.ico': '',
   });
   await run('navigate', { url: `${url}/next` });
   const all = await run('console');
@@ -81,6 +82,16 @@ test('console keeps messages, uncaught errors and failed requests across navigat
   const many = await run('console');
   assert.deepEqual([many.entries, many.dropped], [500, 200]);
   assert.match(fs.readFileSync(many.file, 'utf8'), /n699/);
+});
+
+test('a message that arrives while the console is read and cleared is not lost', async t => {
+  const { run } = await open(t, { '/': '<p>x</p>', '/favicon.ico': '' });
+  await run('evaluate', { expression: 'setTimeout(() => { const end = Date.now() + 500; while (Date.now() < end); console.log("late") }, 50); 1' });
+  await new Promise(resolve => setTimeout(resolve, 150));
+  const first = await run('console', { clear: true });
+  await run('wait', { expression: 'true' });
+  const second = await run('console');
+  assert.match(`${first.console}\n${second.console}`, /\[log\] late/);
 });
 
 test('wait accepts a selector or an expression, and tells a timeout from a mistake', async t => {
