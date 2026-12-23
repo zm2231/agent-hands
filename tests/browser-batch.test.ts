@@ -1,4 +1,5 @@
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { Chrome, Tabs } from "@zmerchant/browser-tabs";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
@@ -86,6 +87,53 @@ describe("in the user's Chrome", () => {
     expect(failed, text).toBe(false);
     expect(text).toMatch(/^ref_id: NEWPAGE1\nresult: 2 of 2 steps done\n--- step 1: open\n\{"result":"Opened https:\/\/example.com"\}\n--- step 2: open\n/);
     expect(text).toContain("Click me");
+  });
+
+  const recorded = async (hold: string) => {
+    const client = createFakeCDP();
+    const send = client.send.bind(client);
+    const sent: string[] = [];
+    let release = () => {};
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    client.send = async (method, params, sessionId) => {
+      sent.push(method === "Target.closeTarget" ? `${method} ${params?.targetId}` : method);
+      if (method === hold) await held;
+      return send(method, params, sessionId);
+    };
+    await ensureRoot(async () => ({ client, extensionConnection: null }));
+    return { sent, release };
+  };
+  const openThenEvaluate = [{ action: "open", url: "https://example.com" }, { action: "evaluate", expression: "1" }];
+  const timedOutOpen = "result: 0 of 2 steps done; out of time during step 1 (open), so no tab was kept; 1 not run";
+
+  it("creates no tab once time has run out", async () => {
+    const { sent, release } = await recorded("Target.getTargets");
+    expect(await direct({ steps: openThenEvaluate }, AbortSignal.timeout(50))).toEqual({ text: timedOutOpen, failed: true });
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(sent).not.toContain("Target.createTarget");
+  });
+
+  it("closes a tab that arrives after time has run out", async () => {
+    const { sent, release } = await recorded("Target.createTarget");
+    expect(await direct({ steps: openThenEvaluate }, AbortSignal.timeout(50))).toEqual({ text: timedOutOpen, failed: true });
+    release();
+    await vi.waitFor(() => expect(sent).toContain("Target.closeTarget NEWPAGE1234567890"));
+    expect(sent).not.toContain("Runtime.evaluate");
+  });
+
+  it("runs neither a batch nor a single action whose time ran out in the tab's queue", async () => {
+    const { sent, release } = await recorded("Runtime.evaluate");
+    const evaluate = { action: "evaluate", expression: "1" };
+    const first = direct({ ref_id: "ABCDEF12", steps: [evaluate] });
+    await vi.waitFor(() => expect(sent).toContain("Runtime.evaluate"));
+    const single = surface.handle("browser", { ...evaluate, ref_id: "ABCDEF12" }, { signal: AbortSignal.timeout(50) } as Context).catch(() => {});
+    expect((await direct({ ref_id: "ABCDEF12", steps: [evaluate, evaluate] }, AbortSignal.timeout(50))).text)
+      .toBe("ref_id: ABCDEF12\nresult: 0 of 2 steps done; out of time waiting for other calls in this tab; 2 not run");
+    release();
+    await Promise.all([first, single]);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(sent.filter((method) => method === "Runtime.evaluate")).toHaveLength(1);
   });
 });
 
@@ -190,5 +238,30 @@ describe("in a headless browser", { timeout: 60_000 }, () => {
     expect(text).toContain("result: 1 of 3 steps done; out of time during step 2 (wait), which may still finish; 1 not run");
     const after = await direct({ ref_id: refId, steps: [{ action: "evaluate", expression: "[window.first, window.third]" }] });
     expect(after.text.replace(/\\n|\s/g, "")).toContain("[1,null]");
+  });
+
+  it.each([["launch", Chrome.prototype], ["open", Tabs.prototype], ["navigate", Tabs.prototype]] as const)("keeps no tab when time runs out during %s", async (method, owner) => {
+    const original = (owner as any)[method];
+    let release = () => {};
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const spies = [vi.spyOn(Tabs.prototype, "open"), vi.spyOn(Tabs.prototype, "navigate")];
+    const delayed = vi.spyOn(owner as any, method).mockImplementation(async function (this: unknown, ...args: unknown[]) {
+      await held;
+      return original.apply(this, args);
+    });
+    try {
+      const { text, failed } = await direct({ browser: `late-${method}`, steps: [{ action: "open", url: base }, { action: "evaluate", expression: "1" }] }, AbortSignal.timeout(1500));
+      expect({ text, failed }).toEqual({ text: "result: 0 of 2 steps done; out of time during step 1 (open), so no tab was kept; 1 not run", failed: true });
+      release();
+      await vi.waitFor(async () => {
+        const list = await surface.handle("browser", { action: "tabs", browser: `late-${method}` }, {} as Context).catch((error) => ({ content: [{ text: String(error) }], isError: true }));
+        expect((list.content[0] as { text: string }).text).toContain(`Headless browser "late-${method}" was closed.`);
+      }, 10_000);
+      if (method === "launch") expect(Tabs.prototype.open).not.toHaveBeenCalled();
+      if (method !== "navigate") expect(Tabs.prototype.navigate).not.toHaveBeenCalled();
+    } finally {
+      delayed.mockRestore();
+      for (const spy of spies) spy.mockRestore();
+    }
   });
 });
