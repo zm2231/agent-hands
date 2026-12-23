@@ -315,7 +315,11 @@ export async function readPage(cdp: CDPClient, sessionId: string, elementRefs: E
     const backendDOMNodeId = node.backendDOMNodeId as number | undefined;
 
     if (SKIP_ROLES.has(role)) continue;
-    if (!name.trim() && !value.trim() && role !== "heading" && role !== "image") continue;
+    if (!name.trim() && !value.trim() && role !== "heading" && role !== "image") {
+      const prev = allLines.at(-1);
+      if (role === "StaticText" && (name || value) && !alreadyShown && prev && block && textBlock === block && !/\s$/.test(prev.text)) prev.text += " ";
+      continue;
+    }
 
     if (role === "StaticText") {
       // Coalesce into previous text.

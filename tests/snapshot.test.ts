@@ -143,6 +143,27 @@ describe("renderSnapshot", () => {
     expect(text.split("\n\n")[1].split("\n")).toEqual(["## Shop", "You have 2 items in your cart", "Lamp", "[1] button Buy", "Terms", "Privacy", "[2] textbox Search"]);
   });
 
+  it("keeps words apart when only a space node separates them, and adds no blank lines", async () => {
+    const node = (nodeId: string, parentId: string | undefined, role: string, name: string, childIds: string[] = []) =>
+      ({ nodeId, parentId, childIds, role: { value: role }, name: { value: name }, backendDOMNodeId: Number(nodeId) });
+    const cdp = createFakeCDP([{ method: "Accessibility.getFullAXTree", result: { nodes: [
+      node("1", undefined, "RootWebArea", "", ["2", "3", "4"]),
+      node("2", "1", "paragraph", "", ["20", "21", "22", "23", "24"]),
+      node("20", "2", "StaticText", "Hello"),
+      node("21", "2", "StaticText", " "),
+      node("22", "2", "StaticText", "\n  "),
+      node("23", "2", "StaticText", "world"),
+      node("24", "2", "StaticText", " "),
+      node("3", "1", "paragraph", "", ["30"]),
+      node("30", "3", "StaticText", " "),
+      node("4", "1", "paragraph", "", ["40", "41"]),
+      node("40", "4", "StaticText", " "),
+      node("41", "4", "StaticText", "Bye"),
+    ] } }]);
+    const { lines } = await readPage(cdp, "session-1", new ElementRefs());
+    expect(lines.map(({ text }) => text)).toEqual(["Hello world", "Bye"]);
+  });
+
   it("lists each element once, by the id that resolves it", async () => {
     const refs = new ElementRefs();
     const text = renderSnapshot(await takeSnapshot(createFakeCDP(), "session-1", "ABCDEF12", refs, {}));
