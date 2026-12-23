@@ -1,7 +1,9 @@
-import { chmodSync, mkdirSync, renameSync, rmSync, statSync } from "node:fs";
+import { chmodSync, mkdirSync, rmSync, statSync } from "node:fs";
 import net from "node:net";
 import { runningVersion } from "../version.js";
 import { homeDir, onLine, sendLine, socketPath, type Request } from "./channel.js";
+import { takeLock } from "./lock.js";
+import { withoutSecrets } from "./secrets.js";
 import { Sessions } from "./sessions.js";
 
 const UNUSED_MS = 10_000;
@@ -27,7 +29,7 @@ const server = net.createServer((socket) => {
     used = true;
     const { session, launch, command } = message as Request;
     sessions.run(session, launch, command, gone.signal)
-      .catch((error: unknown) => ({ error: error instanceof Error ? error.message : String(error) }))
+      .catch((error: unknown) => ({ error: withoutSecrets(error) }))
       .then((reply) => {
         sendLine(socket, reply);
         socket.end();
@@ -54,44 +56,26 @@ let stopping = false;
 async function stop(): Promise<void> {
   if (stopping) return;
   stopping = true;
-  await sessions.closeAll().catch((error) => console.error(error));
+  await sessions.closeAll().catch((error) => console.error(withoutSecrets(error)));
   leave();
 }
 
-async function answers(): Promise<boolean> {
-  return new Promise((resolve) => {
-    const probe = net.connect(path);
-    probe.on("connect", () => { probe.destroy(); resolve(true); });
-    probe.on("error", () => resolve(false));
-  });
-}
-
 async function listen(): Promise<void> {
-  for (let attempt = 0; attempt < 5; attempt++) {
-    const before = inode();
-    const error = await new Promise<NodeJS.ErrnoException | undefined>((resolve) => {
-      server.once("error", resolve);
-      server.listen(path, () => resolve(undefined));
-    });
-    server.removeAllListeners("error");
-    if (!error) {
-      own = inode();
-      return;
-    }
-    if (error.code !== "EADDRINUSE") throw error;
-    if (await answers()) process.exit(0);
-    if (before !== undefined && inode() === before) {
-      const stale = `${path}.${process.pid}`;
-      renameSync(path, stale);
-      rmSync(stale, { force: true });
-    }
-  }
-  throw new Error(`Could not listen on ${path}.`);
+  if (process.platform !== "win32") rmSync(path, { force: true });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(path, resolve);
+  });
+  own = inode();
 }
 
 mkdirSync(homeDir(), { recursive: true, mode: 0o700 });
 if (process.platform !== "win32") chmodSync(homeDir(), 0o700);
 for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) process.on(signal, () => void stop());
+if (!await takeLock()) process.exit(0);
 await listen();
-setTimeout(() => { if (!used && connections.size === 0) leave(); }, UNUSED_MS);
+setTimeout(() => {
+  used = true;
+  leaveIfEmpty();
+}, UNUSED_MS);
 setInterval(() => { if (inode() !== own) void stop(); }, CHECK_MS).unref();

@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { closeSync, mkdirSync, openSync, readFileSync } from "node:fs";
+import { closeSync, fstatSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import net from "node:net";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -8,19 +8,19 @@ import { homeDir, logPath, onLine, sendLine, socketPath, type Greeting, type Rep
 
 const START_MS = 15_000;
 const NEVER_STARTS = new Set(["close", "status", "session list"]);
-const NOT_RUNNING: Record<string, Record<string, unknown>> = { close: { closed: false }, status: { launched: false }, "session list": { sessions: [] } };
+const NOT_RUNNING: Record<string, Record<string, unknown>> = { close: { closed: false, running: false }, status: { launched: false }, "session list": { sessions: [] } };
 
 export async function request(message: Request): Promise<Reply> {
   const { name } = message.command;
   const until = Date.now() + START_MS;
-  for (let started = false; ;) {
+  let starting: Promise<void> | undefined;
+  for (;;) {
     const reply = await attempt(message);
     if (reply) return reply;
     if (NEVER_STARTS.has(name)) return { data: NOT_RUNNING[name], notes: [] };
-    if (Date.now() > until) throw new Error(`The browser's background process did not start.${lastWords()}`);
-    if (!started) start();
-    started = true;
-    await new Promise((resolve) => setTimeout(resolve, 25));
+    if (Date.now() > until) throw new Error(`The browser's background process did not answer within ${START_MS / 1_000} s. Try z-agent-browser close --all, then repeat.`);
+    starting ??= start().finally(() => { starting = undefined; });
+    await Promise.race([starting.then(() => new Promise(() => {})), new Promise((resolve) => setTimeout(resolve, 25))]);
   }
 }
 
@@ -34,7 +34,7 @@ function attempt(message: Request): Promise<Reply | undefined> {
     });
     socket.on("close", () => {
       if (answered) return;
-      if (sent) reject(new Error("The browser closed before it answered."));
+      if (sent) reject(new Error(`The browser stopped before it answered, so "${message.command.name}" may or may not have happened. Its session is gone: open the page again and check before you repeat it.`));
       else resolve(undefined);
     });
     onLine(socket, (line) => {
@@ -58,18 +58,18 @@ function attempt(message: Request): Promise<Reply | undefined> {
   });
 }
 
-function start(): void {
+function start(): Promise<void> {
   mkdirSync(homeDir(), { recursive: true, mode: 0o700 });
-  const log = openSync(logPath(), "w", 0o600);
-  spawn(process.execPath, [fileURLToPath(new URL("./background.js", import.meta.url))], { detached: true, stdio: ["ignore", "ignore", log], cwd: homedir() }).unref();
+  const log = openSync(logPath(), "a", 0o600);
+  const before = fstatSync(log).size;
+  const child = spawn(process.execPath, [fileURLToPath(new URL("./background.js", import.meta.url))], { detached: true, stdio: ["ignore", "ignore", log], cwd: homedir() });
   closeSync(log);
-}
-
-function lastWords(): string {
-  try {
-    const text = readFileSync(logPath(), "utf8").trim();
-    return text ? `\n${text.slice(-1_000)}` : "";
-  } catch {
-    return "";
-  }
+  child.unref();
+  return new Promise((resolve, reject) => {
+    child.once("error", reject);
+    child.once("exit", (code) => {
+      if (!code) resolve();
+      else reject(new Error(`The browser's background process could not start.\n${readFileSync(logPath(), "utf8").slice(before).trim().slice(-1_000)}`));
+    });
+  });
 }

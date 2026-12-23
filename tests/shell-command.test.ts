@@ -1,5 +1,5 @@
 import { execFile, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import { tmpdir } from "node:os";
@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { runningVersion } from "../src/version.js";
 
 const main = resolve("dist/shell/main.js");
+const cleanups: Array<() => Promise<void>> = [];
 type Ran = { code: number; out: string; err: string };
 
 function shell(home = mkdtempSync(join(tmpdir(), "zab-"))) {
@@ -33,10 +34,12 @@ function shell(home = mkdtempSync(join(tmpdir(), "zab-"))) {
   });
   const chromeOf = async (pid: number) => (await processes()).filter((entry) => entry.parent === pid).map((entry) => entry.pid);
   const end = async () => {
+    if (!existsSync(home)) return;
     await run("close", "--all");
     await vi.waitFor(() => expect(existsSync(socket)).toBe(false), 5_000);
     rmSync(home, { recursive: true, force: true });
   };
+  cleanups.push(end);
   return { home, env, run, ok, socket, background, chromeOf, end };
 }
 
@@ -74,7 +77,8 @@ describe.concurrent("the z-agent-browser command", { timeout: 60_000 }, () => {
     base = at(shop);
   });
 
-  afterAll(() => {
+  afterAll(async () => {
+    await Promise.all(cleanups.map((end) => end()));
     for (const server of [shop, other]) {
       server.closeAllConnections();
       server.close();
@@ -189,6 +193,65 @@ describe.concurrent("the z-agent-browser command", { timeout: 60_000 }, () => {
     await end();
   });
 
+  it("closes Chrome when its last two sessions close at once and another Chrome stays", async () => {
+    const { ok, background, chromeOf, end } = shell();
+    await ok("--session", "c", "--stealth", "open", base);
+    const [server] = await background();
+    const others = await chromeOf(server);
+    await Promise.all([ok("--session", "a", "open", base), ok("--session", "b", "open", base)]);
+    const shared = (await chromeOf(server)).filter((pid) => !others.includes(pid));
+    expect(shared.length).toBeGreaterThan(0);
+    await Promise.all([ok("--session", "a", "close"), ok("--session", "b", "close")]);
+    await gone(shared);
+    expect(await ok("--session", "a", "close")).toBe('○ Session "a" was not open');
+    expect(await ok("--session", "c", "get", "title")).toBe("Shop");
+    await end();
+  });
+
+  it("lets only one background process serve, whatever it finds and however many start", async () => {
+    const { home, env, ok, socket, background, end } = shell();
+    mkdirSync(join(home, "run"));
+    writeFileSync(socket, "left by something else");
+    const start = () => spawn(process.execPath, [resolve("dist/shell/background.js")], { env, stdio: "ignore" });
+    const started = Array.from({ length: 6 }, start);
+    const ended = started.map((child) => new Promise<number | null>((done) => child.on("exit", done)));
+    await vi.waitFor(async () => expect(await background()).toHaveLength(1), 5_000);
+    const [server] = await background();
+    expect(await Promise.all(started.map((child, i) => child.pid === server ? "serves" : ended[i]))).toEqual(started.map((child) => child.pid === server ? "serves" : 0));
+    await ok("open", base);
+    expect(await background()).toEqual([server]);
+    await end();
+  });
+
+  it("ends when it was started and only looked at", async () => {
+    const { env, home, socket } = shell();
+    const child = spawn(process.execPath, [resolve("dist/shell/background.js")], { env, stdio: "ignore" });
+    const ended = new Promise((done) => child.on("exit", done));
+    await vi.waitFor(() => expect(existsSync(socket)).toBe(true), 5_000);
+    const looking = net.connect(socket);
+    await new Promise((resolve) => setTimeout(resolve, 10_500));
+    expect(child.exitCode).toBe(null);
+    looking.destroy();
+    expect(await ended).toBe(0);
+    expect(existsSync(socket)).toBe(false);
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  it("says that a lost command may have happened, and shows no tokens in errors", async () => {
+    const { run, ok, background, end } = shell();
+    const failed = await run("open", "http://user:pw9@127.0.0.1:1/?token=SECRET_456#SECRET_789");
+    expect(failed.err).toMatch(/ERR_/);
+    expect(failed.err).toContain("http://127.0.0.1:1/?…");
+    expect(failed.err).not.toMatch(/SECRET|pw9/);
+    await ok("open", base);
+    const lost = run("eval", "new Promise(() => {})");
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    process.kill((await background())[0], "SIGKILL");
+    expect((await lost).err).toContain('"eval" may or may not have happened');
+    await ok("open", base);
+    await end();
+  });
+
   it("does not talk to another version's background process, except to close it", async () => {
     const { home, run, socket } = shell();
     mkdirSync(join(home, "run"));
@@ -224,7 +287,42 @@ describe.concurrent("the z-agent-browser command", { timeout: 60_000 }, () => {
   });
 });
 
-describe("a session left alone", { timeout: 30_000 }, () => {
+describe("sessions", { timeout: 30_000 }, () => {
+  it("a close ends commands that arrived before it, even the first, and one after it runs", async () => {
+    const { Sessions } = await import("../src/shell/sessions.js");
+    const sessions = new Sessions();
+    const page = { name: "open", url: "data:text/html,<title>x</title>" };
+    for (const all of [false, true]) {
+      const first = sessions.run("race", {}, page).then(() => "opened", (error) => error.message);
+      const second = sessions.run("race", {}, { name: "get title" }).then(() => "read", (error) => error.message);
+      expect((await sessions.run("race", {}, { name: "close", all })).data.closed).toBe(true);
+      expect(await first).toMatch(/was closed before this ran|closed while this one was opening/);
+      expect(await second).toBe('Session "race" was closed before this ran.');
+      expect((await sessions.run("race", {}, { name: "status" })).data.launched).toBe(false);
+    }
+    expect((await sessions.run("race", {}, page)).data.title).toBe("x");
+    const slow = sessions.run("race", {}, { name: "wait", fn: "false" }).catch((error) => error.message);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    await sessions.run("race", {}, { name: "close" });
+    expect(await slow).toMatch(/closed/);
+    expect(sessions.empty).toBe(true);
+  });
+
+  it("saves logins to a new private file, not through one already there", async () => {
+    const { Sessions } = await import("../src/shell/sessions.js");
+    const home = mkdtempSync(join(tmpdir(), "zab-state-"));
+    const sessions = new Sessions();
+    writeFileSync(join(home, "victim"), "untouched", { mode: 0o644 });
+    symlinkSync(join(home, "victim"), join(home, "auth.json"));
+    await sessions.run("s", {}, { name: "open", url: "data:text/html,x" });
+    await sessions.run("s", {}, { name: "state save", path: join(home, "auth.json") });
+    expect(readFileSync(join(home, "victim"), "utf8")).toBe("untouched");
+    expect(lstatSync(join(home, "auth.json")).mode & 0o170777).toBe(0o100600);
+    expect(readdirSync(home).sort()).toEqual(["auth.json", "victim"]);
+    await sessions.closeAll();
+    rmSync(home, { recursive: true, force: true });
+  });
+
   it("closes itself after its idle time, and not during a command", async () => {
     const { Sessions } = await import("../src/shell/sessions.js");
     let emptied = 0;

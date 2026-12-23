@@ -6,6 +6,7 @@ import { Chrome, Output, Tabs, type Landed, type TabState } from "@zmerchant/bro
 import type { BrowserContext, BrowserContextOptions, CDPSession, Locator, Page, Request, Response } from "playwright-core";
 import { KeyedQueue } from "../browser/keyed-queue.js";
 import type { Command, Launch } from "./args.js";
+import { withoutSecrets } from "./secrets.js";
 
 const IDLE_MS = 30 * 60_000;
 const LIMIT = 64 << 20;
@@ -21,6 +22,8 @@ type Data = Record<string, unknown>;
 type StorageState = Awaited<ReturnType<BrowserContext["storageState"]>>;
 type Seen = { method: string; url: string; type: string; status?: number; failed?: string };
 type Engine = { key: string; dir: string; chrome: Chrome; tabs: Tabs; sessions: Set<Session> };
+
+interface Arrival { name: string; closed: boolean }
 
 interface Session {
   name: string;
@@ -47,25 +50,26 @@ const keep = <T>(list: T[], item: T) => {
   if (list.length > KEPT) list.shift();
 };
 const engineKey = ({ headed, stealth, args, executablePath }: Launch) => JSON.stringify([headed ?? false, stealth ?? false, args ?? [], executablePath ?? ""]);
-const describe = ({ headed, stealth }: Launch) => `${headed ? "headed" : "headless"}${stealth ? " + stealth" : ""}`;
+const closedBefore = (name: string) => new Error(`Session "${name}" was closed before this ran.`);
 
 export class Sessions {
   private readonly sessions = new Map<string, Session>();
   private readonly engines = new Map<string, Engine>();
   private readonly queue = new KeyedQueue();
   private readonly ending = new Set<Promise<void>>();
-  private running = 0;
+  private readonly arrived = new Set<Arrival>();
 
   constructor(private readonly options: { emptied?: () => void; idleMs?: number; stateDir?: string } = {}) {}
 
   get empty(): boolean {
-    return this.sessions.size === 0 && this.running === 0 && this.ending.size === 0;
+    return this.sessions.size === 0 && this.arrived.size === 0 && this.ending.size === 0;
   }
 
   async run(name: string, launch: Launch, command: Command, signal?: AbortSignal): Promise<{ data: Data; notes: string[] }> {
-    this.running++;
+    if (command.name === "close") return { data: await this.closeNamed(name, command.all === true), notes: [] };
+    const arrival: Arrival = { name, closed: false };
+    this.arrived.add(arrival);
     try {
-      if (command.name === "close") return { data: await this.closeNamed(name, command.all === true), notes: [] };
       if (command.name === "session list") return { data: { sessions: [...this.sessions.keys()] }, notes: [] };
       if (command.name === "status") {
         const open = this.sessions.get(name);
@@ -73,29 +77,36 @@ export class Sessions {
       }
       return await this.queue.run(name, () => {
         signal?.throwIfAborted();
-        return this.inSession(name, launch, command);
+        return this.inSession(arrival, launch, command);
       });
     } finally {
-      this.running--;
+      this.arrived.delete(arrival);
       if (this.empty) this.options.emptied?.();
     }
   }
 
   async closeAll(): Promise<void> {
+    for (const arrival of this.arrived) arrival.closed = true;
     for (const session of [...this.sessions.values()]) this.endQuietly(session);
     await Promise.all(this.ending);
   }
 
   private async closeNamed(name: string, all: boolean): Promise<Data> {
+    const running = this.sessions.size > 0 || this.arrived.size > 0;
+    const waiting = [...this.arrived].filter((arrival) => all || arrival.name === name);
+    const session = this.sessions.get(name);
+    const closed = all ? running : session !== undefined || waiting.length > 0;
+    for (const arrival of waiting) arrival.closed = true;
     if (all) await this.closeAll();
-    else {
-      const session = this.sessions.get(name);
-      if (session) await this.end(session);
-    }
-    return { closed: true };
+    else if (session) await this.end(session);
+    if (this.empty) this.options.emptied?.();
+    return { closed, running };
   }
 
-  private async inSession(name: string, launch: Launch, command: Command): Promise<{ data: Data; notes: string[] }> {
+  private async inSession(arrival: Arrival, launch: Launch, command: Command): Promise<{ data: Data; notes: string[] }> {
+    const { name } = arrival;
+    const unlessClosed = () => { if (arrival.closed) throw closedBefore(name); };
+    unlessClosed();
     let session = this.sessions.get(name);
     const notes: string[] = [];
     if (!session && !BEFORE_A_PAGE.has(command.name)) {
@@ -115,6 +126,7 @@ export class Sessions {
       if (launch.persist) session.launch.persist = true;
     }
     if (!session) await Promise.allSettled(this.ending);
+    unlessClosed();
     session ??= this.begin(name, launch, command.name === "state load" ? String(command.path) : undefined);
     const current = session;
     clearTimeout(current.idle);
@@ -142,7 +154,7 @@ export class Sessions {
   }
 
   private rest(session: Session): void {
-    if (this.sessions.get(session.name) !== session || session.calls > 0 || session.launch.headed) return;
+    if (this.sessions.get(session.name) !== session || session.calls > 0) return;
     session.idle = setTimeout(() => this.endQuietly(session), this.options.idleMs ?? IDLE_MS);
   }
 
@@ -232,7 +244,7 @@ export class Sessions {
   }
 
   private endQuietly(session: Session): void {
-    this.end(session).catch((error) => console.error(`Closing session "${session.name}":`, error));
+    this.end(session).catch((error) => console.error(`Closing session "${session.name}": ${withoutSecrets(error)}`));
   }
 
   private end(session: Session): Promise<void> {
@@ -249,15 +261,14 @@ export class Sessions {
 
   private async finish(session: Session): Promise<void> {
     const { engine, launch, context, name } = session;
-    const last = engine.sessions.size === 1;
-    if (last) this.engines.delete(engine.key);
     try {
       const saved = launch.persist && context ? await context.storageState().catch(() => undefined) : undefined;
       if (saved) writePrivate(this.statePath(name, launch), saved);
     } finally {
       await engine.tabs.closeOwner({ owner: session.owner }).catch(() => {});
       engine.sessions.delete(session);
-      if (last) {
+      if (engine.sessions.size === 0) {
+        this.engines.delete(engine.key);
         await engine.chrome.close();
         rmSync(engine.dir, { recursive: true, force: true });
       }
@@ -280,8 +291,13 @@ export class Sessions {
     await cdp.send("Fetch.enable", { patterns: [...session.siteHeaders.keys()].map((origin) => ({ urlPattern: `${origin}/*` })) });
   }
 
+  private async openTab(session: Session, url?: unknown): Promise<Landed> {
+    if (this.sessions.get(session.name) !== session) throw closedBefore(session.name);
+    return session.engine.tabs.open({ owner: session.owner, ...(url ? { url: String(url) } : {}) });
+  }
+
   private async blank(session: Session): Promise<string> {
-    const opened = await session.engine.tabs.open({ owner: session.owner });
+    const opened = await this.openTab(session);
     session.tab = opened.tab;
     if (session.launch.headed) await session.engine.chrome.browser?.contexts()[0]?.pages()[0]?.close();
     await this.resize(session);
@@ -483,7 +499,7 @@ export class Sessions {
 
       case "tab list": return { tabs: (await tabs.list({ owner: session.owner })).tabs.map(({ tab: id, title, url }, index) => ({ index, title, url, active: id === session.tab })) };
       case "tab new": {
-        const opened = await tabs.open({ owner: session.owner, ...(command.url ? { url: String(command.url) } : {}) });
+        const opened = await this.openTab(session, command.url);
         session.tab = opened.tab;
         await this.resize(session);
         return where(opened);
@@ -607,7 +623,11 @@ function isJson(text = ""): boolean {
 
 function writePrivate(path: string, data: unknown): void {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const part = `${path}.${process.pid}.part`;
-  writeFileSync(part, JSON.stringify(data, null, 2), { mode: 0o600 });
-  renameSync(part, path);
+  const part = `${path}.${randomUUID()}.part`;
+  try {
+    writeFileSync(part, JSON.stringify(data, null, 2), { mode: 0o600, flag: "wx" });
+    renameSync(part, path);
+  } finally {
+    rmSync(part, { force: true });
+  }
 }

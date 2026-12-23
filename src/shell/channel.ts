@@ -9,6 +9,7 @@ export type Reply = { data: Record<string, unknown>; notes: string[] } | { error
 
 export const homeDir = () => process.env.AGENT_HANDS_BROWSER_DIR || join(homedir(), ".agent-hands");
 export const socketPath = () => process.platform === "win32" ? `\\\\.\\pipe\\z-agent-browser-${homeDir().replace(/[^\w]/g, "-")}` : join(homeDir(), "browser.sock");
+export const lockPath = () => join(homeDir(), "browser.lock");
 export const logPath = () => join(homeDir(), "browser.log");
 
 export const sendLine = (socket: Socket, message: Greeting | Request | Reply) => socket.write(`${JSON.stringify(message)}\n`);

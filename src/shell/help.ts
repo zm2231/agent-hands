@@ -92,7 +92,7 @@ export const COMMANDS: Record<string, CommandSpec> = {
   "tab close": { usage: "tab close [n]", about: "Close a tab", group: TABS, max: 1 },
   "tab switch": { usage: "tab <n>", about: "Switch to a tab", group: TABS, min: 1 },
   start: { usage: "start [--stealth] [--headed] [--persist]", about: "Start the session, or start it over with other options", group: TABS },
-  status: { usage: "status", about: "Say whether the session is open", group: TABS },
+  status: { usage: "status", about: "Say whether the session is open, also while a command runs", group: TABS },
   session: { usage: "session", about: "Print the session's name", group: TABS },
   "session list": { usage: "session list", about: "List the open sessions", group: TABS },
   close: { usage: "close [--all]", about: "Close the session. The browser ends with the last one", group: TABS, flags: { "--all": "switch" } },

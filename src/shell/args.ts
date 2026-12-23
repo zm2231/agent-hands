@@ -116,7 +116,9 @@ export function parseArgs(argv: string[], env: NodeJS.ProcessEnv, cwd: string): 
   const session = given("--session", "AGENT_BROWSER_SESSION") ?? "default";
   if (!/^[\w.@+-]{1,100}$/.test(session) || /^\.+$/.test(session)) throw new UsageError(`"${session}" cannot be a session name: use letters, digits, - _ . @ or +, at most 100.`);
   const headers = values.has("--headers") ? headersOf(values.get("--headers")!, "--headers") : undefined;
-  const command = commandOf(rest, { full: switches.has("full"), headers, pathOf });
+  if (headers && !["open", "goto", "navigate"].includes(rest[0])) throw new UsageError("--headers goes with open. For every request to every site, use set headers '<json>'.");
+  if (switches.has("full") && rest[0] !== "screenshot") throw new UsageError("--full goes with screenshot.");
+  const command = commandOf(rest, { full: switches.has("full"), literal, headers, pathOf });
   return { kind: "run", json: switches.has("json"), session, launch, command };
 }
 
@@ -145,7 +147,7 @@ function webAddress(text: string): string {
   return `${local ? "http" : "https"}://${text}`;
 }
 
-function commandOf(words: string[], given: { full: boolean; headers?: Record<string, string>; pathOf: (path: string) => string }): Command {
+function commandOf(words: string[], given: { full: boolean; literal: boolean; headers?: Record<string, string>; pathOf: (path: string) => string }): Command {
   let name = ALIASES.get(words[0]) ?? words[0];
   let args = words.slice(1);
   if (REFUSED_COMMANDS.has(name)) throw refused(`"${name}"`, REFUSED_COMMANDS.get(name)!);
@@ -172,9 +174,13 @@ function commandOf(words: string[], given: { full: boolean; headers?: Record<str
     const [, flag, inline] = /^(--?[A-Za-z][A-Za-z-]*)(?:=([^]*))?$/.exec(args[i]) ?? [];
     const key = flag ? spec.short?.[flag] ?? flag : undefined;
     const takes = key ? spec.flags?.[key] : undefined;
-    if (!key || (takes === undefined && TAKES_TEXT.has(name))) plain.push(args[i]);
+    const isText = takes === undefined && TAKES_TEXT.has(name) && i > 0;
+    if (!key || isText || (name === "eval" && takes === undefined)) plain.push(args[i]);
     else if (takes === undefined) throw refused(`${flag} on "${name}"`, `Usage: z-agent-browser ${spec.usage}`);
-    else if (takes === "switch") flags.set(key, true);
+    else if (takes === "switch") {
+      if (inline !== undefined) throw new UsageError(`${flag} takes no value. Usage: z-agent-browser ${spec.usage}`);
+      flags.set(key, true);
+    }
     else {
       const value = inline ?? args[++i];
       if (value === undefined) throw new UsageError(`${flag} needs a value. Usage: z-agent-browser ${spec.usage}`);
@@ -182,6 +188,9 @@ function commandOf(words: string[], given: { full: boolean; headers?: Record<str
     }
   }
   if (plain.length < (spec.min ?? 0) || (plain.length > (spec.max ?? spec.min ?? 0))) throw usage();
+  const text = plain.slice(name === "eval" ? 0 : 1);
+  const stray = TAKES_TEXT.has(name) && text.length > 1 && !given.literal ? text.find((word) => /^--[a-z]/i.test(word)) : undefined;
+  if (stray) throw new UsageError(`${stray} is not an option of ${name}. If it is part of the text, put the whole text in quotes.`);
   const flag = (key: string) => { const value = flags.get(key); return typeof value === "string" ? value : undefined; };
   const numeric = (text: string | undefined) => {
     if (text === undefined || text.trim() === "" || !Number.isFinite(Number(text))) throw usage();
@@ -210,9 +219,15 @@ function commandOf(words: string[], given: { full: boolean; headers?: Record<str
       const timeout = flags.has("--timeout") ? { timeoutMs: numeric(flag("--timeout")) } : {};
       if (kinds[0] === "--load") return { name, load: oneOf(flag("--load"), ["load", "domcontentloaded", "networkidle"], usage), ...timeout };
       if (kinds[0]) return { name, [kinds[0].slice(2)]: flag(kinds[0]), ...timeout };
+      if (/^\d+$/.test(first ?? "") && flags.has("--timeout")) throw usage();
       return /^\d+$/.test(first) ? { name, ms: Number(first) } : { name, ...target(), ...timeout };
     }
-    case "screenshot": return { name, full: given.full, ...(plain.length === 2 ? { target: targetOf(first) } : {}), ...(plain.length > 0 ? { path: given.pathOf(plain.at(-1)!) } : {}) };
+    case "screenshot": {
+      const part = plain.length === 2 || "ref" in targetOf(first ?? "") ? { target: targetOf(first) } : undefined;
+      if (part && given.full) throw new UsageError("Give an element or --full, not both.");
+      const path = part ? second : first;
+      return { name, full: given.full, ...part, ...(path ? { path: given.pathOf(path) } : {}) };
+    }
     case "pdf": case "state save": case "state load": return { name, path: given.pathOf(first) };
     case "snapshot": return {
       name, interactive: flags.has("--interactive"), compact: flags.has("--compact"),
@@ -226,8 +241,9 @@ function commandOf(words: string[], given: { full: boolean; headers?: Record<str
     case "network route": return { name, url: first, abort: flags.has("--abort"), ...(flags.has("--body") ? { body: flag("--body") } : {}), ...(flags.has("--status") ? { status: numeric(flag("--status")) } : {}), ...(flags.has("--content-type") ? { contentType: flag("--content-type") } : {}) };
     case "network unroute": return { name, url: first };
     case "network requests": return { name, clear: flags.has("--clear"), filter: flag("--filter") };
-    case "cookies set": return {
-      name, cookie: {
+    case "cookies set":
+      if ((flags.has("--path") && !flags.has("--domain")) || (flags.has("--url") && flags.has("--domain"))) throw new UsageError("Name the cookie's site with --url, or with --domain and --path.");
+      return { name, cookie: {
         name: first, value: second,
         ...(flags.has("--url") ? { url: flag("--url") } : {}),
         ...(flags.has("--domain") ? { domain: flag("--domain"), path: flag("--path") ?? "/" } : {}),
@@ -235,18 +251,20 @@ function commandOf(words: string[], given: { full: boolean; headers?: Record<str
         ...(flags.has("--http-only") ? { httpOnly: true } : {}),
         ...(flags.has("--secure") ? { secure: true } : {}),
         ...(flags.has("--same-site") ? { sameSite: oneOf(flag("--same-site"), ["Strict", "Lax", "None"], usage) } : {}),
-      },
-    };
+      } };
     case "storage local": case "storage session": {
       const [op, key, value] = ["get", "set", "clear"].includes(first) ? plain : ["get", first];
-      if ((op === "set" && value === undefined) || (op === "clear" && key !== undefined)) throw usage();
+      if (plain.length > (["get", "set", "clear"].includes(first) ? { get: 2, set: 3, clear: 1 }[op as "get"] : 1) || (op === "set" && value === undefined)) throw usage();
       return { name: "storage", area: name.slice(8), op, key, value };
     }
     case "set viewport": return { name, width: numeric(first), height: numeric(second) };
     case "set headers": return { name, headers: headersOf(first, "set headers") };
     case "set offline": return { name, offline: oneOf(first ?? "on", ["on", "off", "true", "false"], usage)!.match(/on|true/) !== null };
     case "set geo": return { name, latitude: numeric(first), longitude: numeric(second) };
-    case "set media": return { name, dark: plain.includes("dark"), light: plain.includes("light"), reducedMotion: plain.includes("reduced-motion") };
+    case "set media":
+      for (const word of plain) oneOf(word, ["dark", "light", "reduced-motion"], usage);
+      if (new Set(plain).size < plain.length || (plain.includes("dark") && plain.includes("light"))) throw usage();
+      return { name, dark: plain.includes("dark"), light: plain.includes("light"), reducedMotion: plain.includes("reduced-motion") };
     case "mouse move": return { name, x: numeric(first), y: numeric(second) };
     case "mouse down": case "mouse up": return { name, button: oneOf(first ?? "left", ["left", "right", "middle"], usage) };
     case "mouse wheel": return { name, dy: numeric(first ?? "100"), dx: numeric(second ?? "0") };
