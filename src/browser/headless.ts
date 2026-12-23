@@ -14,7 +14,7 @@ import { fitLines, renderSnapshot } from "./snapshot.js";
 const IDLE_MS = 30 * 60_000;
 const WHOLE_RESULT_BYTES = 64 << 20;
 const LINE_CHARS = 2_000;
-const RESULT_CHARS = 1_000;
+const ECHO_CHARS = 300;
 const NAME = /^[a-z][a-z0-9_-]{0,31}$/i;
 const RESERVED = new Set(["user", "chrome", "default"]);
 
@@ -32,7 +32,7 @@ export function parseHeadlessRef(refId: unknown): { name: string; tab: string } 
   return cut > 0 ? { name: refId.slice(0, cut), tab: refId.slice(cut + 1) } : null;
 }
 
-function checkName(name: string): void {
+export function checkName(name: string): void {
   if (RESERVED.has(name.toLowerCase())) throw new Error(`browser "${name}" is reserved. Leave browser out to use the user's Chrome, or pick another name for a headless one.`);
   if (!NAME.test(name)) throw new Error("browser must be a name such as qa: a letter, then up to 31 letters, digits, - or _.");
 }
@@ -43,9 +43,14 @@ function playwrightKey(key: string): string {
   return [...held, def.key === " " ? "Space" : def.key].join("+");
 }
 
+function brief(value: unknown): string {
+  const text = String(value);
+  return text.length > ECHO_CHARS ? `${text.slice(0, ECHO_CHARS)}…` : text;
+}
+
 function named(fields: Fields): string {
-  if (fields.ref) return String(fields.ref);
-  if (fields.selector) return String(fields.selector);
+  if (fields.ref) return brief(fields.ref);
+  if (fields.selector) return brief(fields.selector);
   return fields.x !== undefined ? `at ${fields.x}, ${fields.y}` : "the focused element";
 }
 
@@ -206,7 +211,7 @@ export class HeadlessBrowsers {
   }
 
   private landed(name: string, state: Landed, result: string): Record<string, unknown> {
-    return this.answer(name, state, { result: result.length > RESULT_CHARS ? `${result.slice(0, RESULT_CHARS)}…` : result, ...this.arrival(name, state) });
+    return this.answer(name, state, { result, ...this.arrival(name, state) });
   }
 
   private async act(tabs: Tabs, name: string, action: Omit<Action, "owner">, done: string): Promise<Result> {
@@ -241,11 +246,11 @@ export class HeadlessBrowsers {
         if (typeof text !== "string") throw new Error("type requires text.");
         return this.act(tabs, name, { tab, kind: "type", ...part, text }, `Typed ${text.length} characters into ${named(fields)}`);
       case "press_key":
-        return this.act(tabs, name, { tab, kind: "press", ...part, key: playwrightKey(String(fields.key ?? "")) }, `Pressed ${fields.key}`);
+        return this.act(tabs, name, { tab, kind: "press", ...part, key: playwrightKey(String(fields.key ?? "")) }, `Pressed ${brief(fields.key)}`);
       case "select":
         return this.act(tabs, name, { tab, kind: "select", ...part, values: fields.values as string[] }, `Selected in ${named(fields)}`);
       case "drag":
-        return this.act(tabs, name, { tab, kind: "drag", ...part, target: fields.target as string }, `Dragged ${named(fields)} to ${fields.target}`);
+        return this.act(tabs, name, { tab, kind: "drag", ...part, target: fields.target as string }, `Dragged ${named(fields)} to ${brief(fields.target)}`);
       case "upload":
         return this.act(tabs, name, { tab, kind: "upload", ...part, files: fields.files as string[] }, `Set files on ${named(fields)}`);
       case "scroll": {
@@ -254,7 +259,7 @@ export class HeadlessBrowsers {
       }
       case "navigate": {
         const state = await tabs.navigate({ ...at, url: String(fields.url ?? "") });
-        return this.landed(name, state, `Navigated to ${fields.url}`);
+        return this.landed(name, state, `Navigated to ${brief(fields.url)}`);
       }
       case "wait": {
         const state = await tabs.wait({

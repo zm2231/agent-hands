@@ -29,6 +29,8 @@ beforeAll(async () => {
     if (request.url === "/opener") return void response.end("<title>Opener</title><script>window.open('/next')</script>");
     if (request.url === "/asks") return void response.end("<title>Asks</title><script>window.open('/next'); fetch('/never'); setTimeout(() => alert('Hi'), 500)</script>");
     if (request.url === "/asks-first") return void response.end("<title>Asks</title><script>window.open('/next'); alert('Hi')</script>");
+    if (request.url === "/closer") return void response.end("<title>Closer</title><script>window.open('/closes')</script>");
+    if (request.url === "/closes") return void response.end(`<title>Closes</title><button onclick="window.close()">Close</button>`);
     if (request.url === "/many") return void response.end(`<title>Many</title><script>for (let n = 0; n < 30; n++) window.open('/next?' + n + 'x'.repeat(6000))</script>${"<p>a line of text that fills the answer</p>".repeat(900)}`);
     if (request.url?.startsWith("/next?")) return void response.end("<title>Next</title>");
     if (request.url === "/tabs") return void response.end(`<title>Tabs</title><a href="/next" target="_blank">New tab</a>`);
@@ -189,7 +191,7 @@ describe("named headless browsers", () => {
   }, 60_000);
 
   it("names opened tabs beside a dialog, and keeps many of them within the answer's limit", async () => {
-    const { ok, close } = await connect();
+    const { ok, fail, close } = await connect();
     const asks = JSON.parse(await ok({ action: "open", browser: "qa", url: `${base}/asks` }));
     expect(asks).toMatchObject({ dialog: { message: "Hi" }, opened: [{ ref_id: expect.stringMatching(/^qa\/t/), url: `${base}/next` }] });
     const first = JSON.parse(await ok({ action: "open", browser: "first", url: `${base}/asks-first` }));
@@ -211,6 +213,19 @@ describe("named headless browsers", () => {
     }
     expect(answers).toBeGreaterThan(1);
     expect(listed.size).toBe(31);
+    const closes = (await ok({ action: "open", browser: "many", url: `${base}/closer` })).match(/^opened: (\S+)/m)![1];
+    const closed = await ok({ action: "click", ref_id: closes, selector: `button${" ".repeat(60_000)}` });
+    expect(JSON.parse(closed).closed).toBe(true);
+    expect(closed.length).toBeLessThan(1_000);
+    const name = "x".repeat(60_000);
+    for (const args of [{ action: "start", browser: name }, { action: "tabs", browser: name }, { action: "stop", browser: name }, { action: "open", ref_id: `${name}/t1` }]) {
+      expect((await fail(args)).length).toBeLessThan(1_000);
+    }
+    expect((await fail({ action: "open", ref_id: `many/${name}` })).length).toBeLessThan(1_000);
+    expect((await fail({ action: "click", ref_id: [...listed][0], ref: name })).length).toBeLessThan(1_000);
+    expect((await fail({ action: "wait", ref_id: [...listed][0], selector: `#${name}`, timeout_ms: 100 })).length).toBeLessThan(5_000);
+    expect((await fail({ action: "evaluate", ref_id: [...listed][0], expression: `throw new Error("${name}")` })).length).toBeLessThan(5_000);
+    expect((await fail({ action: "navigate", ref_id: [...listed][0], url: `nowhere:${name}` })).length).toBeLessThan(5_000);
     const long = await ok({ action: "navigate", ref_id: [...listed][0], url: `data:text/html,${"x".repeat(60_000)}` });
     expect(Buffer.byteLength(long)).toBeLessThanOrEqual(38_000);
     await close();

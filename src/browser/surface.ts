@@ -10,7 +10,7 @@ import type { CDPClient } from "./cdp/types.js";
 import { TabBridge } from "./tab-bridge.js";
 import { renderSnapshot, takeSnapshot } from "./snapshot.js";
 import { storedResult, readResult, discardResult } from "./artifacts.js";
-import { HEADLESS_HINT, HeadlessBrowsers, parseHeadlessRef } from "./headless.js";
+import { checkName, HEADLESS_HINT, HeadlessBrowsers, parseHeadlessRef } from "./headless.js";
 import {
   clickAction, typeAction, pressKeyAction, parseKey, closeTabAction, screenshotAction, navigateAction,
   evaluateAction, htmlAction, networkAction, rawAction,
@@ -350,6 +350,7 @@ function fitTabs(all: Array<Record<string, unknown>>, from: unknown, more: Recor
 async function handleHeadless(action: string, fields: Record<string, unknown>): Promise<Record<string, unknown> | string> {
   const { browser, ref_id: refId } = fields as { browser?: string; ref_id?: string };
   if (browser !== undefined && refId !== undefined) throw new Error("Give browser or ref_id, not both: a ref_id already says which browser it is in.");
+  checkName(browser ?? parseHeadlessRef(refId)!.name);
   if (browser === undefined) {
     if (action === "open" && fields.url) throw new Error("To open a url in this tab use navigate. To open another tab use open with browser and url.");
     return headless.run(action, refId!, fields);
