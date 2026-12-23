@@ -607,7 +607,7 @@ export class Tabs {
   }
 
   async stoppable(tab) {
-    await tab.attached;
+    await within(tab.attached, BLOCKED_MS, 'not attached').catch(() => {});
     if (!tab.session) throw failure('action_failed', 'Chrome did not attach to this tab, so a script stuck in it could not be stopped; open its URL in a new tab to run one');
   }
 
@@ -616,9 +616,10 @@ export class Tabs {
   // does that through a session opened before the loop began.
   async unblock(tab) {
     if (tab.gone || tab.dialog) return false;
+    const { dialogs } = tab;
     const send = (method, params) => within(tab.session.send(method, params), BLOCKED_MS, 'busy');
     const blocked = await send('Runtime.evaluate', { expression: '1' }).then(() => false, error => error.code === 'timeout');
-    if (!blocked || tab.gone || tab.dialog) return false;
+    if (!blocked || tab.gone || tab.dialogs !== dialogs) return false;
     return send('Runtime.terminateExecution').then(() => true, () => false);
   }
 
@@ -635,7 +636,7 @@ export class Tabs {
       }
       const { dialogs } = tab;
       await within(work, timeout, 'running').catch(() => {});
-      if (!done && !tab.dialog && tab.dialogs === dialogs && (await this.unblock(tab) || !tab.dialog)) return;
+      if (!done && !tab.dialog && tab.dialogs === dialogs && (await this.unblock(tab) || tab.dialogs === dialogs)) return;
     }
   }
 

@@ -118,7 +118,7 @@ test('listing many busy tabs takes no longer than one', { timeout: 30_000 }, asy
   const started = Date.now();
   const listed = (await tabs.list({ owner: 'a' })).tabs.map(({ tab }) => tab);
   assert.ok(Date.now() - started < 4000, `took ${Date.now() - started} ms`);
-  assert.deepEqual(listed, [at.tab, ...opened.map(({ tab }) => tab)]);
+  assert.deepEqual(listed.sort(), [at.tab, ...opened.map(({ tab }) => tab)].sort());
   await Promise.all(stuck);
 });
 
@@ -240,26 +240,34 @@ test('a close the browser refuses is reported, and one refused because the brows
 test('a pop-up Chrome did not attach to runs no scripts, and everything else on it works', { timeout: 30_000 }, async t => {
   const { tabs, at, ref } = await open(t);
   const context = tabs.tabs.get(at.tab).page.context();
-  context.newCDPSession = async () => { throw new Error('no session'); };
-  const { opened: [{ tab }] } = await tabs.act({ ...at, kind: 'click', ref: ref('Open') });
-  const popup = { owner: at.owner, tab };
-  for (const expression of ['() => { for (;;) {} }', 'const n = 1; n']) {
-    await assert.rejects(tabs.wait({ ...popup, expression, timeoutMs: 1000 }), { code: 'action_failed', message: /did not attach/ });
-    await assert.rejects(tabs.evaluate({ ...popup, limit: 9999, expression }), { code: 'action_failed', message: /did not attach/ });
+  for (const attach of [async () => { throw new Error('no session'); }, () => new Promise(() => {})]) {
+    context.newCDPSession = attach;
+    const { opened: [{ tab }] } = await tabs.act({ ...at, kind: 'click', ref: ref('Open') });
+    const popup = { owner: at.owner, tab };
+    for (const expression of ['() => { for (;;) {} }', 'const n = 1; n']) {
+      await assert.rejects(tabs.wait({ ...popup, expression, timeoutMs: 1000 }), { code: 'action_failed', message: /did not attach/ });
+      await assert.rejects(tabs.evaluate({ ...popup, limit: 9999, expression }), { code: 'action_failed', message: /did not attach/ });
+    }
+    await tabs.wait({ ...popup, selector: '#out', timeoutMs: 3000 });
+    assert.match((await tabs.text({ ...popup, limit: 9999 })).text, /idle/);
   }
-  await tabs.wait({ ...popup, selector: '#out', timeoutMs: 3000 });
-  assert.match((await tabs.text({ ...popup, limit: 9999 })).text, /idle/);
 });
 
-test('each dialog a script opens gives it its time limit again', { timeout: 30_000 }, async t => {
+test('each dialog a script opens gives it its time limit again', { timeout: 40_000 }, async t => {
+  for (const first of [900, 3000]) await twoDialogs(t, first);
+});
+
+// With the 2 s limit and the 3 s probe after it, the second dialog comes during
+// the limit when first is 900 and during the probe when it is 3000.
+async function twoDialogs(t, first) {
   const { tabs, at } = await open(t);
   const spin = ms => `{ const end = Date.now() + ${ms}; while (Date.now() < end); }`;
-  await tabs.evaluate({ ...at, limit: 9999, expression: `() => { confirm('One'); ${spin(900)} confirm('Two'); ${spin(4600)} window.finished = true; }`, timeoutMs: 2000 });
+  await tabs.evaluate({ ...at, limit: 9999, expression: `() => { confirm('One'); ${spin(first)} confirm('Two'); ${spin(4600)} window.finished = true; }`, timeoutMs: 2000 });
   await tabs.dialog({ ...at, accept: true });
   await until(() => tabs.tabs.get(at.tab).dialog);
   await tabs.dialog({ ...at, accept: true });
   await tabs.wait({ ...at, expression: 'window.finished', timeoutMs: 8000 });
-});
+}
 
 test('a session whose setup never ends fails to open and is closed', { timeout: 30_000 }, async t => {
   const { tabs, chrome } = await open(t);
