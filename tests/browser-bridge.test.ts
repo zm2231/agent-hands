@@ -142,6 +142,21 @@ describe("the bridge between the engine and the user's Chrome", () => {
     expect(asked).toHaveLength(before);
   });
 
+  it("reads and sets the browser's cookies through a claimed tab, and won't clear them all", async () => {
+    const { call, asked } = await connect((message, reply) => {
+      if (!message.method?.startsWith("Storage.")) return;
+      reply({ id: message.id, ok: true, result: { cookies: [{ name: "a" }] } });
+      return true;
+    });
+    expect((await call("Storage.getCookies")).error.message).toContain("Claim a tab");
+    await call("Target.createTarget");
+    expect((await call("Storage.getCookies", { browserContextId: "x" })).result).toEqual({ cookies: [{ name: "a" }] });
+    expect(asked.at(-1)).toMatchObject({ sessionId: "s7", method: "Storage.getCookies", params: {} });
+    await call("Storage.setCookies", { cookies: [{ name: "b" }] });
+    expect(asked.at(-1)).toMatchObject({ method: "Storage.setCookies", params: { cookies: [{ name: "b" }] } });
+    expect((await call("Storage.clearCookies")).error.message).toContain("sign the user out");
+  });
+
   it("names the user's real browser", async () => {
     const { call } = await connect(() => {});
     expect((await call("Browser.getVersion")).result).toMatchObject({ product: "Chrome/143.0.0.0", userAgent });
@@ -168,7 +183,7 @@ describe("the bridge between the engine and the user's Chrome", () => {
       reply({ id: message.id, ok: false, error: { message: "Unknown or detached browser session." } });
       return true;
     });
-    expect((await call("Storage.getCookies")).error.message).toBe("Storage.getCookies is not available for the whole browser in the user's Chrome.");
+    expect((await call("Browser.close")).error.message).toBe("Browser.close is not available for the whole browser in the user's Chrome.");
     expect((await call("Target.closeTarget", { targetId: "elsewhere" })).error.message).toBe("No claimed tab has the target elsewhere.");
     expect((await call("Page.enable", {}, "gone")).error.message).toBe("Unknown or detached browser session.");
   });

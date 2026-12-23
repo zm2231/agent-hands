@@ -51,7 +51,7 @@ async function load() {
     await settle();
     return posted.find((reply) => reply.id === mine)!;
   };
-  return { chrome, tabs, did, posted, ask, expire };
+  return { chrome, tabs, did, posted, ask, expire, port };
 }
 
 describe("the extension's bridge messages", () => {
@@ -180,6 +180,15 @@ describe("the extension's bridge messages", () => {
     expect(did.at(-1)).toBe("attach 2");
     expect(await ask("a", { kind: "control", op: "attach", tabId: 2 })).toMatchObject({ ok: false });
     await Promise.all([first, second]);
+  });
+
+  it("lets go of every tab as soon as the native host is gone", async () => {
+    const { ask, did, port } = page;
+    await ask("a", { kind: "control", op: "attach", tabId: 1 });
+    await ask("a", { kind: "control", op: "attach", tabId: 2, frames: true });
+    port.onDisconnect.fire();
+    await settle();
+    expect(did.slice(-2).sort()).toEqual(["detach 1", "detach 2"]);
   });
 
   it("closes a tab created for a controller that has left, and leaves no claim on it", async () => {

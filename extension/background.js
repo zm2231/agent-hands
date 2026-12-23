@@ -31,12 +31,11 @@ function send(message) {
   nativePort?.postMessage(message);
 }
 
-async function closeBrowserSession() {
+function releaseAll() {
   const tabs = new Set([...tabOwners.keys(), ...[...sessions.values()].map(({ tabId }) => tabId)]);
   for (const claim of creating) claim.left = true;
   sessions.clear();
-  await Promise.all([...tabs].map(release));
-  await chrome.offscreen.closeDocument().catch(() => {});
+  for (const tabId of tabs) void release(tabId);
 }
 
 function nativeConnected() {
@@ -66,11 +65,12 @@ function connectNative() {
     chrome.runtime.lastError?.message;
     if (nativePort !== port) return;
     nativePort = undefined;
+    releaseAll();
     clearTimeout(stableTimer);
     stableTimer = undefined;
     nativeAttempts += 1;
     if (nativeAttempts >= MAX_NATIVE_ATTEMPTS) {
-      void closeBrowserSession();
+      void chrome.offscreen.closeDocument().catch(() => {});
       chrome.alarms.create(RECONNECT_ALARM, { periodInMinutes: 1 });
       return;
     }

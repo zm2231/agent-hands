@@ -205,6 +205,15 @@ export class Bridge {
         const { targetId } = await this.ask({ kind: "control", op: "createTarget", url: String(params.url ?? "about:blank"), background: true });
         return { targetId: (await this.attach(Number(targetId), { created: true })).info.targetId };
       }
+      case "Storage.getCookies":
+      case "Storage.setCookies": {
+        const tab = this.tabs.values().next().value;
+        if (!tab) throw new Error("Claim a tab before using the browser's cookies.");
+        const { browserContextId, ...rest } = params;
+        return this.ask({ kind: "cdp", sessionId: tab.sessionId, method, params: rest });
+      }
+      case "Storage.clearCookies":
+        throw new Error("Clearing every cookie would sign the user out of all their sites. Delete single cookies with Network.deleteCookies, or use a private browser.");
       case "Target.closeTarget":
         await this.ask({ kind: "control", op: "closeTab", tabId: target().tabId });
         return { success: true };
