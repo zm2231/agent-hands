@@ -11,6 +11,7 @@ import { TabBridge } from "./tab-bridge.js";
 import { renderSnapshot, takeSnapshot } from "./snapshot.js";
 import { storedResult, readResult, discardResult } from "./artifacts.js";
 import { prepareSteps, renderSteps, runSteps, type Perform, type StepResult, type StepRun } from "./batch.js";
+import { sanitizeError } from "../kernel/sanitize.js";
 import { validateArgs } from "../kernel/validate.js";
 import { checkName, HEADLESS_HINT, HeadlessBrowsers, parseHeadlessRef } from "./headless.js";
 import {
@@ -602,7 +603,10 @@ async function handleBatch(args: Record<string, unknown>, schema: Record<string,
   const held = inHeadless
     ? headless.batch(refId !== undefined ? { refId } : { name: browser!, fields }, work, signal)
     : holdUserTab(refId, String(fields.url), signal, work);
-  const outOfTime = await untilAborted(held, signal);
+  const outOfTime = await untilAborted(held.catch((error) => {
+    if (begun || signal?.aborted) throw error;
+    runs.push({ action: steps[0].action, result: sanitizeError(errorMessage(error)), failed: true });
+  }), signal);
   const shown = [...runs];
   return {
     text: await renderSteps(tab, steps, shown, outOfTime, begun),

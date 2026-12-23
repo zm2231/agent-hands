@@ -122,6 +122,17 @@ describe("in the user's Chrome", () => {
     expect(sent).not.toContain("Runtime.evaluate");
   });
 
+  it("says that opening the tab failed and nothing else ran", async () => {
+    const client = createFakeCDP();
+    const send = client.send.bind(client);
+    client.send = async (method, params, sessionId) => {
+      if (method === "Target.createTarget") throw new Error("Chrome refused");
+      return send(method, params, sessionId);
+    };
+    await ensureRoot(async () => ({ client, extensionConnection: null }));
+    expect(await direct({ steps: openThenEvaluate })).toEqual({ text: "result: 0 of 2 steps done; failed: step 1 (open); 1 not run\n--- step 1: open FAILED\nChrome refused", failed: true });
+  });
+
   it("runs neither a batch nor a single action whose time ran out in the tab's queue", async () => {
     const { sent, release } = await recorded("Runtime.evaluate");
     const evaluate = { action: "evaluate", expression: "1" };
@@ -221,7 +232,8 @@ describe("in a headless browser", { timeout: 60_000 }, () => {
   });
 
   it("closes the tab it could not open, and reports a tab that is gone", async () => {
-    expect(await client.failBatch({ browser: "bad", steps: [{ action: "open", url: "http://127.0.0.1:1" }, { action: "text" }] })).toContain("ERR_");
+    expect(await client.failBatch({ browser: "bad", continue_on_error: true, steps: [{ action: "open", url: "http://127.0.0.1:1" }, { action: "text" }] }))
+      .toMatch(/^result: 0 of 2 steps done; failed: step 1 \(open\); 1 not run\n--- step 1: open FAILED\n.*ERR_/);
     expect(await client.fail({ action: "tabs", browser: "bad" })).toContain('"bad"');
     expect(await client.failBatch({ ref_id: "whole/t1", steps: [{ action: "text" }] })).toContain("0 of 1 steps done");
   });
