@@ -512,10 +512,10 @@ export class Tabs {
   // does that through a session opened before the loop began.
   async unblock(tab) {
     if (tab.gone || tab.dialog) return false;
-    const answers = () => within(tab.session.send('Runtime.evaluate', { expression: '1' }), BLOCKED_MS, 'busy').then(() => true, () => false);
-    if (await answers() || tab.gone || tab.dialog) return false;
-    await within(tab.session.send('Runtime.terminateExecution'), BLOCKED_MS, 'busy').catch(() => {});
-    return true;
+    const send = (method, params) => within(tab.session.send(method, params), BLOCKED_MS, 'busy');
+    const blocked = await send('Runtime.evaluate', { expression: '1' }).then(() => false, error => error.code === 'timeout');
+    if (!blocked || tab.gone || tab.dialog) return false;
+    return send('Runtime.terminateExecution').then(() => true, () => false);
   }
 
   async evaluate(params) {

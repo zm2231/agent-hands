@@ -196,3 +196,32 @@ test('every paged result fits the smallest limit, even with a long title and URL
   }
   assert.equal((await fail('text', { limit: SMALLEST - 1 })).code, 'invalid');
 });
+
+test('a script is reported as stopped only when Chrome confirms it', async t => {
+  const { host, fail } = await open(t, { '/': '<title>Slow</title>' });
+  const [{ session }] = host.tabs.tabs.values();
+  const send = session.send.bind(session);
+  const slow = { expression: 'new Promise(() => {})', timeoutMs: 50 };
+  const sent = [];
+  const answer = replies => {
+    session.send = (method, params) => {
+      sent.push(method);
+      return replies[method]?.() ?? send(method, params);
+    };
+  };
+  const detached = () => Promise.reject(new Error('session detached'));
+  const silent = () => new Promise(() => {});
+
+  answer({ 'Runtime.evaluate': detached });
+  assert.match((await fail('evaluate', slow)).message, /may still be running/);
+  assert.ok(!sent.includes('Runtime.terminateExecution'));
+
+  answer({ 'Runtime.evaluate': silent, 'Runtime.terminateExecution': detached });
+  assert.match((await fail('evaluate', slow)).message, /may still be running/);
+
+  answer({ 'Runtime.evaluate': silent, 'Runtime.terminateExecution': silent });
+  assert.match((await fail('evaluate', slow)).message, /may still be running/);
+
+  answer({ 'Runtime.evaluate': silent, 'Runtime.terminateExecution': () => Promise.resolve({}) });
+  assert.match((await fail('evaluate', slow)).message, /stopped partway/);
+});
