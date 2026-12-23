@@ -8,12 +8,13 @@
   ],
   "main": "dist/index.js",
   "bin": {
-    "agent-hands": "dist/index.js"
+    "agent-hands": "dist/index.js",
+    "z-agent-browser": "dist/shell/main.js"
   },
   "scripts": {
     "build": "tsc",
     "start": "node dist/index.js",
-    "test": "node --experimental-vm-modules node_modules/.bin/vitest run",
+    "test": "node --experimental-vm-modules node_modules/.bin/vitest run --exclude tests/shell-command.test.ts && node --experimental-vm-modules node_modules/.bin/vitest run tests/shell-command.test.ts",
     "test:watch": "node --experimental-vm-modules node_modules/.bin/vitest",
     "prepublishOnly": "npm run build",
     "test:tabs": "npm test --workspace @zmerchant/browser-tabs"

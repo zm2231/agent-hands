@@ -20,6 +20,8 @@ await tabs.act({ owner: 'agent-1', tab, kind: 'click', ref: 'e6' });
 - Tabs that a page opens belong to the same owner, and `opened` in the result of the action names them.
 - `console` returns the last 500 console messages and uncaught errors. Chrome logs most failed requests there too.
 - Results over `limit` bytes are cut, and `file` holds the whole result.
-- A dialog is never answered for you. Results carry `dialog` until you call `dialog`.
+- A dialog is not answered for you. Results carry `dialog` until you call `dialog`. To answer some at once, give `Tabs` an `answer(owner, { type, message })` that returns `{ accept, text }` for those.
+- `use({ owner, tab, refs }, async (page, element) => …)` runs your own Playwright code on a tab, with the same handling of refs, dialogs and new tabs as `act`.
+- `context(owner)` gives the Playwright options of an owner's context, and `prepare(owner, context)` runs before its first tab opens.
 
-`Chrome` runs the installed Google Chrome and ends with your process, even when that crashes. It needs macOS or Linux. To use another browser, pass any object with `browser` and `launch()`, and call `tabs.forget()` when it disconnects.
+`Chrome` runs the installed Google Chrome and ends with your process, even when that crashes. It is headless unless you pass `headless: false`, and `args` adds Chrome flags. It needs macOS or Linux. To use another browser, pass any object with `browser` and `launch()`, and call `tabs.forget()` when it disconnects.

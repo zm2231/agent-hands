@@ -1,4 +1,4 @@
-import type { Browser as PlaywrightBrowser } from 'playwright-core';
+import type { Browser as PlaywrightBrowser, BrowserContext, BrowserContextOptions, Locator, Page } from 'playwright-core';
 
 export interface BrowserSource {
   readonly browser: PlaywrightBrowser | null;
@@ -57,27 +57,31 @@ export interface Action extends OwnedTab, Part {
   files?: string[];
 }
 
-/** Installed Google Chrome, headless with a temporary profile. It ends with this process, even when that crashes. */
+/** Installed Google Chrome with a temporary profile, headless unless `headless` is false. It ends with this process, even when that crashes. */
 export class Chrome implements BrowserSource {
   /** `dir` is a private folder this Chrome may create and remove. `disconnected` runs when Chrome stops by itself. */
-  constructor(options: { dir: string; executablePath?: string; disconnected?: () => void });
+  constructor(options: { dir: string; executablePath?: string; headless?: boolean; args?: string[]; disconnected?: () => void });
   readonly browser: PlaywrightBrowser | null;
   launch(): Promise<void>;
   close(): Promise<void>;
 }
 
 export class Tabs {
-  constructor(options: { browser: BrowserSource; output: Output });
+  /** `context` gives the Playwright options for an owner's context, and `prepare` runs on it before its first tab opens. A dialog `answer` returns a reply for is answered at once instead of staying open. */
+  constructor(options: { browser: BrowserSource; output: Output; context?: (owner: string) => BrowserContextOptions; prepare?: (owner: string, context: BrowserContext) => void | Promise<void>; answer?: (owner: string, dialog: { type: string; message: string }) => { accept: boolean; text?: string } | undefined });
   open(params: { owner: string; url?: string }): Promise<Landed>;
   navigate(params: OwnedTab & { url: string }): Promise<Landed>;
   snapshot(params: Limited & Part & { depth?: number; interactive?: boolean }): Promise<TabState & Paged & { snapshot?: string }>;
   text(params: Limited & Part & { scroll?: boolean }): Promise<TabState & Paged & { text?: string; loaded?: { complete: boolean; idle: boolean; scrollHeight: number } }>;
   links(params: Limited & Part): Promise<TabState & Paged & { links?: string }>;
-  evaluate(params: Limited & { expression: string; ref?: string; timeoutMs?: number }): Promise<TabState & Paged & { result?: string }>;
+  /** With `json`, `result` is JSON, so a string comes back quoted. For a value JSON has no form for, such as undefined or a function, it is the bare word `undefined`. */
+  evaluate(params: Limited & { expression: string; ref?: string; timeoutMs?: number; json?: boolean }): Promise<TabState & Paged & { result?: string }>;
   console(params: Limited & { errors?: boolean; clear?: boolean }): Promise<TabState & Paged & { console: string; entries: number; dropped?: number }>;
   screenshot(params: OwnedTab & Part & { fullPage?: boolean }): Promise<TabState & { file?: string; bytes?: number; width?: number; height?: number }>;
   scroll(params: OwnedTab & { to?: 'top' | 'bottom'; by?: number; ref?: string; idle?: boolean }): Promise<TabState & { moved?: boolean; inView?: boolean; scroller?: 'page' | 'element'; scrollTop?: number; scrollHeight?: number; clientHeight?: number; atEnd?: boolean; idle?: boolean }>;
   act(params: Action): Promise<Outcome>;
+  /** Runs `work` on the Playwright page with act's dialog and error handling. `refs` must still match. With `settle`, it returns once the page has settled. */
+  use<T>(params: OwnedTab & { refs?: string[]; settle?: boolean; timeoutMs?: number }, work: (page: Page, element: (ref: string) => Locator) => Promise<T>): Promise<Outcome & { value?: T }>;
   dismiss(params: OwnedTab): Promise<TabState & { dismissed?: boolean; by?: string; detail?: string; open?: number }>;
   wait(params: OwnedTab & { text?: string; ref?: string; selector?: string; expression?: string; url?: string; idle?: boolean; ms?: number; timeoutMs?: number }): Promise<TabState>;
   dialog(params: OwnedTab & { accept?: boolean; text?: string }): Promise<Outcome>;

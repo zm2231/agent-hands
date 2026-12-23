@@ -71,7 +71,7 @@ function linksIn(node) {
 
 export function interactiveLines(tree) {
   return tree.split('\n').flatMap(line => {
-    const match = /^\s*- ([a-z]+)\b.*\[ref=e\d+\]/.exec(line);
+    const match = /^\s*- ([a-z]+)\b.*\[ref=(?:f\d+)?e\d+\]/.exec(line);
     return match && INTERACTIVE.has(match[1]) ? [line.trim().replace(/:$/, '')] : [];
   }).join('\n');
 }
@@ -177,8 +177,19 @@ function shown(value) {
   }
 }
 
+function json(value) {
+  try {
+    return JSON.stringify(value, null, 2) ?? 'undefined';
+  } catch {
+    return JSON.stringify(shown(value));
+  }
+}
+
 export class Tabs {
-  constructor({ browser, output }) {
+  constructor({ browser, output, context, prepare, answer }) {
+    this.answer = answer;
+    this.contextOptions = context;
+    this.prepare = prepare;
     this.browser = browser;
     this.output = output;
     this.launching = null;
@@ -214,7 +225,11 @@ export class Tabs {
 
   adopt(owner, page, attaching) {
     const tab = { id: `t${randomBytes(6).toString('hex')}`, owner, page, session: null, dialog: null, console: [], dropped: 0, opened: [] };
-    page.on('dialog', dialog => { tab.dialog = dialog; });
+    page.on('dialog', dialog => {
+      const reply = this.answer?.(owner, { type: dialog.type(), message: dialog.message() });
+      if (reply) (reply.accept ? dialog.accept(reply.text) : dialog.dismiss()).catch(() => {});
+      else tab.dialog = dialog;
+    });
     page.on('close', () => {
       tab.gone ??= 'closed itself';
       this.tabs.delete(tab.id);
@@ -255,12 +270,20 @@ export class Tabs {
     const pending = this.launch().then(() => {
       if (pending.closed) throw closedWhileOpening();
       pending.launched = true;
-      return this.browser.browser.newContext({ viewport: { width: 1280, height: 720 } });
-    }).then(context => {
-      context.on('close', () => {
+      return this.browser.browser.newContext({ viewport: { width: 1280, height: 720 }, ...this.contextOptions?.(owner) });
+    }).then(async context => {
+      const closed = () => {
         pending.closed = true;
         forgetIt();
-      });
+      };
+      context.on('close', closed);
+      try {
+        await this.prepare?.(owner, context);
+      } catch (error) {
+        context.off('close', closed);
+        await context.close().catch(() => {});
+        throw error;
+      }
       return context;
     });
     pending.catch(forgetIt);
@@ -343,7 +366,7 @@ export class Tabs {
   async guarded(tab, run, ms = RESPOND_MS) {
     if (tab.dialog) return;
     let opened;
-    const dialog = new Promise(resolve => { opened = resolve; });
+    const dialog = new Promise(resolve => { opened = () => { if (tab.dialog) resolve(); }; });
     tab.page.on('dialog', opened);
     const work = run();
     try {
@@ -566,6 +589,26 @@ export class Tabs {
     return send('Runtime.terminateExecution').then(() => true, () => false);
   }
 
+  // Runs work on the Playwright page under the same rules as act.
+  async use(params, work) {
+    const tab = this.tab(params);
+    if (tab.dialog) throw failure('dialog_open', 'a dialog is open; answer it with the dialog action first');
+    let settled;
+    let value;
+    try {
+      await this.guarded(tab, async () => {
+        await this.present(tab, ...(params.refs ?? []));
+        const run = async () => { value = await work(tab.page, ref => this.locate(tab, ref)); };
+        if (params.settle) settled = await this.settled(tab, run);
+        else await run();
+      }, (params.timeoutMs ?? 2 * RESPOND_MS) + SETTLE_MS);
+    } catch (error) {
+      if (tab.gone === 'closed itself') return this.outcome(tab);
+      throw this.explain(tab, error);
+    }
+    return { ...await this.outcome(tab, settled), value };
+  }
+
   async evaluate(params) {
     const tab = this.tab(params);
     const limit = this.limit(params);
@@ -580,7 +623,7 @@ export class Tabs {
       await this.guarded(tab, async () => {
         await this.present(tab, ref);
         const work = ref ? this.locate(tab, ref).evaluate(call) : call ? tab.page.evaluate(call) : this.script(tab, expression);
-        body = shown(await within(work, timeout, `the expression did not finish within ${timeout} ms; what it started may still be running in the page`));
+        body = (params.json ? json : shown)(await within(work, timeout, `the expression did not finish within ${timeout} ms; what it started may still be running in the page`));
       }, timeout + RESPOND_MS);
     } catch (error) {
       if (error.code === 'timeout' && await this.unblock(tab)) throw failure('timeout', `the expression held the page for ${BLOCKED_MS} ms past its ${timeout} ms limit, so it was stopped partway`);
