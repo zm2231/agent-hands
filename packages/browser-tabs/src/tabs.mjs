@@ -1,0 +1,792 @@
+import { randomBytes } from 'node:crypto';
+import { inspect } from 'node:util';
+import { clipText, encodedBytes, excerpt } from './output.mjs';
+
+const MIN_LIMIT = 2 << 10;
+const URL_BYTES = 2 << 10;
+const TITLE_BYTES = 512;
+const MESSAGE_BYTES = 1 << 10;
+const ACTION_TIMEOUT_MS = 10_000;
+const NAVIGATE_TIMEOUT_MS = 30_000;
+const MAX_WAIT_MS = 30_000;
+const IDLE_MS = 5_000;
+const LOAD_ALL_MS = 20_000;
+const LOAD_STEP_MS = 500;
+const QUIET_MS = 100;
+const SETTLE_MS = 2_000;
+const SETTLE_POLL_MS = 10;
+const RESPOND_MS = 12_000;
+const TITLE_MS = 2_000;
+const BLOCKED_MS = 3_000;
+const CLOSING_MS = 300;
+const CONSOLE_ENTRIES = 500;
+const CONSOLE_ENTRY_BYTES = 2 << 10;
+const KINDS = new Set(['click', 'type', 'select', 'hover', 'drag', 'press', 'upload']);
+const INTERACTIVE = new Set(['button', 'link', 'textbox', 'searchbox', 'checkbox', 'radio', 'combobox', 'listbox', 'option', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'tab', 'switch', 'slider', 'spinbutton', 'treeitem']);
+const CLOSE_NAME = /^(close|dismiss|×|✕|✖|x)$/i;
+
+// Runs in the page. Without self it picks the page when it scrolls, or else
+// the scrollable element covering most of the view, since many apps scroll a
+// container rather than the document. Instant behavior keeps a CSS
+// scroll-behavior: smooth from reporting the old position.
+function scrollIn(node, { to, by, self }) {
+  const page = document.scrollingElement || document.documentElement;
+  const scrollable = el => el.scrollHeight > el.clientHeight + 1 && /(auto|scroll|overlay)/.test(getComputedStyle(el).overflowY);
+  let el = node;
+  if (!self) {
+    el = page;
+    if (page.scrollHeight <= innerHeight + 1) {
+      let area = 0;
+      for (const candidate of document.querySelectorAll('*')) {
+        if (!scrollable(candidate)) continue;
+        const r = candidate.getBoundingClientRect();
+        const seen = Math.max(0, Math.min(r.right, innerWidth) - Math.max(r.left, 0)) * Math.max(0, Math.min(r.bottom, innerHeight) - Math.max(r.top, 0));
+        if (seen > area) [el, area] = [candidate, seen];
+      }
+    }
+  }
+  const before = el.scrollTop;
+  const top = to === 'top' ? 0 : to === 'bottom' ? el.scrollHeight : before + (by ?? 0);
+  el.scrollTo({ top, behavior: 'instant' });
+  const clientHeight = el === page ? innerHeight : el.clientHeight;
+  return { scroller: el === page ? 'page' : 'element', moved: el.scrollTop !== before, scrollTop: Math.round(el.scrollTop), scrollHeight: el.scrollHeight, clientHeight, atEnd: el.scrollTop + clientHeight >= el.scrollHeight - 1 };
+}
+
+function linksIn(node) {
+  const seen = new Set();
+  const lines = [];
+  const anchors = node.matches('a[href]') ? [node] : [];
+  for (const a of [...anchors, ...node.querySelectorAll('a[href]')]) {
+    if (!/^https?:|^mailto:|^tel:/.test(a.href)) continue;
+    const text = (a.innerText || a.getAttribute('aria-label') || a.title || '').replace(/\s+/g, ' ').trim();
+    const line = `[${text}](${a.href})`;
+    if (seen.has(line)) continue;
+    seen.add(line);
+    lines.push(line);
+  }
+  return lines.join('\n');
+}
+
+export function interactiveLines(tree) {
+  return tree.split('\n').flatMap(line => {
+    const match = /^\s*- ([a-z]+)\b.*\[ref=e\d+\]/.exec(line);
+    return match && INTERACTIVE.has(match[1]) ? [line.trim().replace(/:$/, '')] : [];
+  }).join('\n');
+}
+
+function quietIn({ quietMs, maxMs }) {
+  return new Promise(resolve => {
+    const done = quiet => {
+      observer.disconnect();
+      clearTimeout(timer);
+      clearTimeout(limit);
+      resolve(quiet);
+    };
+    const observer = new MutationObserver(() => {
+      clearTimeout(timer);
+      timer = setTimeout(done, quietMs, true);
+    });
+    let timer = setTimeout(done, quietMs, true);
+    const limit = setTimeout(done, maxMs, false);
+    observer.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+  });
+}
+
+function jsonOf() {
+  const parents = [];
+  return JSON.stringify(this, function (_, value) {
+    while (parents.length && parents.at(-1) !== this) parents.pop();
+    if (typeof value === 'bigint') return `${value}n`;
+    if (value === null || typeof value !== 'object') return value;
+    if (parents.includes(value)) return '[Circular]';
+    parents.push(value);
+    return value;
+  }) ?? 'null';
+}
+
+class TabError extends Error {
+  constructor(code, message) {
+    super(message);
+    this.code = code;
+  }
+}
+
+function failure(code, message) {
+  return new TabError(code, message);
+}
+
+const closedWhileOpening = () => failure('not_found', 'your tabs were closed while this one was opening');
+
+const BLOCKED = /intercepts pointer events|element is not (?:visible|enabled|stable|editable)|element is outside of the viewport/;
+
+function actionFailure(error) {
+  if (error instanceof TabError) return error;
+  const [first, ...log] = error.message.split('\n');
+  const reason = log.filter(line => BLOCKED.test(line)).pop();
+  return failure('action_failed', reason ? `${first} ${clipText(reason.replace(/^[\s-]+/, ''), MESSAGE_BYTES)}` : first);
+}
+
+function within(work, ms, message) {
+  let timer;
+  const late = new Promise((_, reject) => { timer = setTimeout(() => reject(failure('timeout', message)), ms); });
+  timer.unref();
+  return Promise.race([work, late]).finally(() => clearTimeout(timer));
+}
+
+const AsyncFunction = (async () => {}).constructor;
+const FUNCTION_TEXT = /^(?:async\b\s*)?(?:function\b|\([^]*?\)\s*=>|[\w$]+\s*=>)/;
+const LEADING_SPACE = /^(?:\s|\/\*[^]*?\*\/|\/\/[^\n]*\n)+/;
+
+function parses(make) {
+  try {
+    make();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const isExpression = source => parses(() => new AsyncFunction('element', `return (${source}\n)`));
+
+function isFunctionText(source) {
+  let text = source;
+  for (;;) {
+    text = text.replace(LEADING_SPACE, '').trimEnd();
+    if (!(text.startsWith('(') && text.endsWith(')') && isExpression(text.slice(1, -1)))) return FUNCTION_TEXT.test(text);
+    text = text.slice(1, -1);
+  }
+}
+
+// An expression as a function Playwright can run, calling it when it is itself
+// a function. Null when the source is a script of several statements.
+function asFunction(source) {
+  const text = source.replace(/[\s;]+$/, '');
+  if (!isExpression(text)) return null;
+  const result = isFunctionText(text) ? "typeof value === 'function' ? value(element) : value" : 'value';
+  return new AsyncFunction('element', `const value = (${text}\n);\nreturn ${result};`);
+}
+
+function shown(value) {
+  if (typeof value === 'string') return value;
+  try {
+    return JSON.stringify(value, null, 2) ?? String(value);
+  } catch {
+    return inspect(value, { depth: 10 });
+  }
+}
+
+export class Tabs {
+  constructor({ browser, output }) {
+    this.browser = browser;
+    this.output = output;
+    this.launching = null;
+    this.contexts = new Map();
+    this.tabs = new Map();
+  }
+
+  async open({ owner, url }) {
+    if (!owner) throw failure('invalid', 'owner is required');
+    const pending = this.context(owner);
+    const [page, session] = await pending.then(async context => {
+      // Playwright leaves newPage pending for good when its context closes first.
+      let closed;
+      const ended = new Promise((_, reject) => { closed = () => reject(new Error('the context closed')); });
+      context.once('close', closed);
+      try {
+        const opened = await Promise.race([context.newPage(), ended]);
+        return [opened, await context.newCDPSession(opened)];
+      } finally {
+        context.off('close', closed);
+      }
+    }).catch(error => {
+      throw pending.closed ? closedWhileOpening() : error;
+    });
+    if (pending.closed) {
+      await page.close().catch(() => {});
+      throw closedWhileOpening();
+    }
+    const tab = { id: `t${randomBytes(6).toString('hex')}`, owner, page, session, dialog: null, console: [], dropped: 0 };
+    page.on('dialog', dialog => { tab.dialog = dialog; });
+    page.on('close', () => {
+      tab.gone ??= 'closed itself';
+      this.tabs.delete(tab.id);
+    });
+    page.on('crash', () => {
+      tab.gone = 'crashed';
+      this.tabs.delete(tab.id);
+      page.close().catch(() => {});
+    });
+    page.on('console', message => {
+      const { url, lineNumber } = message.location();
+      this.record(tab, message.type(), message.text(), url ? `${url}:${lineNumber + 1}` : '');
+    });
+    page.on('pageerror', error => this.record(tab, 'exception', error?.stack || String(error?.message ?? error), ''));
+    this.tabs.set(tab.id, tab);
+    if (url) await this.goto(tab, url);
+    return this.describe(tab);
+  }
+
+  async launch() {
+    this.launching ??= this.browser.launch().finally(() => { this.launching = null; });
+    await this.launching;
+  }
+
+  context(owner) {
+    const known = this.contexts.get(owner);
+    if (known) return known;
+    const forgetIt = () => {
+      if (this.contexts.get(owner) === pending) this.contexts.delete(owner);
+    };
+    const pending = this.launch().then(() => {
+      if (pending.closed) throw closedWhileOpening();
+      pending.launched = true;
+      return this.browser.browser.newContext({ viewport: { width: 1280, height: 720 } });
+    }).then(context => {
+      context.on('close', () => {
+        pending.closed = true;
+        forgetIt();
+      });
+      return context;
+    });
+    pending.catch(forgetIt);
+    this.contexts.set(owner, pending);
+    return pending;
+  }
+
+  tab({ owner, tab: id }) {
+    const tab = this.tabs.get(id);
+    if (!tab || tab.owner !== owner) throw failure('not_found', `no tab ${id}: it was closed or the browser restarted; list your tabs or open a new one`);
+    return tab;
+  }
+
+  stopped(tab) {
+    return !tab.page.context().browser()?.isConnected();
+  }
+
+  lost(tab) {
+    const why = tab.gone === 'crashed' ? 'crashed' : tab.gone === 'closed itself' && this.stopped(tab) ? 'was lost when the browser stopped' : 'was closed';
+    return failure('not_found', `tab ${tab.id} ${why}; open a new one`);
+  }
+
+  explain(tab, error) {
+    if (error instanceof TabError) return error;
+    return tab.gone ? this.lost(tab) : actionFailure(error);
+  }
+
+  // Playwright rejects calls on a closing page a moment before it says the page closed.
+  async closing(tab) {
+    const deadline = Date.now() + CLOSING_MS;
+    while (!tab.gone && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, SETTLE_POLL_MS));
+  }
+
+  async describe(tab, limit = Infinity) {
+    const title = await within(tab.page.title(), TITLE_MS, 'the page is busy').catch(async error => {
+      if (error.code !== 'timeout') await this.closing(tab);
+      return '';
+    });
+    if (tab.gone) throw this.lost(tab);
+    const out = { tab: tab.id, url: clipText(tab.page.url(), Math.min(URL_BYTES, limit / 4)), title: clipText(title, Math.min(TITLE_BYTES, limit / 8)) };
+    if (tab.dialog) out.dialog = { type: tab.dialog.type(), message: clipText(tab.dialog.message(), Math.min(MESSAGE_BYTES, limit / 4)) };
+    return out;
+  }
+
+  // An action may close its own tab, which is an outcome rather than a failure.
+  async outcome(tab, settled) {
+    if (tab.gone === 'closed itself') {
+      // A stopping browser closes its pages just before it disconnects.
+      await new Promise(resolve => setTimeout(resolve, SETTLE_POLL_MS));
+      if (this.stopped(tab)) throw this.lost(tab);
+      return { tab: tab.id, closed: true };
+    }
+    return { ...await this.describe(tab), ...(settled === false ? { settled } : {}) };
+  }
+
+  record(tab, level, text, at) {
+    tab.console.push({ level, text: clipText(text, CONSOLE_ENTRY_BYTES), at: clipText(at, MESSAGE_BYTES) });
+    if (tab.console.length > CONSOLE_ENTRIES) {
+      tab.console.shift();
+      tab.dropped++;
+    }
+  }
+
+  keep(tab, extension, data) {
+    if (this.tabs.get(tab.id) !== tab) throw failure('not_found', `tab ${tab.id} was closed while this ran`);
+    return this.output.write(tab.owner, tab.id, extension, data);
+  }
+
+  async guarded(tab, run, ms = RESPOND_MS) {
+    if (tab.dialog) return;
+    let opened;
+    const dialog = new Promise(resolve => { opened = resolve; });
+    tab.page.on('dialog', opened);
+    const work = run();
+    try {
+      await Promise.race([within(work, ms, 'the page did not respond in time; it may still be loading. Wait, or navigate somewhere else'), dialog]);
+    } finally {
+      tab.page.off('dialog', opened);
+      work.catch(() => {});
+    }
+  }
+
+  // Runs an action, then waits until the page it leads to has loaded, or until
+  // the DOM has been still for QUIET_MS. Reports whether that came within SETTLE_MS.
+  async settled(tab, run) {
+    const { page } = tab;
+    let loading = null;
+    const own = request => {
+      try {
+        return request.isNavigationRequest() && request.frame() === page.mainFrame();
+      } catch {
+        return false;
+      }
+    };
+    const started = request => { if (own(request)) loading = request; };
+    const ended = request => { if (request === loading) loading = null; };
+    const answered = response => { if ([204, 205].includes(response.status())) ended(response.request()); };
+    const loaded = () => { loading = null; };
+    const listeners = { request: started, requestfailed: ended, response: answered, load: loaded };
+    for (const [event, listener] of Object.entries(listeners)) page.on(event, listener);
+    try {
+      await run();
+      const deadline = Date.now() + SETTLE_MS;
+      while (Date.now() < deadline && !page.isClosed()) {
+        if (loading) {
+          await new Promise(resolve => setTimeout(resolve, SETTLE_POLL_MS));
+          continue;
+        }
+        const maxMs = Math.max(deadline - Date.now(), 1);
+        const quiet = await within(page.evaluate(quietIn, { quietMs: QUIET_MS, maxMs }), maxMs, 'still changing').catch(() => false);
+        if (quiet && !loading) return true;
+      }
+      return false;
+    } finally {
+      for (const [event, listener] of Object.entries(listeners)) page.off(event, listener);
+    }
+  }
+
+  async goto(tab, url) {
+    try {
+      await this.guarded(tab, () => tab.page.goto(url, { timeout: NAVIGATE_TIMEOUT_MS }), NAVIGATE_TIMEOUT_MS + RESPOND_MS);
+    } catch (error) {
+      if (tab.gone) throw this.lost(tab);
+      throw failure('navigation_failed', error.message.split('\n')[0]);
+    }
+  }
+
+  async navigate(params) {
+    const tab = this.tab(params);
+    await this.goto(tab, params.url);
+    return this.describe(tab);
+  }
+
+  limit(params) {
+    const limit = Number(params.limit);
+    if (!(limit >= MIN_LIMIT)) throw failure('invalid', `limit must be at least ${MIN_LIMIT} bytes`);
+    return limit;
+  }
+
+  // paged returns a page-text result whole when it fits under limit, and
+  // otherwise its head with the file that keeps all of it.
+  paged(tab, out, { extension, field, noun, note = '' }, body, limit) {
+    const file = this.keep(tab, extension, body);
+    const bytes = Buffer.byteLength(body);
+    const lines = body === '' ? 0 : body.split('\n').length;
+    const full = `The whole ${noun} is in ${file} (${bytes} bytes, ${lines} lines); read it there.${note}`;
+    const rest = { ...out, file, bytes, lines, truncated: true, full, [field]: '' };
+    if (encodedBytes(JSON.stringify(rest)) > limit) throw failure('invalid', `limit is too small for this result: ${limit} bytes`);
+    const { text, truncated } = excerpt(body, limit - encodedBytes(JSON.stringify(rest)));
+    if (truncated) return { ...rest, [field]: text };
+    delete rest.full;
+    return { ...rest, truncated: false, [field]: text };
+  }
+
+  root(tab, { ref, selector }) {
+    if (ref && selector) throw failure('invalid', 'give ref or selector, not both');
+    if (ref) return this.locate(tab, ref);
+    if (selector) return tab.page.locator(selector);
+    return null;
+  }
+
+  async snapshot(params) {
+    const tab = this.tab(params);
+    const limit = this.limit(params);
+    const depth = params.depth ?? undefined;
+    if (depth !== undefined && !(Number.isInteger(depth) && depth >= 1)) throw failure('invalid', 'depth must be a whole number of levels, at least 1');
+    const root = this.root(tab, params);
+    let tree;
+    try {
+      await this.guarded(tab, async () => {
+        const options = { mode: 'ai', depth, timeout: ACTION_TIMEOUT_MS };
+        await this.present(tab, params.ref);
+        tree = await (root ?? tab.page).ariaSnapshot(options);
+      });
+    } catch (error) {
+      throw this.explain(tab, error);
+    }
+    const out = await this.describe(tab, limit);
+    if (tab.dialog || tree === undefined) return out;
+    if (params.interactive) tree = interactiveLines(tree);
+    const note = root ? ' Its refs are valid until your next snapshot; refs outside this part of the page stop working now.' : ' Its refs are valid until your next snapshot.';
+    return this.paged(tab, out, { extension: 'snapshot.yml', field: 'snapshot', noun: 'snapshot', note }, tree, limit);
+  }
+
+  async idle(tab) {
+    try {
+      await tab.page.waitForLoadState('networkidle', { timeout: IDLE_MS });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async loadAll(tab) {
+    const html = tab.page.locator('html');
+    const deadline = Date.now() + LOAD_ALL_MS;
+    let height = -1;
+    let still = 0;
+    let last;
+    while (Date.now() < deadline && still < 2) {
+      last = await html.evaluate(scrollIn, { to: 'bottom' });
+      still = last.scrollHeight === height ? still + 1 : 0;
+      height = last.scrollHeight;
+      await tab.page.waitForTimeout(LOAD_STEP_MS);
+    }
+    return { complete: still >= 2, idle: await this.idle(tab), scrollHeight: height };
+  }
+
+  async text(params) {
+    const tab = this.tab(params);
+    const limit = this.limit(params);
+    let body;
+    let loaded;
+    try {
+      await this.guarded(tab, async () => {
+        await this.present(tab, params.ref);
+        if (params.scroll) loaded = await this.loadAll(tab);
+        body = await (this.root(tab, params) ?? tab.page.locator('body')).innerText({ timeout: ACTION_TIMEOUT_MS });
+      }, params.scroll ? LOAD_ALL_MS + IDLE_MS + 2 * RESPOND_MS : RESPOND_MS);
+    } catch (error) {
+      throw this.explain(tab, error);
+    }
+    const out = await this.describe(tab, limit);
+    if (tab.dialog || body === undefined) return out;
+    if (loaded) out.loaded = loaded;
+    return this.paged(tab, out, { extension: 'txt', field: 'text', noun: 'text' }, body, limit);
+  }
+
+  async links(params) {
+    const tab = this.tab(params);
+    const limit = this.limit(params);
+    let body;
+    try {
+      await this.guarded(tab, async () => {
+        await this.present(tab, params.ref);
+        body = await (this.root(tab, params) ?? tab.page.locator('body')).evaluate(linksIn);
+      });
+    } catch (error) {
+      throw this.explain(tab, error);
+    }
+    const out = await this.describe(tab, limit);
+    if (tab.dialog || body === undefined) return out;
+    return this.paged(tab, out, { extension: 'links.md', field: 'links', noun: 'link list' }, body, limit);
+  }
+
+  // Runs statements the way the DevTools console does: await works at the top
+  // and the last value is the result. One with a return becomes a function body.
+  async script(tab, source) {
+    const { value, exceptionDetails } = await (async () => {
+      const { result, exceptionDetails } = await tab.session.send('Runtime.evaluate', { expression: source, replMode: true, awaitPromise: true, userGesture: true });
+      if (exceptionDetails || !result.objectId) return { value: result.unserializableValue ?? result.value, exceptionDetails };
+      if (result.type === 'function' || ![undefined, 'array'].includes(result.subtype)) return { value: result.description };
+      const copy = await tab.session.send('Runtime.callFunctionOn', { objectId: result.objectId, functionDeclaration: String(jsonOf), returnByValue: true });
+      return copy.exceptionDetails ? { value: result.description } : { value: JSON.parse(copy.result.value) };
+    })();
+    if (!exceptionDetails) return value;
+    const message = exceptionDetails.exception?.description ?? String(exceptionDetails.exception?.value ?? exceptionDetails.text);
+    if (/^SyntaxError: Illegal return/.test(message)) return tab.page.evaluate(new AsyncFunction(source));
+    throw new Error(message);
+  }
+
+  // A script stuck in a loop would hang every later call on its tab, so one
+  // still holding the page BLOCKED_MS past its time limit is ended. Chrome only
+  // does that through a session opened before the loop began.
+  async unblock(tab) {
+    if (tab.gone || tab.dialog) return false;
+    const send = (method, params) => within(tab.session.send(method, params), BLOCKED_MS, 'busy');
+    const blocked = await send('Runtime.evaluate', { expression: '1' }).then(() => false, error => error.code === 'timeout');
+    if (!blocked || tab.gone || tab.dialog) return false;
+    return send('Runtime.terminateExecution').then(() => true, () => false);
+  }
+
+  async evaluate(params) {
+    const tab = this.tab(params);
+    const limit = this.limit(params);
+    const { expression, ref } = params;
+    if (typeof expression !== 'string' || !expression.trim()) throw failure('invalid', 'expression is required: JavaScript to run in the page');
+    if (tab.dialog) throw failure('dialog_open', 'a dialog is open; answer it with the dialog action first');
+    const timeout = Math.min(Math.max(Number(params.timeoutMs) || MAX_WAIT_MS, 1), MAX_WAIT_MS);
+    const call = asFunction(expression);
+    if (ref && !call) throw failure('invalid', 'with a ref, give one function or expression, such as element => element.value');
+    let body;
+    try {
+      await this.guarded(tab, async () => {
+        await this.present(tab, ref);
+        const work = ref ? this.locate(tab, ref).evaluate(call) : call ? tab.page.evaluate(call) : this.script(tab, expression);
+        body = shown(await within(work, timeout, `the expression did not finish within ${timeout} ms; what it started may still be running in the page`));
+      }, timeout + RESPOND_MS);
+    } catch (error) {
+      if (error.code === 'timeout' && await this.unblock(tab)) throw failure('timeout', `the expression held the page for ${BLOCKED_MS} ms past its ${timeout} ms limit, so it was stopped partway`);
+      if (error instanceof TabError || tab.gone) throw this.explain(tab, error);
+      throw failure('evaluate_failed', clipText(error.message.replace(/^\w+\.evaluate: /, ''), MESSAGE_BYTES));
+    }
+    const out = await this.describe(tab, limit);
+    if (tab.dialog || body === undefined) return out;
+    return this.paged(tab, out, { extension: 'result.txt', field: 'result', noun: 'result' }, body, limit);
+  }
+
+  async console(params) {
+    const tab = this.tab(params);
+    const limit = this.limit(params);
+    const entries = params.errors ? tab.console.filter(({ level }) => level === 'error' || level === 'exception') : tab.console;
+    const body = entries.map(({ level, text, at }) => `[${level}] ${text}${at ? ` (${at})` : ''}`).join('\n');
+    const { dropped } = tab;
+    const out = { ...await this.describe(tab, limit), entries: entries.length, ...(dropped ? { dropped } : {}) };
+    if (params.clear) {
+      tab.console = [];
+      tab.dropped = 0;
+    }
+    return this.paged(tab, out, { extension: 'console.txt', field: 'console', noun: 'console output' }, body, limit);
+  }
+
+  async scroll(params) {
+    const tab = this.tab(params);
+    const { to, ref } = params;
+    const by = params.by ?? undefined;
+    if (to !== undefined && to !== null && to !== '' && to !== 'top' && to !== 'bottom') throw failure('invalid', 'to must be top or bottom');
+    const target = to || by !== undefined;
+    if (to && by !== undefined) throw failure('invalid', 'give to or by, not both');
+    if (by !== undefined && !(Number.isFinite(by) && by !== 0)) throw failure('invalid', 'by must be a non-zero number of CSS pixels, negative for up');
+    if (!target && !ref) throw failure('invalid', 'scroll needs to (top or bottom), by (pixels, negative for up) or a ref to bring into view');
+    if (tab.dialog) throw failure('dialog_open', 'a dialog is open; answer it with the dialog action first');
+    let result;
+    try {
+      await this.guarded(tab, async () => {
+        await this.present(tab, ref);
+        if (target) {
+          result = await (ref ? this.locate(tab, ref) : tab.page.locator('html')).evaluate(scrollIn, { to: to || undefined, by, self: Boolean(ref) });
+          return;
+        }
+        const element = this.locate(tab, ref);
+        const before = await element.boundingBox({ timeout: ACTION_TIMEOUT_MS });
+        await element.scrollIntoViewIfNeeded({ timeout: ACTION_TIMEOUT_MS });
+        const after = await element.boundingBox({ timeout: ACTION_TIMEOUT_MS });
+        const view = tab.page.viewportSize();
+        result = { moved: before?.y !== after?.y, inView: Boolean(after && view && after.y < view.height && after.y + after.height > 0) };
+      });
+    } catch (error) {
+      throw this.explain(tab, error);
+    }
+    const out = await this.describe(tab);
+    if (tab.dialog || !result) return out;
+    if (params.idle) result.idle = await this.idle(tab);
+    return { ...out, ...result };
+  }
+
+  async dismiss(params) {
+    const tab = this.tab(params);
+    if (tab.dialog) throw failure('dialog_open', 'a browser dialog is open; answer it with the dialog action');
+    const modals = tab.page.locator('[role=dialog]:visible, [role=alertdialog]:visible, [aria-modal=true]:visible, dialog[open]:visible');
+    let result;
+    try {
+      await this.guarded(tab, async () => {
+        const before = await modals.count();
+        await tab.page.keyboard.press('Escape');
+        await tab.page.waitForTimeout(200);
+        const after = await modals.count();
+        if (after < before) {
+          result = { dismissed: true, by: 'Escape', open: after };
+          return;
+        }
+        if (after === 0) {
+          result = { dismissed: false, detail: 'No dialog or modal was open; Escape was pressed.' };
+          return;
+        }
+        const close = modals.first().getByRole('button', { name: CLOSE_NAME }).first();
+        if (!await close.count()) {
+          result = { dismissed: false, detail: 'A dialog is still open and has no Close or Dismiss button; take a snapshot and choose its button yourself.' };
+          return;
+        }
+        const name = (await close.getAttribute('aria-label')) || (await close.innerText()).trim();
+        await close.click({ timeout: ACTION_TIMEOUT_MS });
+        await tab.page.waitForTimeout(200);
+        const open = await modals.count();
+        result = { dismissed: open < after, by: `button "${name}"`, open };
+      });
+    } catch (error) {
+      throw this.explain(tab, error);
+    }
+    const out = await this.describe(tab);
+    return result ? { ...out, ...result } : out;
+  }
+
+  async screenshot(params) {
+    const tab = this.tab(params);
+    if (params.fullPage && params.ref) throw failure('invalid', 'fullPage and ref cannot be combined: a ref captures one element');
+    let image;
+    try {
+      await this.guarded(tab, async () => {
+        await this.present(tab, params.ref);
+        image = params.ref
+          ? await this.locate(tab, params.ref).screenshot({ timeout: ACTION_TIMEOUT_MS })
+          : await tab.page.screenshot({ fullPage: Boolean(params.fullPage), timeout: ACTION_TIMEOUT_MS });
+      });
+    } catch (error) {
+      throw this.explain(tab, error);
+    }
+    const out = await this.describe(tab);
+    if (tab.dialog || image === undefined) return out;
+    const file = this.keep(tab, 'png', image);
+    return { ...out, file, bytes: image.length, width: image.readUInt32BE(16), height: image.readUInt32BE(20) };
+  }
+
+  async act(params) {
+    const tab = this.tab(params);
+    let settled;
+    if (!KINDS.has(params.kind)) throw failure('invalid', `kind must be one of ${[...KINDS].join(', ')}`);
+    if (tab.dialog) throw failure('dialog_open', 'a dialog is open; answer it with the dialog action first');
+    try {
+      await this.guarded(tab, async () => {
+        await this.present(tab, params.ref, params.target);
+        settled = await this.settled(tab, () => this.perform(tab, params));
+      }, 2 * RESPOND_MS + SETTLE_MS);
+    } catch (error) {
+      if (tab.gone === 'closed itself') return this.outcome(tab);
+      throw this.explain(tab, error);
+    }
+    return this.outcome(tab, settled);
+  }
+
+  locate(tab, ref) {
+    if (!ref) throw failure('invalid', 'ref is required: take a snapshot and pass an element ref such as e5');
+    return tab.page.getByRef(ref);
+  }
+
+  // An old ref never matches again, so waiting for it would only time out.
+  async present(tab, ...refs) {
+    for (const ref of refs) {
+      if (!ref) continue;
+      const found = await within(this.locate(tab, ref).count(), ACTION_TIMEOUT_MS, 'the page did not respond within 10 s; it may still be loading. Wait, or navigate somewhere else').catch(error => {
+        if (/invalid frame in aria-ref|frame was detached|execution context was destroyed/i.test(error.message)) return 0;
+        throw error;
+      });
+      if (found === 0) throw failure('stale_ref', `no element ${ref}: the page changed or a newer snapshot replaced it; take a new snapshot and use its refs`);
+    }
+  }
+
+  async perform(tab, { kind, ref, target, text, key, values, files }) {
+    const timeout = ACTION_TIMEOUT_MS;
+    switch (kind) {
+      case 'click': return this.locate(tab, ref).click({ timeout, noWaitAfter: true });
+      case 'hover': return this.locate(tab, ref).hover({ timeout });
+      case 'type': return this.locate(tab, ref).fill(text ?? '', { timeout });
+      case 'select': return this.locate(tab, ref).selectOption(values ?? [], { timeout, noWaitAfter: true });
+      case 'upload': return this.locate(tab, ref).setInputFiles(files ?? [], { timeout });
+      case 'drag': return this.locate(tab, ref).dragTo(this.locate(tab, target), { timeout });
+      case 'press':
+        if (!key) throw failure('invalid', 'key is required, for example Enter');
+        return ref ? this.locate(tab, ref).press(key, { timeout, noWaitAfter: true }) : tab.page.keyboard.press(key);
+    }
+  }
+
+  async wait(params) {
+    const tab = this.tab(params);
+    const timeout = Math.min(Math.max(Number(params.timeoutMs) || MAX_WAIT_MS, 1), MAX_WAIT_MS);
+    try {
+      await this.guarded(tab, async () => {
+        await this.present(tab, params.ref);
+        if (params.text) await tab.page.getByText(params.text).first().waitFor({ timeout });
+        else if (params.ref) await this.locate(tab, params.ref).waitFor({ timeout });
+        else if (params.selector) await tab.page.locator(params.selector).first().waitFor({ timeout });
+        else if (params.expression) await tab.page.waitForFunction(params.expression, undefined, { timeout });
+        else if (params.url) await tab.page.waitForURL(url => url.href.includes(params.url), { timeout });
+        else if (params.idle) await tab.page.waitForLoadState('networkidle', { timeout });
+        else throw failure('invalid', 'wait needs text, ref, selector, expression, url or idle');
+      }, timeout + RESPOND_MS);
+    } catch (error) {
+      if (error.name === 'TimeoutError') throw failure('timeout', error.message.split('\n')[0]);
+      throw this.explain(tab, error);
+    }
+    return this.describe(tab);
+  }
+
+  async dialog(params) {
+    const tab = this.tab(params);
+    const dialog = tab.dialog;
+    if (!dialog) throw failure('no_dialog', 'no dialog is open on this tab');
+    tab.dialog = null;
+    let settled;
+    try {
+      await this.guarded(tab, async () => {
+        settled = await this.settled(tab, () => params.accept ? dialog.accept(params.text) : dialog.dismiss());
+      });
+    } catch (error) {
+      if (tab.gone === 'closed itself') return this.outcome(tab);
+      throw this.explain(tab, error);
+    }
+    return this.outcome(tab, settled);
+  }
+
+  async resize(params) {
+    const tab = this.tab(params);
+    const width = Number(params.width);
+    const height = Number(params.height);
+    if (!(width >= 200 && width <= 3840 && height >= 200 && height <= 2160)) throw failure('invalid', 'width must be 200 to 3840 and height 200 to 2160');
+    await this.guarded(tab, () => tab.page.setViewportSize({ width, height }));
+    return this.describe(tab);
+  }
+
+  async list({ owner }) {
+    const tabs = [];
+    for (const tab of this.tabs.values()) {
+      if (tab.owner !== owner) continue;
+      const entry = await this.describe(tab).catch(error => { if (!tab.gone) throw error; });
+      if (entry) tabs.push(entry);
+    }
+    return { tabs };
+  }
+
+  async close(params) {
+    const tab = this.tab(params);
+    this.drop(tab);
+    await tab.page.close().catch(() => {});
+    return { closed: [tab.id] };
+  }
+
+  async closeOwner({ owner }) {
+    const closed = [...this.tabs.values()].filter(tab => tab.owner === owner).map(tab => tab.id);
+    for (const id of closed) this.drop(this.tabs.get(id));
+    const pending = this.contexts.get(owner);
+    this.contexts.delete(owner);
+    if (pending) pending.closed = true;
+    // Before the browser has launched there is no context, and none will be made.
+    if (pending?.launched) await pending.then(context => context.close()).catch(() => {});
+    this.output.removeOwner(owner);
+    return { closed };
+  }
+
+  drop(tab) {
+    tab.gone ??= 'closed';
+    this.tabs.delete(tab.id);
+  }
+
+  forget() {
+    this.tabs.clear();
+    for (const [owner, pending] of this.contexts) {
+      // One still launching belongs to the next browser.
+      if (!pending.launched) continue;
+      pending.closed = true;
+      this.contexts.delete(owner);
+    }
+    this.output.clear();
+  }
+}

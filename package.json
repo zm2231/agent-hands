@@ -3,6 +3,9 @@
   "version": "0.8.0",
   "description": "MCP server giving any coding agent hands: macOS desktop control and Chrome browser control.",
   "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
   "main": "dist/index.js",
   "bin": {
     "agent-hands": "dist/index.js"
@@ -12,7 +15,8 @@
     "start": "node dist/index.js",
     "test": "node --experimental-vm-modules node_modules/.bin/vitest run",
     "test:watch": "node --experimental-vm-modules node_modules/.bin/vitest",
-    "prepublishOnly": "npm run build"
+    "prepublishOnly": "npm run build",
+    "test:tabs": "npm test --workspace @zmerchant/browser-tabs"
   },
   "publishConfig": {
     "access": "public",
