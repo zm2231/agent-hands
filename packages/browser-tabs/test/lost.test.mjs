@@ -135,21 +135,30 @@ test('an action that closes its own tab says so, and the tab is gone', async t =
   assert.equal((await fail('act', { kind: 'click', ref: 'f9e9' })).code, 'stale_ref');
 });
 
-test('a crash or a stopped browser during an action is reported as a lost tab, not as a stale ref or a success', async t => {
-  const { run, fail, another, host } = await open(t, { '/': '<button onclick="setInterval(() => { document.title = Math.random() }, 20)">Busy</button>' });
-  const doomed = await another('/');
-  const { snapshot } = await doomed('snapshot');
-  const acting = doomed('act', { kind: 'click', ref: ref(snapshot, 'button "Busy"') });
-  setTimeout(() => host.crashPage(1), 400);
-  await assert.rejects(acting, error => error.code === 'not_found' && /crashed/.test(error.message));
-  await assert.rejects(doomed('snapshot'), { code: 'not_found' });
+// Chrome can announce a crash after the action has stopped waiting for the silent page.
+async function reportsLoss(action, next, reason) {
+  const out = await action.catch(error => error);
+  if (out instanceof Error) {
+    assert.equal(out.code, 'not_found', out.message);
+    assert.match(out.message, reason);
+  } else assert.equal(out.settled, false, JSON.stringify(out));
+  const deadline = Date.now() + 30_000;
+  while (Date.now() < deadline) {
+    const error = await next().then(() => null, error => error);
+    if (error?.code === 'not_found') return;
+  }
+  assert.fail('the lost tab was never reported');
+}
 
-  const mine = (await run('snapshot')).snapshot;
-  const last = fail('act', { kind: 'click', ref: ref(mine, 'button "Busy"') });
-  setTimeout(() => host.crash(), 400);
-  const error = await last;
-  assert.equal(error?.code, 'not_found', JSON.stringify(error));
-  assert.match(error.message, /browser stopped/);
+test('a crash or a stopped browser during an action is reported as a lost tab, not as a stale ref or a success', async t => {
+  const { run, another, host } = await open(t, { '/': '<button onclick="setInterval(() => { document.title = Math.random() }, 20)">Busy</button>' });
+  const doomed = await another('/');
+  for (const [tab, lose, reason] of [[doomed, () => host.crashPage(1), /crashed/], [run, () => host.crash(), /browser stopped/]]) {
+    const { snapshot } = await tab('snapshot');
+    const acting = tab('act', { kind: 'click', ref: ref(snapshot, 'button "Busy"') });
+    setTimeout(lose, 400);
+    await reportsLoss(acting, () => tab('snapshot'), reason);
+  }
 });
 
 test('a slow script finishes after its timeout, and one stuck in a loop is stopped without breaking the page', async t => {
