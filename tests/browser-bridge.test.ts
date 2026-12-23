@@ -1,0 +1,108 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createServer, type Socket } from "node:net";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { WebSocket } from "ws";
+import { Bridge } from "../src/browser/cdp/bridge.js";
+import { attachFrames, encode, type HostMessage } from "../src/browser/cdp/extension.js";
+
+type Message = Record<string, any>;
+
+describe("the bridge between the engine and the user's Chrome", () => {
+  const cleanups: Array<() => unknown> = [];
+  afterEach(async () => {
+    for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+    vi.unstubAllEnvs();
+  });
+
+  async function connect(answer: (message: HostMessage, reply: (...messages: HostMessage[]) => void) => void) {
+    const directory = await mkdtemp(join(tmpdir(), "ah-bridge-"));
+    cleanups.push(() => rm(directory, { recursive: true, force: true }));
+    vi.stubEnv("AGENT_HANDS_BROWSER_BROKER_SOCKET", join(directory, "s"));
+    vi.stubEnv("AGENT_HANDS_BROWSER_CONTROLLER_DIR", join(directory, "c"));
+    const asked: HostMessage[] = [];
+    let chrome!: Socket;
+    const server = createServer((socket) => {
+      chrome = socket;
+      attachFrames(socket, (message) => {
+        const ok = (result: Message) => socket.write(encode({ id: message.id, ok: true, result }));
+        if (message.kind === "auth") return void socket.write(encode({ kind: "auth", controllerId: message.controllerId, ok: true }));
+        asked.push(message);
+        if (message.op === "createTarget") ok({ targetId: "7" });
+        else if (message.op === "attach") ok({ sessionId: `s${message.tabId}` });
+        else if (message.method === "Target.getTargetInfo") ok({ targetInfo: { targetId: `T${message.sessionId}`, type: "page", url: "about:blank" } });
+        else if (message.method === "Emulation.setFocusEmulationEnabled") ok({});
+        else answer(message, (...messages) => socket.write(Buffer.concat(messages.map(encode))));
+      }, () => {});
+    });
+    await new Promise<void>((resolve) => server.listen(join(directory, "s"), resolve));
+    cleanups.push(() => server.close());
+    const bridge = await Bridge.start(2_000);
+    cleanups.push(() => bridge.close());
+    const engine = new WebSocket(bridge.url);
+    const heard: Message[] = [];
+    engine.on("message", (data) => heard.push(JSON.parse(String(data))));
+    await new Promise((resolve) => engine.once("open", resolve));
+    let id = 0;
+    const call = async (method: string, params: Message = {}, sessionId?: string) => {
+      const mine = ++id;
+      engine.send(JSON.stringify({ id: mine, method, params, sessionId }));
+      return vi.waitFor(() => heard.find((message) => message.id === mine) ?? Promise.reject(new Error(`no reply to ${method}`)));
+    };
+    const send = (message: HostMessage) => chrome.write(encode(message));
+    return { bridge, engine, heard, call, asked, send };
+  }
+
+  it("keeps a reply ahead of the event that arrives with it", async () => {
+    const { call, heard } = await connect((message, reply) => reply({ id: message.id, ok: true, result: {} }, { kind: "event", sessionId: message.sessionId, method: "Runtime.executionContextCreated", params: {} }));
+    await call("Target.createTarget", { url: "about:blank" });
+    const { id } = await call("Page.getFrameTree", {}, "s7");
+    await vi.waitFor(() => expect(heard.at(-1)?.method).toBe("Runtime.executionContextCreated"));
+    expect(heard.at(-2)?.id).toBe(id);
+  });
+
+  it("opens tabs in the background and introduces the tabs a page opens with their opener", async () => {
+    const { call, heard, asked, send } = await connect(() => {});
+    expect((await call("Target.createTarget", { url: "http://x/" })).result).toEqual({ targetId: "Ts7" });
+    expect(asked[0]).toMatchObject({ op: "createTarget", background: true });
+    expect(asked[1]).toMatchObject({ op: "attach", frames: true });
+    send({ kind: "opened", tabId: 8, openerTabId: 7 });
+    await vi.waitFor(() => expect(heard.filter(({ method }) => method === "Target.attachedToTarget").map(({ params }) => params.targetInfo.openerId)).toEqual([undefined, "Ts7"]));
+    send({ kind: "opened", tabId: 9, openerTabId: 1 });
+    send({ kind: "detached", tabId: 8, sessionId: "s8" });
+    await vi.waitFor(() => expect(heard.at(-1)).toMatchObject({ method: "Target.detachedFromTarget", params: { sessionId: "s8" } }));
+    expect(asked.some(({ op, tabId }) => op === "attach" && tabId === 9)).toBe(false);
+  });
+
+  it("gives a second session on a tab its events until it detaches", async () => {
+    const { call, heard, asked, send } = await connect((message, reply) => reply({ id: message.id, ok: true, result: {} }));
+    await call("Target.createTarget");
+    const { result: { sessionId } } = await call("Target.attachToTarget", { targetId: "Ts7", flatten: true }, "browser");
+    await call("Page.enable", {}, sessionId);
+    expect(asked.at(-1)).toMatchObject({ method: "Page.enable", sessionId: "s7" });
+    send({ kind: "event", sessionId: "s7", method: "Page.windowOpen", params: {} });
+    await vi.waitFor(() => expect(heard.filter(({ method }) => method === "Page.windowOpen").map((event) => event.sessionId)).toEqual(["s7", sessionId]));
+    await call("Target.detachFromTarget", { sessionId }, "browser");
+    send({ kind: "event", sessionId: "s7", method: "Page.windowOpen", params: {} });
+    await vi.waitFor(() => expect(heard.filter(({ method }) => method === "Page.windowOpen")).toHaveLength(3));
+  });
+
+  it("refuses commands for the whole browser and passes Chrome's refusals on", async () => {
+    const { call } = await connect((message, reply) => reply({ id: message.id, ok: false, error: { message: "Unknown or detached browser session." } }));
+    expect((await call("Storage.getCookies")).error.message).toBe("Storage.getCookies is not available for the whole browser in the user's Chrome.");
+    expect((await call("Target.closeTarget", { targetId: "elsewhere" })).error.message).toBe("No claimed tab has the target elsewhere.");
+    expect((await call("Page.enable", {}, "gone")).error.message).toBe("Unknown or detached browser session.");
+  });
+
+  it("takes one engine, only at its secret address, and closes with it", async () => {
+    const { bridge, engine } = await connect(() => {});
+    const ends = (url: string) => new Promise((resolve) => { const socket = new WebSocket(url); socket.once("close", () => resolve("refused")).once("error", () => {}); });
+    expect(await ends(bridge.url)).toBe("refused");
+    expect(await ends(new URL(bridge.url).origin.replace("null", "") || bridge.url.replace(/\/[0-9a-f]+$/, "/"))).toBe("refused");
+    expect(engine.readyState).toBe(WebSocket.OPEN);
+    engine.close();
+    await vi.waitFor(async () => expect(await ends(bridge.url)).toBe("refused"));
+    await expect(bridge.list()).rejects.toThrow();
+  });
+});

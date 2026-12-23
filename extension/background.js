@@ -1,5 +1,11 @@
 const sessions = new Map();
 const tabOwners = new Map();
+const frames = new Map();
+const recentTabs = new Map();
+const NO_WINDOW = -1;
+const RECENT_TABS = 20;
+const FOCUS_MS = 500;
+let focusedWindow = NO_WINDOW;
 let nativePort;
 let nativeTimer;
 let stableTimer;
@@ -25,6 +31,7 @@ async function closeBrowserSession() {
   for (const tabId of new Set([...sessions.values()].map(({ tabId }) => tabId))) await chrome.debugger.detach({ tabId }).catch(() => {});
   sessions.clear();
   tabOwners.clear();
+  frames.clear();
   await chrome.offscreen.closeDocument().catch(() => {});
 }
 
@@ -78,6 +85,30 @@ async function listTabs() {
   return tabs.filter((tab) => /^https?:/.test(tab.url ?? "")).map((tab) => ({ tabId: tab.id, title: tab.title ?? "", url: tab.url ?? "" }));
 }
 
+function forgetFrames(tabId) {
+  for (const [frame, session] of frames) if (session.tabId === tabId) frames.delete(frame);
+}
+
+function noteActive(tabId, windowId) {
+  const recent = (recentTabs.get(windowId) ?? []).filter((id) => id !== tabId);
+  recentTabs.set(windowId, [...recent, tabId].slice(-RECENT_TABS));
+}
+
+function bridgedOwner(tabId) {
+  return [...sessions.values()].find((session) => session.tabId === tabId && session.frames)?.controllerId;
+}
+
+async function giveBack(tabId, windowId, before) {
+  const tab = await chrome.tabs.get(tabId);
+  if (tab.windowId !== windowId) {
+    if (before === NO_WINDOW) await chrome.windows.update(tab.windowId, { focused: false });
+    else await chrome.windows.update(before, { focused: true });
+    return;
+  }
+  const previous = (recentTabs.get(windowId) ?? []).findLast((id) => id !== tabId);
+  if (tab.active && previous !== undefined) await chrome.tabs.update(previous, { active: true });
+}
+
 async function handle(message) {
   try {
     const controllerId = message.controllerId;
@@ -97,16 +128,33 @@ async function handle(message) {
         return;
       }
       const sessionId = crypto.randomUUID();
-      await chrome.debugger.attach({ tabId }, "1.3");
-      sessions.set(sessionId, { tabId, controllerId });
       tabOwners.set(tabId, controllerId);
+      try {
+        await chrome.debugger.attach({ tabId }, "1.3");
+      } catch (error) {
+        if (!owner) tabOwners.delete(tabId);
+        throw error;
+      }
+      if (tabOwners.get(tabId) !== controllerId) {
+        await chrome.debugger.detach({ tabId }).catch(() => {});
+        throw new Error("The controller left while its tab was being attached.");
+      }
+      sessions.set(sessionId, { tabId, controllerId, frames: message.frames === true });
       send({ id: message.id, kind: "control", op: "attach", controllerId, ok: true, result: { sessionId } });
       return;
     }
     if (message.kind === "control" && message.op === "createTarget") {
-      const tab = await chrome.tabs.create({ url: String(message.url ?? "about:blank") });
+      const tab = await chrome.tabs.create({ url: String(message.url ?? "about:blank"), ...(message.background ? { active: false } : {}) });
       if (tab.id === undefined) throw new Error("Chrome did not provide a tab id.");
+      if (message.background) tabOwners.set(tab.id, controllerId);
       send({ id: message.id, kind: "control", op: "createTarget", controllerId, ok: true, result: { targetId: String(tab.id) } });
+      return;
+    }
+    if (message.kind === "control" && message.op === "closeTab") {
+      const tabId = Number(message.tabId);
+      if (tabOwners.get(tabId) !== controllerId) throw new Error("Only the controller that claimed a tab can close it.");
+      await chrome.tabs.remove(tabId);
+      send({ id: message.id, kind: "control", op: "closeTab", controllerId, ok: true, result: {} });
       return;
     }
     if (message.kind === "control" && message.op === "detach") {
@@ -116,6 +164,7 @@ async function handle(message) {
         sessions.delete(message.sessionId);
         if (![...sessions.values()].some(({ tabId }) => tabId === session.tabId)) {
           tabOwners.delete(session.tabId);
+          forgetFrames(session.tabId);
           await chrome.debugger.detach({ tabId: session.tabId }).catch(() => {});
         }
       }
@@ -126,14 +175,17 @@ async function handle(message) {
       for (const [sessionId, session] of sessions) if (session.controllerId === controllerId) sessions.delete(sessionId);
       for (const [tabId, owner] of tabOwners) if (owner === controllerId) {
         tabOwners.delete(tabId);
+        forgetFrames(tabId);
         await chrome.debugger.detach({ tabId }).catch(() => {});
       }
       return;
     }
     if (message.kind === "cdp") {
-      const session = sessions.get(message.sessionId);
+      const frame = frames.get(message.sessionId);
+      const session = frame ?? sessions.get(message.sessionId);
       if (!session || session.controllerId !== controllerId) throw new Error("Unknown or detached browser session.");
-      const result = await chrome.debugger.sendCommand({ tabId: session.tabId }, message.method, message.params ?? {});
+      const target = { tabId: session.tabId, ...(frame ? { sessionId: message.sessionId } : {}) };
+      const result = (await chrome.debugger.sendCommand(target, message.method, message.params ?? {})) ?? {};
       if (message.method === "Target.attachToTarget" && typeof result.sessionId === "string") sessions.set(result.sessionId, session);
       send({ id: message.id, kind: "cdp", controllerId, ok: true, result });
       return;
@@ -151,7 +203,36 @@ chrome.runtime.onConnect.addListener((port) => {
 });
 
 chrome.debugger.onEvent.addListener((source, method, params) => {
-  for (const [sessionId, session] of sessions) if (session.tabId === source.tabId) send({ kind: "event", controllerId: session.controllerId, sessionId: params?.sessionId ?? sessionId, method, params });
+  for (const [sessionId, session] of sessions) {
+    if (session.tabId !== source.tabId) continue;
+    if (!session.frames) {
+      send({ kind: "event", controllerId: session.controllerId, sessionId: params?.sessionId ?? sessionId, method, params });
+      continue;
+    }
+    if (method === "Target.attachedToTarget") frames.set(params.sessionId, session);
+    if (method === "Target.detachedFromTarget") frames.delete(params.sessionId);
+    send({ kind: "event", controllerId: session.controllerId, sessionId: source.sessionId ?? sessionId, method, params });
+  }
+});
+
+chrome.tabs.onActivated.addListener(({ tabId, windowId }) => noteActive(tabId, windowId));
+chrome.tabs.onRemoved.addListener((tabId) => {
+  tabOwners.delete(tabId);
+  for (const [windowId, recent] of recentTabs) recentTabs.set(windowId, recent.filter((id) => id !== tabId));
+});
+chrome.windows.onRemoved.addListener((windowId) => recentTabs.delete(windowId));
+
+// Chrome reports the focus change of a pop-up window before the pop-up itself,
+// so the change is applied late enough for its opener to be looked up first.
+chrome.windows.onFocusChanged.addListener((windowId) => setTimeout(() => { focusedWindow = windowId; }, FOCUS_MS));
+
+chrome.webNavigation.onCreatedNavigationTarget.addListener(({ sourceTabId, tabId }) => {
+  const controllerId = bridgedOwner(sourceTabId);
+  if (!controllerId) return;
+  const before = focusedWindow;
+  tabOwners.set(tabId, controllerId);
+  send({ kind: "opened", controllerId, tabId, openerTabId: sourceTabId });
+  void chrome.tabs.get(sourceTabId).then(({ windowId }) => giveBack(tabId, windowId, before)).catch(() => {});
 });
 
 chrome.debugger.onDetach.addListener((source, reason) => {
@@ -159,10 +240,14 @@ chrome.debugger.onDetach.addListener((source, reason) => {
     if (session.tabId === source.tabId) {
       sessions.delete(sessionId);
       tabOwners.delete(session.tabId);
+      forgetFrames(session.tabId);
       send({ kind: "detached", controllerId: session.controllerId, sessionId, tabId: session.tabId, params: { reason } });
     }
   }
 });
+
+void chrome.tabs.query({ active: true }).then((tabs) => tabs.forEach((tab) => noteActive(tab.id, tab.windowId)));
+void chrome.windows.getAll().then((windows) => { focusedWindow = windows.find(({ focused }) => focused)?.id ?? NO_WINDOW; });
 
 const restored = chrome.alarms.get(RECONNECT_ALARM).then((alarm) => {
   if (alarm) nativeAttempts = MAX_NATIVE_ATTEMPTS;

@@ -8,7 +8,8 @@
     "debugger",
     "nativeMessaging",
     "offscreen",
-    "tabs"
+    "tabs",
+    "webNavigation"
   ],
   "background": {
     "service_worker": "background.js",
