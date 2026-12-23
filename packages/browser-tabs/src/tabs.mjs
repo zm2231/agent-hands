@@ -293,6 +293,7 @@ export class Tabs {
         forgetIt();
       };
       context.on('close', closed);
+      pending.context = context;
       try {
         await within(Promise.resolve(this.prepare?.(owner, context)), RESPOND_MS, 'the browser did not get the session ready in time; try again');
       } catch (error) {
@@ -325,6 +326,13 @@ export class Tabs {
   explain(tab, error) {
     if (error instanceof TabError) return error;
     return tab.gone ? this.lost(tab) : actionFailure(error);
+  }
+
+  // Playwright also rejects a close when what it closes has just gone with the browser.
+  async remains(open) {
+    const deadline = Date.now() + CLOSING_MS;
+    while (open() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, SETTLE_POLL_MS));
+    return open();
   }
 
   // Playwright rejects calls on a closing page a moment before it says the page closed.
@@ -599,7 +607,7 @@ export class Tabs {
   // still holding the page BLOCKED_MS past its time limit is ended. Chrome only
   // does that through a session opened before the loop began.
   async unblock(tab) {
-    if (tab.gone || tab.dialog) return false;
+    if (tab.gone || tab.dialog || !tab.session) return false;
     const send = (method, params) => within(tab.session.send(method, params), BLOCKED_MS, 'busy');
     const blocked = await send('Runtime.evaluate', { expression: '1' }).then(() => false, error => error.code === 'timeout');
     if (!blocked || tab.gone || tab.dialog) return false;
@@ -919,10 +927,12 @@ export class Tabs {
     try {
       await within(tab.page.close(), RESPOND_MS, `the browser has not confirmed that tab ${tab.id} closed; try again`);
     } catch (error) {
-      if (error.code === 'timeout' && !tab.page.isClosed()) {
-        tab.gone = undefined;
-        this.tabs.set(tab.id, tab);
-        throw error;
+      if (await this.remains(() => !tab.page.isClosed() && !this.stopped(tab))) {
+        if (tab.gone === 'closed' && this.contexts.get(tab.owner)?.context === tab.page.context()) {
+          tab.gone = undefined;
+          this.tabs.set(tab.id, tab);
+        }
+        throw this.explain(tab, error);
       }
     }
     return { closed: [tab.id] };
@@ -937,10 +947,20 @@ export class Tabs {
     // Before the browser has launched there is no context, and none will be made.
     const ending = this.ending.get(owner) ?? new Set();
     if (pending?.launched) {
-      const end = pending.then(context => context.close()).catch(() => {}).then(() => {
+      const ended = () => {
         ending.delete(end);
         if (ending.size === 0 && this.ending.get(owner) === ending) this.ending.delete(owner);
-      });
+      };
+      const end = pending.then(async context => {
+        context.once('close', ended);
+        try {
+          await context.close();
+        } catch (error) {
+          const browser = context.browser();
+          if (await this.remains(() => browser.isConnected() && browser.contexts().includes(context))) throw actionFailure(error);
+        }
+      }, () => {}).then(ended);
+      end.catch(() => {});
       ending.add(end);
       this.ending.set(owner, ending);
     }
@@ -956,6 +976,7 @@ export class Tabs {
 
   forget() {
     this.tabs.clear();
+    this.ending.clear();
     for (const [owner, pending] of this.contexts) {
       // One still launching belongs to the next browser.
       if (!pending.launched) continue;

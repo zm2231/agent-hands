@@ -187,6 +187,7 @@ async function until(done) {
 
 test('while the browser does not answer, open and close say so in time, and nothing is left once it does', { timeout: 60_000 }, async t => {
   const { tabs, chrome, at, stop, resume } = await stopped(t);
+  const before = chrome.browser.contexts().length;
   stop();
   const started = Date.now();
   await Promise.all([
@@ -196,7 +197,7 @@ test('while the browser does not answer, open and close say so in time, and noth
   ]);
   assert.ok(Date.now() - started < 15_000, `took ${Date.now() - started} ms`);
   resume();
-  await until(() => chrome.browser.contexts().flatMap(context => context.pages()).length === 0 && chrome.browser.contexts().length <= 2);
+  await until(() => chrome.browser.contexts().flatMap(context => context.pages()).length === 0 && chrome.browser.contexts().length === before);
   assert.deepEqual((await tabs.list({ owner: at.owner })).tabs, []);
   const { tab } = await tabs.open({ owner: at.owner });
   stop();
@@ -204,6 +205,44 @@ test('while the browser does not answer, open and close say so in time, and noth
   resume();
   await tabs.closeOwner({ owner: at.owner });
   assert.ok(!chrome.browser.contexts().some(context => context.pages().length > 0), tab);
+});
+
+test('a tab whose close is not confirmed does not come back once its session is closed', { timeout: 40_000 }, async t => {
+  const { tabs, chrome, at, stop, resume } = await stopped(t);
+  const before = chrome.browser.contexts().length;
+  stop();
+  await Promise.all([assert.rejects(tabs.close(at)), assert.rejects(tabs.closeOwner({ owner: at.owner }), { code: 'timeout' })]);
+  assert.deepEqual((await tabs.list({ owner: at.owner })).tabs, []);
+  resume();
+  await tabs.closeOwner({ owner: at.owner });
+  assert.equal(chrome.browser.contexts().length, before - 1);
+});
+
+test('a close the browser refuses is reported, and one refused because the browser stopped is not', { timeout: 30_000 }, async t => {
+  const { tabs, chrome, at } = await open(t);
+  const { page } = tabs.tabs.get(at.tab);
+  const context = page.context();
+  const [closePage, closeContext] = [page.close, context.close];
+  const refuse = async () => { throw new Error('refused'); };
+  page.close = refuse;
+  context.close = refuse;
+  await assert.rejects(tabs.close(at), { code: 'action_failed', message: /refused/ });
+  assert.deepEqual((await tabs.list({ owner: 'a' })).tabs.map(({ tab }) => tab), [at.tab]);
+  for (let i = 0; i < 2; i++) await assert.rejects(tabs.closeOwner({ owner: 'a' }), { code: 'action_failed', message: /refused/ });
+  await closeContext.call(context);
+  await tabs.closeOwner({ owner: 'a' });
+  const { tab } = await tabs.open({ owner: 'b' });
+  tabs.tabs.get(tab).page.close = async () => { await chrome.close(); throw new Error('Target closed'); };
+  assert.deepEqual(await tabs.close({ owner: 'b', tab }), { closed: [tab] });
+  page.close = closePage;
+});
+
+test('a script a dialog interrupts in a tab with no debugging session fails quietly', async t => {
+  const { tabs, at } = await open(t);
+  await tabs.evaluate({ ...at, limit: 9999, expression: "() => { confirm('Go?'); return new Promise(() => {}) }", timeoutMs: 200 });
+  tabs.tabs.get(at.tab).session = null;
+  await tabs.dialog({ ...at, accept: true });
+  await new Promise(resolve => setTimeout(resolve, 600));
 });
 
 test('a session whose setup never ends fails to open and is closed', { timeout: 30_000 }, async t => {
