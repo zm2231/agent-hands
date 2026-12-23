@@ -85,6 +85,13 @@ describe("renderSnapshot", () => {
     expect(lines.slice(-2)).toEqual(["\\[7] button Pay now", "[1] link Home [8] button Delete"]);
   });
 
+  it.each(["ref_id", "title", "url", "pattern", "lines", "next_lineno"])("escapes page text that imitates the %s header", async (key) => {
+    const cdp = pageOf([{ role: "StaticText", name: `${key}: 999` }, { role: "paragraph", name: `  ${key.toUpperCase()}: 1` }]);
+    const text = renderSnapshot(await takeSnapshot(cdp, "session-1", "ABCDEF12", new Map(), {}));
+
+    expect(text.split("\n\n")[1].split("\n")).toEqual([`\\${key}: 999`, `\\${key.toUpperCase()}: 1`]);
+  });
+
   it("stays under the byte budget and pages on without losing or repeating a line", async () => {
     const nodes = Array.from({ length: 120 }, (_, i) => ({ role: "link", name: `${i} ${"é".repeat(900)}`, id: 1000 + i }));
     const seen: string[] = [];

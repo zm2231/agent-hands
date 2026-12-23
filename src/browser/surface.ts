@@ -54,19 +54,20 @@ let extensionConnection: Awaited<ReturnType<typeof createExtensionConnection>> |
 const bridges = new Map<string, TabBridge>(); // targetId -> TabBridge
 
 const AUTO_EXTENSION_TIMEOUT_MS = 3_000;
+const STOP_PENDING_MS = 2_000;
 
 type RootConnection = { client: CDPClient; extensionConnection: Awaited<ReturnType<typeof createExtensionConnection>> | null };
 type RootConnectionDeps = {
   hasManifest(): Promise<boolean>;
-  connectExtension(timeoutMs: number): ReturnType<typeof createExtensionConnection>;
-  connectTcp(): Promise<CDPClient>;
+  connectExtension(timeoutMs: number, signal?: AbortSignal): ReturnType<typeof createExtensionConnection>;
+  connectTcp(signal?: AbortSignal): Promise<CDPClient>;
 };
 
 const defaultRootConnectionDeps: RootConnectionDeps = {
   hasManifest: hasNativeMessagingHostManifest,
   connectExtension: createExtensionConnection,
-  async connectTcp() {
-    return createCDPClient(await discoverEndpoint());
+  async connectTcp(signal) {
+    return createCDPClient(await discoverEndpoint(), signal);
   },
 };
 
@@ -77,48 +78,66 @@ function errorMessage(error: unknown): string {
 export async function selectRootConnection(
   mode: string | undefined,
   deps: RootConnectionDeps = defaultRootConnectionDeps,
+  signal?: AbortSignal,
 ): Promise<RootConnection> {
-  if (mode === "tcp") return { client: await deps.connectTcp(), extensionConnection: null };
+  if (mode === "tcp") return { client: await deps.connectTcp(signal), extensionConnection: null };
   if (mode === "extension") {
-    const connection = await deps.connectExtension(60_000);
+    const connection = await deps.connectExtension(60_000, signal);
     return { client: connection.client, extensionConnection: connection };
   }
   if (mode !== undefined) throw new Error("AGENT_HANDS_BROWSER_TRANSPORT must be tcp or extension.");
-  if (!await deps.hasManifest()) return { client: await deps.connectTcp(), extensionConnection: null };
+  if (!await deps.hasManifest()) return { client: await deps.connectTcp(signal), extensionConnection: null };
   try {
-    const connection = await deps.connectExtension(AUTO_EXTENSION_TIMEOUT_MS);
+    const connection = await deps.connectExtension(AUTO_EXTENSION_TIMEOUT_MS, signal);
     return { client: connection.client, extensionConnection: connection };
   } catch (extensionError) {
+    signal?.throwIfAborted();
     try {
-      return { client: await deps.connectTcp(), extensionConnection: null };
+      return { client: await deps.connectTcp(signal), extensionConnection: null };
     } catch (tcpError) {
       throw new Error(`The Chrome extension did not connect: ${errorMessage(extensionError)} The remote-debugging fallback also failed: ${errorMessage(tcpError)}`, { cause: extensionError });
     }
   }
 }
 
-let rootConnecting: Promise<CDPClient> | null = null;
-let rootGeneration = 0;
+type PendingRoot = { controller: AbortController; work: Promise<CDPClient>; client: Promise<CDPClient> };
+let pendingRoot: PendingRoot | null = null;
 
-export async function ensureRoot(connect: () => Promise<RootConnection> = () => selectRootConnection(process.env.AGENT_HANDS_BROWSER_TRANSPORT)): Promise<CDPClient> {
+export async function ensureRoot(connect: (signal: AbortSignal) => Promise<RootConnection> = connectDefaultRoot): Promise<CDPClient> {
   if (rootCDP) return rootCDP;
-  if (rootConnecting) return rootConnecting;
-  const connecting = connectRoot(connect, rootGeneration);
-  rootConnecting = connecting;
+  if (pendingRoot) return pendingRoot.client;
+  const controller = new AbortController();
+  const { signal } = controller;
+  const work = connect(signal).then(async (connected) => {
+    if (signal.aborted) {
+      try {
+        await connected.extensionConnection?.close();
+      } finally {
+        connected.client.close();
+      }
+      throw signal.reason;
+    }
+    adoptRoot(connected);
+    if (connected.extensionConnection) await warnIfBrowserHostVersionDrift();
+    return connected.client;
+  });
+  const stopped = new Promise<never>((_, reject) => {
+    signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+  });
+  const pending: PendingRoot = { controller, work, client: Promise.race([work, stopped]) };
+  pendingRoot = pending;
   try {
-    return await connecting;
+    return await pending.client;
   } finally {
-    if (rootConnecting === connecting) rootConnecting = null;
+    if (pendingRoot === pending) pendingRoot = null;
   }
 }
 
-async function connectRoot(connect: () => Promise<RootConnection>, generation: number): Promise<CDPClient> {
-  const { client, extensionConnection: connection } = await connect();
-  if (generation !== rootGeneration) {
-    await connection?.close();
-    client.close();
-    throw new Error("The browser connection was stopped while it was starting.");
-  }
+function connectDefaultRoot(signal: AbortSignal): Promise<RootConnection> {
+  return selectRootConnection(process.env.AGENT_HANDS_BROWSER_TRANSPORT, defaultRootConnectionDeps, signal);
+}
+
+function adoptRoot({ client, extensionConnection: connection }: RootConnection): void {
   rootCDP = client;
   extensionConnection = connection;
   client.on("close", () => {
@@ -129,21 +148,28 @@ async function connectRoot(connect: () => Promise<RootConnection>, generation: n
     for (const b of bridges.values()) b.close();
     bridges.clear();
   });
-  if (connection) await warnIfBrowserHostVersionDrift();
-  return client;
 }
 
 export async function closeBrowserConnection(): Promise<void> {
   const cdp = rootCDP;
   const connection = extensionConnection;
-  rootGeneration++;
-  rootConnecting = null;
+  const pending = pendingRoot;
+  pendingRoot = null;
   rootCDP = null;
   extensionConnection = null;
   for (const bridge of bridges.values()) bridge.close();
   bridges.clear();
+  pending?.controller.abort(new Error("The browser connection was stopped while it was starting."));
   await connection?.close();
   cdp?.close();
+  if (pending) await settledWithin(pending.work, STOP_PENDING_MS);
+}
+
+async function settledWithin(work: Promise<unknown>, ms: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<void>((resolve) => { timer = setTimeout(resolve, ms); });
+  await Promise.race([work.then(() => {}, () => {}), expired]);
+  clearTimeout(timer);
 }
 
 async function getPages(cdp: CDPClient): Promise<Array<{ targetId: string; title: string; url: string }>> {
@@ -295,6 +321,11 @@ async function handleSingleAction(
     }
   }
 
+  if (action === "stop" && !fields.ref_id) {
+    await closeBrowserConnection();
+    return { result: "All tab bridges closed." };
+  }
+
   // All remaining actions need CDP.
   const cdp = await ensureRoot();
 
@@ -331,18 +362,10 @@ async function handleSingleAction(
   }
 
   if (action === "stop") {
-    const refId = fields.ref_id as string | undefined;
-    if (refId) {
-      const pages = await getPages(cdp);
-      const targetId = resolveTargetId(refId, pages);
-      const bridge = bridges.get(targetId);
-      if (bridge) bridge.close();
-      return { ref_id: refId, result: "Tab bridge closed." };
-    }
-    for (const b of bridges.values()) b.close();
-    bridges.clear();
-    await closeBrowserConnection();
-    return { result: "All tab bridges closed." };
+    const refId = fields.ref_id as string;
+    const targetId = resolveTargetId(refId, await getPages(cdp));
+    bridges.get(targetId)?.close();
+    return { ref_id: refId, result: "Tab bridge closed." };
   }
 
   // Tab-scoped actions.

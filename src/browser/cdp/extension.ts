@@ -195,13 +195,14 @@ class ExtensionTransport implements CDPTransport {
   }
 }
 
-export async function createExtensionConnection(timeoutMs = CONNECTION_TIMEOUT_MS): Promise<ExtensionConnection> {
+export async function createExtensionConnection(timeoutMs = CONNECTION_TIMEOUT_MS, signal?: AbortSignal): Promise<ExtensionConnection> {
   const path = brokerSocketPath();
   const controllerId = randomBytes(16).toString("hex");
   const token = randomBytes(32).toString("hex");
   await writeControllerToken(controllerId, token);
   let socket!: Socket;
   try {
+    signal?.throwIfAborted();
     socket = await new Promise<Socket>((resolve, reject) => {
     let settled = false;
     let candidate: Socket | undefined;
@@ -209,6 +210,7 @@ export async function createExtensionConnection(timeoutMs = CONNECTION_TIMEOUT_M
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      signal?.removeEventListener("abort", abort);
       if (error) reject(error);
       else resolve(connected!);
     };
@@ -226,6 +228,8 @@ export async function createExtensionConnection(timeoutMs = CONNECTION_TIMEOUT_M
       });
     };
     const timer = setTimeout(() => { candidate?.destroy(); finish(new Error(`Timed out waiting for the agent-hands Chrome broker at ${path}. The extension may not be running. Chrome must be running with at least one window open in the profile that has the extension. If one is open, reload the extension at chrome://extensions. If that does not help, run agent-hands browser-host-status to check the native host.`)); }, timeoutMs);
+    const abort = () => { candidate?.destroy(); finish(signal?.reason); };
+    signal?.addEventListener("abort", abort, { once: true });
     attempt();
     });
     const transport = new ExtensionTransport(socket, controllerId);

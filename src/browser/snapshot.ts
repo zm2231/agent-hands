@@ -60,10 +60,12 @@ function oneLine(s: string): string {
   return s.replace(/\s*[\r\n\u2028\u2029]\s*/g, " ").replace(/[\u0000-\u001f\u007f]/g, " ");
 }
 
-// Page text that looks like an element line is escaped so a page cannot forge one.
+const RESERVED_LINE = /^\s*(\[\d+\]|(ref_id|title|url|pattern|lines|next_lineno):)/i;
+
+// Page text that looks like an element or header line is escaped so a page cannot forge one.
 function renderLine(line: ContentLine): string {
   const text = oneLine(line.text);
-  return line.element_id == null && /^\s*\[\d+\]/.test(text) ? `\\${text.trimStart()}` : text;
+  return line.element_id == null && RESERVED_LINE.test(text) ? `\\${text.trimStart()}` : text;
 }
 
 export function renderSnapshot(result: SnapshotResult): string {
