@@ -141,18 +141,15 @@ describe.concurrent("the z-agent-browser command", { timeout: 60_000 }, () => {
     writeFileSync(join(home, "data.csv"), "a,b");
     await ok("open", `${base}/form`);
     const said: Record<string, string> = {};
+    const asPrinted = (example: string) => new Promise<string>((done, fail) => {
+      execFile("/bin/sh", ["-c", `"$NODE" "$MAIN" ${example}`], { env: { ...env, NODE: process.execPath, MAIN: main }, cwd: home }, (error, out, err) => error ? fail(new Error(`${example}: ${err}`)) : done(out));
+    });
     for (const example of examples) {
-      const waits = example.startsWith("wait ");
-      if (waits) await ok("eval", `void setTimeout(() => { ${example.includes("--text") ? "note.textContent = 'Saved'" : "history.pushState(0, '', '/done')"}; window.came = Date.now() }, 1500)`);
-      said[example.split(" ")[0]] = await new Promise<string>((done, fail) => {
-        execFile("/bin/sh", ["-c", `"$NODE" "$MAIN" ${example}`], { env: { ...env, NODE: process.execPath, MAIN: main }, cwd: home }, (error, out, err) => error ? fail(new Error(`${example}: ${err}`)) : done(out));
-      });
-      const returned = Date.now();
-      if (waits) {
-        await ok("wait", "--fn", "window.came");
-        expect(returned, example).toBeGreaterThanOrEqual(Number(await ok("eval", "window.came")));
-        await ok("eval", "void delete window.came");
+      if (example.startsWith("wait ")) {
+        await expect(asPrinted(`${example} --timeout 300`)).rejects.toThrow("did not come");
+        await ok("eval", example.includes("--text") ? "note.textContent = 'Saved'" : "history.pushState(0, '', '/done')");
       }
+      said[example.split(" ")[0]] = await asPrinted(example);
     }
     expect(JSON.parse(JSON.parse(said.eval))).toEqual({ cookie: "sid=42" });
     expect(await ok("get", "text", "#saves")).toBe("xx");
