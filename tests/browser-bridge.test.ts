@@ -73,6 +73,26 @@ describe("the bridge between the engine and the user's Chrome", () => {
     expect(heard.at(-2)?.id).toBe(id);
   });
 
+  it("passes on other tabs' events while a tab opens, and introduces the new tab before its first reply and event", async () => {
+    let hold: (() => void) | undefined;
+    const { engine, heard, call, send } = await connect((message, reply) => {
+      if (message.method !== "Target.getTargetInfo" || message.sessionId !== "s7") return fine(message, reply);
+      hold = () => reply({ id: message.id, ok: true, result: { targetInfo: { targetId: "Ts7", type: "page" } } });
+      return true;
+    }, (bridge) => bridge.claim(8));
+    const before = heard.length;
+    engine.send(JSON.stringify({ id: 99, method: "Target.createTarget" }));
+    await vi.waitFor(() => expect(hold).toBeDefined());
+    send({ kind: "event", sessionId: "s8", method: "Page.loadEventFired", params: {} });
+    await vi.waitFor(() => expect(heard).toHaveLength(before + 1));
+    hold!();
+    await vi.waitFor(() => expect(heard.some(({ id }) => id === 99)).toBe(true));
+    await call("Page.enable", {}, "s7");
+    send({ kind: "event", sessionId: "s7", method: "Page.frameNavigated", params: {} });
+    await vi.waitFor(() => expect(heard.at(-1)?.method).toBe("Page.frameNavigated"));
+    expect(heard.slice(before).map(({ id, method }) => method ?? (id === 99 ? "created" : "enabled"))).toEqual(["Page.loadEventFired", "Target.attachedToTarget", "created", "enabled", "Page.frameNavigated"]);
+  });
+
   it("opens tabs in the background and introduces the tabs a page opens with their opener", async () => {
     const { call, heard, asked, send } = await connect(() => {});
     expect((await call("Target.createTarget", { url: "http://x/" })).result).toEqual({ targetId: "Ts7" });
