@@ -519,8 +519,8 @@ export class Tabs {
     this.stillOpen(tab);
     const bytes = Buffer.byteLength(body);
     const lines = body === '' ? 0 : body.split('\n').length;
-    const whole = { ...out, bytes, lines, truncated: false, [field]: body };
-    if (encodedBytes(JSON.stringify(whole)) <= limit) return whole;
+    const whole = { ...out, bytes, lines, truncated: false, [field]: '' };
+    if (encodedBytes(JSON.stringify(whole)) + encodedBytes(body) <= limit) return { ...whole, [field]: body };
     const file = this.keep(tab, extension, body);
     const full = `The whole ${noun} is in ${file} (${bytes} bytes, ${lines} lines); read it there.${note}`;
     const rest = { ...out, file, bytes, lines, truncated: true, full, [field]: '' };

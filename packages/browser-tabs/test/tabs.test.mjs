@@ -182,8 +182,9 @@ test('when Chromium crashes under a running host its tabs are gone and open star
   const url = await serve(t);
   const host = startHost(t);
   const owner = 'session-a';
-  const { tab } = await ok(host, 'tabs.open', { owner, url });
+  const { tab } = await ok(host, 'tabs.open', { owner, url: `${url}/long` });
   const { file } = await ok(host, 'tabs.snapshot', { limit: LIMIT, owner, tab });
+  assert.ok(fs.existsSync(file));
   await host.crash();
   for (let attempt = 0; (await ok(host, 'tabs.list', { owner })).tabs.length > 0; attempt++) {
     assert.ok(attempt < 100, 'the tab outlived its browser');
@@ -277,7 +278,7 @@ test('a page whose title and URL are each over the limit still returns a result 
   }
   const taken = await ok(host, 'tabs.snapshot', { limit: LIMIT, owner, tab });
   assert.ok(taken.title.endsWith('…') && taken.url.endsWith('…'), `${taken.title.slice(-20)} ${taken.url.slice(-20)}`);
-  assert.match(fs.readFileSync(taken.file, 'utf8'), /body/);
+  assert.match(taken.snapshot, /body/);
 });
 
 test('an owner keeps no more than its cap, and one result over it is refused', () => {

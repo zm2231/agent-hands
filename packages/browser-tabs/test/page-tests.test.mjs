@@ -61,7 +61,10 @@ test('a wait on a script that never ends says how long that took and leaves the 
 
 test('a long evaluate result keeps the whole value in a file, and a short one writes none', async t => {
   const { run } = await open(t, { '/': '<p>x</p>' });
-  assert.equal((await run('evaluate', { expression: '"y"' })).file, undefined);
+  for (const [text, size] of [['y', 1], ['"', 7_000]]) {
+    const short = await run('evaluate', { expression: `${JSON.stringify(text)}.repeat(${size})` });
+    assert.deepEqual([short.result, short.truncated, short.file], [text.repeat(size), false, undefined]);
+  }
   const out = await run('evaluate', { expression: '"y".repeat(50_000)' });
   assert.equal(out.truncated, true);
   assert.equal(fs.readFileSync(out.file, 'utf8'), 'y'.repeat(50_000));
@@ -88,7 +91,7 @@ test('console keeps messages, uncaught errors and failed requests across navigat
   await run('wait', { expression: 'true' });
   const many = await run('console');
   assert.deepEqual([many.entries, many.dropped], [500, 200]);
-  assert.match(fs.readFileSync(many.file, 'utf8'), /n699/);
+  assert.match(many.console, /n699/);
 });
 
 test('a message that arrives while the console is read and cleared is not lost', async t => {
