@@ -271,6 +271,31 @@ describe.concurrent("the z-agent-browser command", { timeout: 60_000 }, () => {
     rmSync(home, { recursive: true, force: true });
   });
 
+  it("sends a close once, also when its answer is lost, and does not wait for one forever", { timeout: 90_000 }, async () => {
+    const { home, run, socket } = shell();
+    mkdirSync(join(home, "run"));
+    const got: string[] = [];
+    let drop = true;
+    const peer = net.createServer((connection) => {
+      connection.write(`${JSON.stringify({ hello: runningVersion() })}\n`);
+      connection.on("data", (line) => {
+        got.push(JSON.parse(String(line)).command.name);
+        if (drop) connection.destroy();
+      });
+      connection.on("error", () => {});
+    });
+    await new Promise<void>((ready) => peer.listen(socket, ready));
+    expect((await run("close", "--all")).out).toBe("✓ Browser closed");
+    expect(got).toEqual(["close"]);
+    drop = false;
+    const [close, status] = await Promise.all([run("close"), run("status")]);
+    expect(close.err).toContain('did not finish "close" within 60 s, so it may or may not have happened');
+    expect(status.code).toBe(1);
+    expect(got.sort()).toEqual(["close", "close", "status"]);
+    await new Promise((resolve) => peer.close(resolve));
+    rmSync(home, { recursive: true, force: true });
+  });
+
   it("gives up on a background process that never answers", async () => {
     const { home, run, socket } = shell();
     mkdirSync(join(home, "run"));

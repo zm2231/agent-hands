@@ -8,6 +8,7 @@ import { homeDir, logPath, onLine, sendLine, socketPath, type Greeting, type Rep
 
 const START_MS = 15_000;
 const RESTART_MS = 250;
+const UNQUEUED_MS = 60_000;
 const NEVER_STARTS = new Set(["close", "status", "session list"]);
 const NOT_RUNNING: Record<string, Record<string, unknown>> = { close: { closed: false, running: false }, status: { launched: false }, "session list": { sessions: [] } };
 
@@ -42,7 +43,7 @@ function attempt(message: Request, until: number): Promise<Answer | "absent" | "
     let sent = false;
     let answered = false;
     const socket = net.connect(socketPath());
-    const silent = setTimeout(() => {
+    let silent = setTimeout(() => {
       reject(notAnswering());
       socket.destroy();
     }, Math.max(until - Date.now(), 0));
@@ -53,7 +54,8 @@ function attempt(message: Request, until: number): Promise<Answer | "absent" | "
     socket.on("close", () => {
       clearTimeout(silent);
       if (answered) return;
-      if (sent && !NEVER_STARTS.has(message.command.name)) reject(new Error(`The browser stopped before it answered, so "${message.command.name}" may or may not have happened. Its session is gone: open the page again and check before you repeat it.`));
+      if (sent && message.command.name === "close") resolve({ data: { closed: true }, notes: [] });
+      else if (sent && !NEVER_STARTS.has(message.command.name)) reject(new Error(`The browser stopped before it answered, so "${message.command.name}" may or may not have happened. Its session is gone: open the page again and check before you repeat it.`));
       else resolve(connected ? "leaving" : "absent");
     });
     onLine(socket, (line) => {
@@ -74,6 +76,13 @@ function attempt(message: Request, until: number): Promise<Answer | "absent" | "
       }
       sent = true;
       clearTimeout(silent);
+      if (NEVER_STARTS.has(message.command.name)) {
+        silent = setTimeout(() => {
+          reject(new Error(`The browser's background process did not finish "${message.command.name}" within ${UNQUEUED_MS / 1_000} s, so it may or may not have happened. End the process that holds ${socketPath()}.`));
+          answered = true;
+          socket.destroy();
+        }, UNQUEUED_MS);
+      }
       sendLine(socket, message);
     });
   });
