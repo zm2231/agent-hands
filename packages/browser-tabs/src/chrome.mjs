@@ -11,13 +11,20 @@ import { chromium } from 'playwright-core';
 // the owner died. It finds Chrome by the switch only that Chrome was given and
 // checks it again just before the signal, so another process that has taken over
 // the id is left alone. It repeats because Chrome may still be starting or
-// writing its last files.
+// writing its last files. A killed Chrome also leaves the folder of its socket,
+// which it puts in the system's temporary folder whatever TMPDIR says.
 const OWNED = '--browser-tabs-files';
 const CLOSE_MS = 10_000;
 const GUARD = `keep=
+sockets=
 while IFS= read -r line; do
-  [ "$line" = keep ] && keep=1
+  case $line in
+    (keep) keep=1 ;;
+    (*) sockets=$line ;;
+  esac
 done
+[ -z "$sockets" ] && sockets=$(readlink "$TEMP/profile/SingletonSocket")
+sockets=\${sockets%/*}
 for _ in 1 2 3 4 5 6 7 8 9 10; do
   ps -axww -o pid=,args= | while read -r pid args; do
     case $args in (*"${OWNED}=$FILES"*)
@@ -27,6 +34,7 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do
     esac
   done
   rm -rf -- "$FILES" "$TEMP"
+  case $sockets in (*/com.google.Chrome.*|*/org.chromium.Chromium.*) rm -rf -- "$sockets" ;; esac
   [ -z "$keep" ] && rm -rf -- "$DIR"
   sleep 0.2
 done`;
@@ -38,6 +46,7 @@ async function guard(dir, files, temp) {
   shell.unref();
   shell.stdin.unref();
   return {
+    sockets: link => shell.stdin.write(`${link}\n`),
     release: () => shell.stdin.end('keep\n'),
   };
 }
@@ -89,6 +98,7 @@ export class Chrome {
         ...(this.executablePath ? { executablePath: this.executablePath } : { channel: 'chrome' }),
       });
       browser = own.browser();
+      guarded.sockets(await fs.promises.readlink(path.join(temp, 'profile', 'SingletonSocket')).catch(() => ''));
       // Closing its only window can end a visible Chrome.
       if (this.headless) await own.pages()[0]?.close();
       if (starting.closed) throw new Error('Chrome was closed while it was starting');

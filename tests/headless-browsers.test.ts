@@ -24,6 +24,7 @@ beforeAll(async () => {
     if (request.url === "/login") response.setHeader("set-cookie", "who=me; Path=/");
     if (request.url === "/who") return void response.end(`<p>cookie:${request.headers.cookie ?? "none"}</p>`);
     if (request.url === "/never") return;
+    if (request.url === "/missing") return void response.writeHead(404).end("<title>Missing</title><p>No such page</p>");
     if (request.url === "/pending") return void response.end("<title>Pending</title><p>Loading</p><script>fetch('/never')</script>");
     if (request.url === "/opener") return void response.end("<title>Opener</title><script>window.open('/next')</script>");
     if (request.url === "/asks") return void response.end("<title>Asks</title><script>window.open('/next'); fetch('/never'); setTimeout(() => alert('Hi'), 500)</script>");
@@ -97,6 +98,15 @@ describe("named headless browsers", () => {
     rmSync(shot.file);
     await close();
   }, 60_000);
+
+  it("says when the server answered with an error, and what an action could not find", { timeout: 30_000 }, async () => {
+    const { ok, fail, close } = await connect();
+    const page = await ok({ action: "open", browser: "qa", url: `${base}/missing` });
+    expect(page).toContain("status: 404");
+    expect(await ok({ action: "open", ref_id: refOf(page) })).not.toContain("status:");
+    expect(await fail({ action: "click", ref_id: refOf(page), selector: "#nope" })).toContain("nothing on the page matches locator('#nope')");
+    await close();
+  });
 
   it("reads long pages in parts and local files", async () => {
     const { ok, close } = await connect();

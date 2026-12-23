@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, extname, join } from "node:path";
-import { Chrome, Output, Tabs, type Landed, type TabState } from "@zmerchant/browser-tabs";
+import { Chrome, Output, Tabs, type Landed, type Reached, type TabState } from "@zmerchant/browser-tabs";
 import type { BrowserContext, BrowserContextOptions, CDPSession, Locator, Page, Request, Response } from "playwright-core";
 import { KeyedQueue } from "../browser/keyed-queue.js";
 import type { Command, Launch } from "./args.js";
@@ -12,7 +12,10 @@ const IDLE_MS = 30 * 60_000;
 const LIMIT = 64 << 20;
 const TIMEOUT_MS = 10_000;
 const LONG_MS = 30_000;
+const STATE_MS = 5_000;
+const STUCK_MS = 1_000;
 const KEPT = 500;
+const UNMATCHED = "nothing on the page matches ";
 const VIEWPORT = { width: 1280, height: 720 };
 const PLATFORM: Partial<Record<NodeJS.Platform, string>> = { darwin: "Macintosh; Intel Mac OS X 10_15_7", win32: "Windows NT 10.0; Win64; x64" };
 const BEFORE_A_PAGE = new Set(["open", "start", "tab new", "state load", "set viewport", "set headers", "set offline", "set geo", "set media", "network route", "network unroute", "cookies set", "dialog accept", "dialog dismiss"]);
@@ -38,8 +41,8 @@ interface Session {
   notes: string[];
   announced: Set<string>;
   requests: Seen[];
-  messages: Array<{ type: string; text: string }>;
-  errors: string[];
+  messages: Array<{ type: string; text: string; at: string; page: string }>;
+  errors: Array<{ message: string; page: string }>;
   siteHeaders: Map<string, Record<string, string>>;
   siteSessions: Map<Page, CDPSession>;
   calls: number;
@@ -137,21 +140,20 @@ export class Sessions {
       return { data, notes: [...notes, ...current.notes.splice(0)] };
     } catch (error) {
       if (!current.tab) await this.end(current);
-      throw await this.explained(current, command, error);
+      throw this.explained(current, command, error);
     } finally {
       current.calls--;
       this.rest(current);
     }
   }
 
-  private async explained(session: Session, { target }: Command, error: unknown): Promise<unknown> {
-    if (!(error instanceof Error) || !/Timeout \d+ms exceeded/.test(error.message) || !target || !session.tab) return error;
-    const at = { owner: session.owner, tab: session.tab };
+  private explained(session: Session, { target }: Command, error: unknown): unknown {
+    if (!(error instanceof Error) || !target || !session.tab) return error;
     const { selector } = target as { selector?: string };
+    if (selector !== undefined && error.message.startsWith(UNMATCHED)) return new Error(`Nothing on the page matches ${JSON.stringify(selector)}.`, { cause: error });
+    if (!/Timeout \d+ms exceeded/.test(error.message)) return error;
     if (selector === undefined) return new Error(`${error.message} The element did not become ready; take a new snapshot.`, { cause: error });
-    const { value: found } = await session.engine.tabs.use(at, (page) => page.locator(selector).count()).catch(() => ({ value: undefined }));
-    if (found === 0) return new Error(`Nothing on the page matches ${JSON.stringify(selector)}.`, { cause: error });
-    return new Error(`${error.message} ${JSON.stringify(selector)} matches ${found ?? "an element"}, but it did not become ready: it may be hidden, disabled or covered.`, { cause: error });
+    return new Error(`${error.message} ${JSON.stringify(selector)} is on the page, but it did not become ready: it may be hidden, disabled or covered.`, { cause: error });
   }
 
   private rest(session: Session): void {
@@ -166,6 +168,7 @@ export class Sessions {
     };
     this.sessions.set(name, session);
     session.engine.sessions.add(session);
+    if (session.state && launch.persist && !statePath) session.notes.push(`Session "${name}" starts with the logins it saved last time, because of --persist or AGENT_BROWSER_PERSIST. Use another --session name to start without them.`);
     return session;
   }
 
@@ -233,8 +236,11 @@ export class Sessions {
       const entry = seen.get(request);
       if (entry) entry.failed = request.failure()?.errorText ?? "failed";
     });
-    context.on("console", (message) => keep(session.messages, { type: message.type(), text: message.text() }));
-    context.on("weberror", (error) => keep(session.errors, error.error()?.message ?? String(error.error())));
+    context.on("console", (message) => {
+      const { url, lineNumber } = message.location();
+      keep(session.messages, { type: message.type(), text: message.text(), at: url ? `${url}:${lineNumber + 1}` : "", page: message.page()?.url() ?? "" });
+    });
+    context.on("weberror", (error) => keep(session.errors, { message: error.error()?.message ?? String(error.error()), page: error.page()?.url() ?? "" }));
     context.on("page", (page) => {
       page.on("close", () => {
         session.siteSessions.delete(page);
@@ -263,8 +269,9 @@ export class Sessions {
   private async finish(session: Session): Promise<void> {
     const { engine, launch, context, name } = session;
     try {
-      const saved = launch.persist && context ? await context.storageState().catch(() => undefined) : undefined;
-      if (saved) writePrivate(this.statePath(name, launch), saved);
+      if (launch.persist && context) writePrivate(this.statePath(name, launch), await this.lastState(context));
+    } catch (error) {
+      console.error(`The logins of session "${name}" were not saved: ${withoutSecrets(error)}`);
     } finally {
       await engine.tabs.closeOwner({ owner: session.owner }).catch(() => {});
       engine.sessions.delete(session);
@@ -274,6 +281,17 @@ export class Sessions {
         rmSync(engine.dir, { recursive: true, force: true });
       }
     }
+  }
+
+  // storageState runs a script in every page and has no time limit of its own.
+  private async lastState(context: BrowserContext): Promise<StorageState> {
+    try {
+      return await inTime(context.storageState());
+    } catch (error) {
+      if (!(error instanceof Late)) throw error;
+    }
+    await Promise.all(context.pages().map((page) => inTime(page.evaluate("1"), STUCK_MS).catch((error) => error instanceof Late ? inTime(page.close()) : undefined)));
+    return inTime(context.storageState());
   }
 
   private async sendSiteHeaders(session: Session, page: Page): Promise<void> {
@@ -292,7 +310,7 @@ export class Sessions {
     await cdp.send("Fetch.enable", { patterns: [...session.siteHeaders.keys()].map((origin) => ({ urlPattern: `${origin}/*` })) });
   }
 
-  private async openTab(session: Session, url?: unknown): Promise<Landed> {
+  private async openTab(session: Session, url?: unknown): Promise<Reached> {
     if (this.sessions.get(session.name) !== session) throw closedBefore(session.name);
     return session.engine.tabs.open({ owner: session.owner, ...(url ? { url: String(url) } : {}) });
   }
@@ -352,6 +370,11 @@ export class Sessions {
       const { url, title } = state ?? (await tabs.list({ owner: session.owner })).tabs.find((entry) => entry.tab === session.tab)!;
       return { url, title };
     };
+    const reached = async ({ status, ...state }: Reached): Promise<Data> => {
+      const failed = status !== undefined && status >= 400;
+      if (failed) session.notes.push(`The server answered this page with HTTP ${status}.`);
+      return { ...await where(state), ...(failed ? { status } : {}) };
+    };
     const moved = async (work: (page: Page) => Promise<unknown>) => {
       await use(work, { settle: true, timeoutMs: LONG_MS + TIMEOUT_MS });
       return where();
@@ -359,16 +382,16 @@ export class Sessions {
 
     switch (command.name) {
       case "start": return { configured: true, headless: !session.launch.headed, stealth: session.launch.stealth === true };
-      case "state load": return typeof command.url === "string" ? where(await tabs.navigate({ ...at, url: command.url })) : { done: true };
+      case "state load": return typeof command.url === "string" ? reached(await tabs.navigate({ ...at, url: command.url })) : { done: true };
       case "open": {
         const url = String(command.url);
         if (command.headers) {
           session.siteHeaders.set(originOf(url), command.headers as Record<string, string>);
           await Promise.all(session.context!.pages().map((page) => this.sendSiteHeaders(session, page)));
         }
-        if (!command.waitUntil || command.waitUntil === "load") return where(await tabs.navigate({ ...at, url }));
-        await use((page) => page.goto(url, { waitUntil: command.waitUntil as "commit", timeout: LONG_MS }), { timeoutMs: LONG_MS + TIMEOUT_MS });
-        return where();
+        if (!command.waitUntil || command.waitUntil === "load") return reached(await tabs.navigate({ ...at, url }));
+        const response = await use((page) => page.goto(url, { waitUntil: command.waitUntil as "commit", timeout: LONG_MS }), { timeoutMs: LONG_MS + TIMEOUT_MS });
+        return reached({ ...await where(), status: response?.status() } as Reached);
       }
       case "back": return moved((page) => page.goBack({ timeout: LONG_MS }));
       case "forward": return moved((page) => page.goForward({ timeout: LONG_MS }));
@@ -443,7 +466,7 @@ export class Sessions {
       case "is enabled": return { enabled: await use((_, element) => element().isEnabled({ timeout: TIMEOUT_MS })) };
       case "is checked": return { checked: await use((_, element) => element().isChecked({ timeout: TIMEOUT_MS })) };
       case "console": return { messages: command.clear ? session.messages.splice(0) : session.messages };
-      case "errors": return { errors: (command.clear ? session.errors.splice(0) : session.errors).map((message) => ({ message })) };
+      case "errors": return { errors: command.clear ? session.errors.splice(0) : session.errors };
 
       case "wait": return this.wait(session, at, command, target, use);
 
@@ -497,14 +520,18 @@ export class Sessions {
         await session.context!.setGeolocation({ latitude: Number(command.latitude), longitude: Number(command.longitude) });
         return { set: true };
       case "set media": return change((page) => page.emulateMedia({ ...(command.dark ? { colorScheme: "dark" } : command.light ? { colorScheme: "light" } : {}), ...(command.reducedMotion ? { reducedMotion: "reduce" } : {}) }), { set: true });
-      case "state save": writePrivate(String(command.path), await session.context!.storageState()); return { path: command.path };
+      case "state save":
+        writePrivate(String(command.path), await inTime(session.context!.storageState()).catch((error: unknown) => {
+          throw error instanceof Late ? new Error("A page is not answering, so its storage could not be read. Open another page in that tab, or close the tab, and try again.", { cause: error }) : error;
+        }));
+        return { path: command.path };
 
       case "tab list": return { tabs: (await tabs.list({ owner: session.owner })).tabs.map(({ tab: id, title, url }, index) => ({ index, title, url, active: id === session.tab })) };
       case "tab new": {
         const opened = await this.openTab(session, command.url);
         session.tab = opened.tab;
         await this.resize(session);
-        return where(opened);
+        return reached(opened);
       }
       case "tab switch": case "tab close": {
         const all = (await tabs.list({ owner: session.owner })).tabs;
@@ -573,6 +600,14 @@ export class Sessions {
       }
     });
   }
+}
+
+class Late extends Error {}
+
+async function inTime<T>(work: Promise<T>, ms = STATE_MS): Promise<T> {
+  let timer: ReturnType<typeof setTimeout>;
+  const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Late(`no answer within ${ms} ms`)), ms); });
+  return Promise.race([work, late]).finally(() => clearTimeout(timer));
 }
 
 function sameLaunch(open: Launch, wanted: Launch): boolean {

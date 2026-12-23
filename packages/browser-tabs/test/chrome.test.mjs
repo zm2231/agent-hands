@@ -37,11 +37,13 @@ for (const end of ['SIGKILL', 'both', 'abort', 'exit', 'close']) {
     let out = '';
     owner.stdout.on('data', chunk => { out += chunk; });
     await new Promise(resolve => owner.once('close', resolve));
-    const { pids, profile } = JSON.parse(out);
+    const { pids, profile, socket } = JSON.parse(out);
     assert.ok(pids.length > 1);
     assert.ok(await until(() => !pids.some(alive)), 'Chrome processes are left');
     assert.ok(await until(() => !fs.existsSync(profile)), 'the profile folder is left');
     if (end !== 'close') assert.ok(await until(() => !fs.existsSync(dir)), 'the browser folder is left');
+    assert.ok(socket);
+    assert.ok(await until(() => !fs.existsSync(path.dirname(socket))), `the socket folder is left: ${socket}`);
     assert.deepEqual(fs.existsSync(dir) ? fs.readdirSync(dir).filter(name => name.startsWith('chrome-')) : [], []);
   });
 }
@@ -58,10 +60,10 @@ test('an owner killed at any moment of a launch leaves nothing behind', async t 
     await new Promise(resolve => setTimeout(resolve, delay));
     owner.kill('SIGKILL');
     await new Promise(resolve => setTimeout(resolve, 3000));
-    assert.deepEqual(running(dir), [], `Chrome is left after ${delay} ms`);
-    const left = fs.readdirSync(temp).filter(name => !name.startsWith('.') && fs.readdirSync(path.join(temp, name)).length > 0);
-    assert.deepEqual(left, [], `files are left after ${delay} ms`);
-    assert.equal(fs.existsSync(dir), false, `the browser folder is left after ${delay} ms`);
+    assert.ok(await until(() => running(dir).length === 0, 500), `Chrome is left after ${delay} ms`);
+    const left = () => fs.readdirSync(temp).filter(name => !name.startsWith('.') && fs.existsSync(path.join(temp, name)) && fs.readdirSync(path.join(temp, name)).length > 0);
+    assert.ok(await until(() => left().length === 0), `files are left after ${delay} ms: ${left()}`);
+    assert.ok(await until(() => !fs.existsSync(dir)), `the browser folder is left after ${delay} ms`);
   }));
 });
 

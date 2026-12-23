@@ -26,6 +26,8 @@ export interface Paged {
 
 /** `settled` is present and false when the page was still changing or loading after two seconds. `opened` lists the first ten tabs the page opened, and `openedMore` counts the rest. */
 export type Landed = TabState & { settled?: false; opened?: Array<{ tab: string; url: string }>; openedMore?: number };
+/** `status` is present when the server answered the page with an HTTP error, 400 or above. */
+export type Reached = Landed & { status?: number };
 export type Outcome = (Landed & { closed?: undefined }) | { tab: string; closed: true };
 
 export interface OwnedTab {
@@ -70,8 +72,8 @@ export class Chrome implements BrowserSource {
 export class Tabs {
   /** `context` gives the Playwright options for an owner's context, and `prepare` runs on it before its first tab opens. A dialog `answer` returns a reply for is answered at once instead of staying open. */
   constructor(options: { browser: BrowserSource; output: Output; context?: (owner: string) => BrowserContextOptions; prepare?: (owner: string, context: BrowserContext) => void | Promise<void>; answer?: (owner: string, dialog: { type: string; message: string }) => { accept: boolean; text?: string } | undefined });
-  open(params: { owner: string; url?: string }): Promise<Landed>;
-  navigate(params: OwnedTab & { url: string }): Promise<Landed>;
+  open(params: { owner: string; url?: string }): Promise<Reached>;
+  navigate(params: OwnedTab & { url: string }): Promise<Reached>;
   snapshot(params: Limited & Part & { depth?: number; interactive?: boolean }): Promise<TabState & Paged & { snapshot?: string }>;
   text(params: Limited & Part & { scroll?: boolean }): Promise<TabState & Paged & { text?: string; loaded?: { complete: boolean; idle: boolean; scrollHeight: number } }>;
   links(params: Limited & Part): Promise<TabState & Paged & { links?: string }>;
