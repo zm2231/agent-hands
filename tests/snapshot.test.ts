@@ -164,6 +164,25 @@ describe("renderSnapshot", () => {
     expect(lines.map(({ text }) => text)).toEqual(["Hello world", "Bye"]);
   });
 
+  it("breaks a long paragraph only at spaces, so no word is split, joined or lost", async () => {
+    const node = (nodeId: string, parentId: string | undefined, role: string, name: string, childIds: string[] = []) =>
+      ({ nodeId, parentId, childIds, role: { value: role }, name: { value: name }, backendDOMNodeId: Number(nodeId) });
+    const paragraph = async (...parts: string[]) => {
+      const cdp = createFakeCDP([{ method: "Accessibility.getFullAXTree", result: { nodes: [
+        node("1", undefined, "paragraph", "", parts.map((_, i) => String(i + 2))),
+        ...parts.map((part, i) => node(String(i + 2), "1", "StaticText", part)),
+      ] } }]);
+      return (await readPage(cdp, "session-1", new ElementRefs())).lines.map(({ text }) => text);
+    };
+    const words = Array.from({ length: 400 }, (_, i) => `word${i}`).join(" ");
+    const lines = await paragraph(words.slice(0, 690), words.slice(690, 1501), words.slice(1501));
+    expect(lines.every((line) => line.length <= 700)).toBe(true);
+    expect(lines.join(" ")).toBe(words);
+    expect(await paragraph(`${"a".repeat(699)} word`)).toEqual(["a".repeat(699), "word"]);
+    expect(await paragraph(`${"a".repeat(700)} word`)).toEqual(["a".repeat(700), "word"]);
+    expect(await paragraph("b".repeat(1500))).toEqual(["b".repeat(700), "b".repeat(700), "b".repeat(100)]);
+  });
+
   it("lists each element once, by the id that resolves it", async () => {
     const refs = new ElementRefs();
     const text = renderSnapshot(await takeSnapshot(createFakeCDP(), "session-1", "ABCDEF12", refs, {}));

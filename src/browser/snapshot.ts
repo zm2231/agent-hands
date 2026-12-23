@@ -271,9 +271,21 @@ export async function takeSnapshot(
   return showPage(refId, await readPage(cdp, sessionId, elementRefs), options);
 }
 
-function asPageText({ text, compare }: PageLine): PageLine {
-  const plain = text.trim();
-  return cutLine(plain.replace(CHANGE_MARKER, "\\$&"), compare ?? plain);
+function asPageText({ text, compare }: PageLine): PageLine[] {
+  const pieces = wrapAtSpaces(text.trim());
+  return pieces.map((piece, i) => cutLine(piece.replace(CHANGE_MARKER, "\\$&"), i === pieces.length - 1 ? compare ?? piece : piece));
+}
+
+function wrapAtSpaces(text: string): string[] {
+  const pieces: string[] = [];
+  let rest = text;
+  while (rest.length > TEXT_PIECE_LEN) {
+    const space = rest.slice(0, TEXT_PIECE_LEN + 1).search(/\s\S*$/);
+    const at = space > 0 ? space : TEXT_PIECE_LEN;
+    pieces.push(rest.slice(0, at).trimEnd());
+    rest = rest.slice(at).trimStart();
+  }
+  return [...pieces, rest];
 }
 
 function cutLine(text: string, whole: string): PageLine {
@@ -327,12 +339,10 @@ export async function readPage(cdp: CDPClient, sessionId: string, elementRefs: E
       if (text && !alreadyShown) {
         const prev = allLines.at(-1);
         if (prev && block && textBlock === block) {
-          if (prev.text.length + text.length <= TEXT_PIECE_LEN) {
-            prev.text += text;
-            continue;
-          }
+          prev.text += text;
+          continue;
         }
-        for (let i = 0; i < text.length; i += TEXT_PIECE_LEN) allLines.push({ text: text.slice(i, i + TEXT_PIECE_LEN) });
+        allLines.push({ text });
         textBlock = block;
       }
       continue;
@@ -364,14 +374,9 @@ export async function readPage(cdp: CDPClient, sessionId: string, elementRefs: E
     // Other roles with content.
     if ((name || value) && !repeatsContents) {
       const text = name ? cap(name, FIELD_CAPS.elementName) : cap(value, FIELD_CAPS.elementValue);
-      // Split long text.
-      for (let i = 0; i < text.length; i += TEXT_PIECE_LEN) {
-        allLines.push({ text: text.slice(i, i + TEXT_PIECE_LEN) });
-      }
-      const whole = name || value;
-      if (whole.length > text.length) allLines[allLines.length - 1].compare = whole;
+      allLines.push(cutLine(text, name || value));
     }
   }
 
-  return { title, url, lines: allLines.map((line) => line.elementId == null ? asPageText(line) : line) };
+  return { title, url, lines: allLines.flatMap((line) => line.elementId == null ? asPageText(line) : [line]) };
 }
