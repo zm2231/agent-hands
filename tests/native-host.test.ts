@@ -137,7 +137,7 @@ describe("native browser broker", () => {
       await expect(Promise.race([reply, exited])).resolves.toMatchObject({ id: 1, controllerId });
     };
     const left = () => sent.filter(({ op }) => op === "disconnect").map(({ controllerId }) => controllerId);
-    return { host, enter, serves, left, controllerDirectory };
+    return { host, enter, serves, left, sent, path, controllerDirectory };
   }
 
   it.each(["ends", "drops"])("keeps serving the other controllers when one %s its connection with messages on the way", async (leaves) => {
@@ -187,6 +187,34 @@ describe("native browser broker", () => {
     await vi.waitFor(() => expect(left()).toEqual([stuck]), 4_000);
     await serves(other, stays);
     other.destroy();
+  });
+
+  it("makes a fast controller wait while Chrome is slow, and loses nothing", async () => {
+    const { host, enter, serves, sent } = await startHost();
+    const controllerId = "9".repeat(32);
+    const socket = await enter(controllerId);
+    host.stdout.pause();
+    const total = 60;
+    for (let id = 1; id <= total; id += 1) socket.write(frame({ id, controllerId, kind: "cdp", method: "Runtime.evaluate", params: { expression: "x".repeat(900_000) } }));
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(socket.writableLength).toBeGreaterThan(total * 900_000 / 2);
+    host.stdout.resume();
+    await vi.waitFor(() => expect(sent.map(({ id }) => id)).toEqual(Array.from({ length: total }, (_, index) => index + 1)), 4_000);
+    await serves(socket, controllerId);
+    socket.destroy();
+  });
+
+  it("shuts down with Chrome even when a connection never signed in or is just leaving", async () => {
+    const { host, enter, path, controllerDirectory } = await startHost();
+    const silent = await open(path);
+    silent.on("error", () => {});
+    const leaving = await enter("8".repeat(32));
+    await enter("7".repeat(32));
+    const exit = new Promise((resolve) => host.once("exit", resolve));
+    leaving.destroy();
+    host.stdin.end();
+    expect(await exit).toBe(0);
+    expect(await readdir(controllerDirectory)).toEqual([]);
   });
 
   it("survives a token file it can't remove, and removes the others when Chrome closes it", async () => {

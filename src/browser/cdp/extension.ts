@@ -109,12 +109,15 @@ export function attachFrames(socket: Socket, onMessage: (message: HostMessage) =
       }
       if (onMessage(message) === true) {
         socket.removeListener("data", onData);
+        socket.pause();
+        if (buffered.length) socket.unshift(buffered);
         return;
       }
     }
     keep(buffered);
   };
   socket.on("data", onData);
+  socket.resume();
   socket.once("close", onClose);
   socket.once("error", onClose);
 }
