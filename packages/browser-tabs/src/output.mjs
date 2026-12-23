@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 const OWNER_BYTES = 64 << 20;
+// A line over this fraction of an excerpt is cut to fit; a shorter one is left out whole.
+const LONG_LINE = 8;
 
 // A caller may re-encode results with an encoder that writes <, >, & and U+2028/U+2029 as six-byte escapes
 // where JSON.stringify keeps one character, so each is counted as six.
@@ -30,7 +32,7 @@ export function excerpt(text, budget) {
   for (const line of text.split('\n')) {
     const cost = encodedBytes(line + '\n') - 2;
     if (used + cost > budget) {
-      if (used < budget / 2) kept += clipText(line, budget - used + 2);
+      if (cost > budget / LONG_LINE && budget - used > 8) kept += clipText(line, budget - used + 2);
       break;
     }
     kept += line + '\n';

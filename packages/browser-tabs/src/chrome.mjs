@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { setTimeout as pause } from 'node:timers/promises';
 import { chromium } from 'playwright-core';
 
 // Installed Chrome keeps running after its owner dies while a page is open in a
@@ -12,6 +13,7 @@ import { chromium } from 'playwright-core';
 // the id is left alone. It repeats because Chrome may still be starting or
 // writing its last files.
 const OWNED = '--browser-tabs-files';
+const CLOSE_MS = 10_000;
 const GUARD = `keep=
 while IFS= read -r line; do
   [ "$line" = keep ] && keep=1
@@ -49,6 +51,7 @@ export class Chrome {
     this.disconnected = disconnected;
     this.browser = null;
     this.starting = null;
+    this.release = null;
   }
 
   async launch() {
@@ -70,6 +73,7 @@ export class Chrome {
     // Only the shell removes it, since Chrome still writes here as it closes.
     const temp = path.join(os.tmpdir(), `bt-${randomUUID().slice(0, 13)}`);
     const guarded = await guard(this.dir, files, temp);
+    starting.release = guarded.release;
     let browser;
     try {
       fs.mkdirSync(files, { recursive: true, mode: 0o700 });
@@ -97,6 +101,7 @@ export class Chrome {
       throw error;
     }
     this.browser = browser;
+    this.release = guarded.release;
     browser.on('disconnected', () => {
       fs.rmSync(files, { recursive: true, force: true });
       guarded.release();
@@ -107,12 +112,16 @@ export class Chrome {
   }
 
   // Also ends a Chrome that is still starting. A launch after this starts a new
-  // Chrome without waiting for the old one to end.
+  // Chrome without waiting for the old one to end. One that does not answer is killed.
   async close() {
-    const { browser, starting } = this;
+    const { browser, starting, release } = this;
     this.browser = null;
     this.starting = null;
     if (starting) starting.closed = true;
-    await Promise.all([browser?.close().catch(() => {}), starting?.done.catch(() => {})]);
+    const ended = Promise.all([browser?.close().catch(() => {}), starting?.done.catch(() => {})]).then(() => true);
+    if (await Promise.race([ended, pause(CLOSE_MS, false, { ref: false })])) return;
+    if (browser) release();
+    starting?.release?.();
+    await Promise.race([ended, pause(CLOSE_MS, false, { ref: false })]);
   }
 }

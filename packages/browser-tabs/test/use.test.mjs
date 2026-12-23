@@ -24,7 +24,7 @@ async function open(t, options = {}) {
   const { tab } = await tabs.open({ owner: 'a', url: `http://127.0.0.1:${server.address().port}/` });
   const { snapshot } = await tabs.snapshot({ owner: 'a', tab, limit: 9999 });
   const ref = name => snapshot.match(new RegExp(`"${name}".*?\\[ref=((?:f\\d+)?e\\d+)\\]`))[1];
-  return { tabs, at: { owner: 'a', tab }, ref, snapshot };
+  return { tabs, chrome, at: { owner: 'a', tab }, ref, snapshot };
 }
 
 test('use runs Playwright code with the rules of act', async t => {
@@ -122,20 +122,101 @@ test('listing many busy tabs takes no longer than one', { timeout: 30_000 }, asy
   await Promise.all(stuck);
 });
 
-test('a browser that stops answering fails an open and does not hold up a close', { timeout: 60_000 }, async t => {
+test('a script that a dialog interrupts is still stopped once its time is up', { timeout: 40_000 }, async t => {
   const { tabs, at } = await open(t);
-  const context = await tabs.context('a');
-  const never = () => new Promise(() => {});
-  const [newPage, close] = [context.newPage, context.close];
-  context.newPage = never;
-  context.close = never;
-  tabs.tabs.get(at.tab).page.close = never;
+  const stuck = "confirm('Go?'); for (;;) {}";
+  for (const start of [
+    () => tabs.wait({ ...at, expression: `() => { ${stuck} }`, timeoutMs: 1000 }),
+    () => tabs.wait({ ...at, expression: `const n = 1; ${stuck}`, timeoutMs: 1000 }),
+    () => tabs.evaluate({ ...at, limit: 9999, expression: stuck, timeoutMs: 1000 }),
+  ]) {
+    assert.equal((await start()).dialog.type, 'confirm');
+    await new Promise(resolve => setTimeout(resolve, 1200));
+    await tabs.dialog({ ...at, accept: true });
+    await tabs.wait({ ...at, selector: '#out', timeoutMs: 8000 });
+    assert.equal((await tabs.evaluate({ ...at, limit: 9999, expression: 'document.title' })).result, 'Use');
+  }
+});
+
+test('a wait that a dialog ended does not go on checking', async t => {
+  const { tabs, at } = await open(t);
+  await tabs.wait({ ...at, expression: "() => { window.checks = (window.checks ?? 0) + 1; if (checks === 1) alert('Hi'); return false }", timeoutMs: 5000 });
+  await tabs.dialog({ ...at, accept: true });
+  await new Promise(resolve => setTimeout(resolve, 400));
+  assert.equal((await tabs.evaluate({ ...at, limit: 9999, expression: 'checks' })).result, '1');
+});
+
+test('a wait treats every false value as not yet, and text that spells one as true', async t => {
+  const { tabs, at } = await open(t);
+  for (const value of ['NaN', '-0', '0n', '0', "''", 'null', 'undefined', 'false']) {
+    for (const expression of [value, `const x = 1; ${value}`]) await assert.rejects(tabs.wait({ ...at, expression, timeoutMs: 120 }), { code: 'timeout' }, expression);
+  }
+  for (const value of ["'NaN'", "'0n'", '1n', 'Infinity', '[]', '({ toJSON: () => 0 })']) {
+    for (const expression of [value, `const x = 1; ${value}`]) await tabs.wait({ ...at, expression, timeoutMs: 1000 });
+  }
+});
+
+test('a check that a navigation cuts short is made again on the next page', async t => {
+  const { tabs, at } = await open(t);
+  for (const [i, expression] of ["() => location.search === '?1' || new Promise(() => {})", "const here = location.search; here === '?2' || new Promise(() => {})"].entries()) {
+    const waiting = tabs.wait({ ...at, expression, timeoutMs: 8000 });
+    await new Promise(resolve => setTimeout(resolve, 200));
+    await tabs.tabs.get(at.tab).page.evaluate(n => { location.search = n; }, i + 1);
+    await waiting;
+  }
+});
+
+// Chrome keeps its connection while stopped, so nothing it is asked comes back.
+async function stopped(t) {
+  const opened = await open(t);
+  const session = await opened.chrome.browser.newBrowserCDPSession();
+  const { processInfo } = await session.send('SystemInfo.getProcessInfo');
+  const { id } = processInfo.find(({ type }) => type === 'browser');
+  const resume = () => { try { process.kill(id, 'SIGCONT'); } catch {} };
+  t.after(resume);
+  return { ...opened, id, resume, stop: () => process.kill(id, 'SIGSTOP') };
+}
+
+async function until(done) {
+  const deadline = Date.now() + 10_000;
+  while (!done()) {
+    assert.ok(Date.now() < deadline, String(done));
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+}
+
+test('while the browser does not answer, open and close say so in time, and nothing is left once it does', { timeout: 60_000 }, async t => {
+  const { tabs, chrome, at, stop, resume } = await stopped(t);
+  stop();
   const started = Date.now();
   await Promise.all([
-    assert.rejects(tabs.open({ owner: 'a' }), { code: 'timeout' }),
-    tabs.close(at).then(({ closed }) => assert.deepEqual(closed, [at.tab])),
+    assert.rejects(tabs.open({ owner: at.owner }), { code: 'timeout', message: /did not open a tab/ }),
+    assert.rejects(tabs.open({ owner: 'new' }), { code: 'timeout', message: /did not start a session/ }),
+    assert.rejects(tabs.close(at), { code: 'timeout', message: /not confirmed/ }),
   ]);
-  await tabs.closeOwner({ owner: 'a' });
-  assert.ok(Date.now() - started < 40_000);
-  Object.assign(context, { newPage, close });
+  assert.ok(Date.now() - started < 15_000, `took ${Date.now() - started} ms`);
+  resume();
+  await until(() => chrome.browser.contexts().flatMap(context => context.pages()).length === 0 && chrome.browser.contexts().length <= 2);
+  assert.deepEqual((await tabs.list({ owner: at.owner })).tabs, []);
+  const { tab } = await tabs.open({ owner: at.owner });
+  stop();
+  await assert.rejects(tabs.closeOwner({ owner: at.owner }), { code: 'timeout', message: /not confirmed/ });
+  resume();
+  await tabs.closeOwner({ owner: at.owner });
+  assert.ok(!chrome.browser.contexts().some(context => context.pages().length > 0), tab);
+});
+
+test('a session whose setup never ends fails to open and is closed', { timeout: 30_000 }, async t => {
+  const { tabs, chrome } = await open(t);
+  const before = chrome.browser.contexts().length;
+  tabs.prepare = () => new Promise(() => {});
+  await assert.rejects(tabs.open({ owner: 'new' }), { code: 'timeout', message: /ready in time/ });
+  await until(() => chrome.browser.contexts().length === before);
+});
+
+test('closing a Chrome that does not answer kills it', { timeout: 40_000 }, async t => {
+  const { chrome, id, stop } = await stopped(t);
+  stop();
+  await chrome.close();
+  assert.throws(() => process.kill(id, 0), { code: 'ESRCH' });
 });

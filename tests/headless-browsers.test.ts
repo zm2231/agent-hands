@@ -146,6 +146,24 @@ describe("named headless browsers", () => {
     await browsers.closeAll();
   }, 60_000);
 
+  it("keeps a name whose tabs Chrome has not confirmed closed, so closing it again works", async () => {
+    const browsers = new HeadlessBrowsers();
+    try {
+      await browsers.open("one", { url: base });
+      await browsers.open("two", { url: base });
+      const { tabs } = (browsers as unknown as { engine: { tabs: { closeOwner: (at: { owner: string }) => Promise<unknown> } } }).engine;
+      const { closeOwner } = tabs;
+      tabs.closeOwner = async () => { throw new Error("not confirmed"); };
+      await expect(browsers.close("one")).rejects.toThrow("not confirmed");
+      expect(browsers.list().sort()).toEqual(["one", "two"]);
+      tabs.closeOwner = closeOwner;
+      await browsers.close("one");
+      expect(browsers.list()).toEqual(["two"]);
+    } finally {
+      await browsers.closeAll();
+    }
+  });
+
   it("keeps no name whose only opens failed", async () => {
     const browsers = new HeadlessBrowsers({ executablePath: "/nowhere/chrome" });
     const opens = await Promise.allSettled(["a", "a", "b"].map((name) => browsers.open(name, { url: base })));

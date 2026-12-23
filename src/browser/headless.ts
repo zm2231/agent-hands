@@ -136,11 +136,20 @@ export class HeadlessBrowsers {
     this.ended.set(name, why ?? `Headless browser "${name}" was closed.`);
     const { chrome, tabs, dir } = this.engine;
     if (this.names.size > 0) {
-      await tabs.closeOwner({ owner: name });
+      try {
+        await tabs.closeOwner({ owner: name });
+      } catch (error) {
+        if (this.engine?.tabs === tabs && !this.names.has(name)) {
+          this.names.set(name, entry);
+          this.ended.delete(name);
+          this.rest(name, entry);
+        }
+        throw error;
+      }
       return;
     }
     this.engine = null;
-    await tabs.closeOwner({ owner: name });
+    await tabs.closeOwner({ owner: name }).catch(() => {});
     await chrome.close();
     rmSync(dir, { recursive: true, force: true });
   }
@@ -195,7 +204,7 @@ export class HeadlessBrowsers {
       entry.calls--;
       if (entry.calls === 0 && this.names.get(name) === entry) {
         if (entry.opened) this.rest(name, entry);
-        else await this.close(name);
+        else await this.close(name).catch(() => {});
       }
     }
   }
@@ -203,7 +212,7 @@ export class HeadlessBrowsers {
   private rest(name: string, entry: Entry): void {
     const idleMs = this.options.idleMs ?? IDLE_MS;
     entry.timer = setTimeout(() => {
-      void this.close(name, `Headless browser "${name}" was closed after ${Math.round(idleMs / 60_000)} minutes without use. Its tabs and cookies are gone.`);
+      void this.close(name, `Headless browser "${name}" was closed after ${Math.round(idleMs / 60_000)} minutes without use. Its tabs and cookies are gone.`).catch(() => {});
     }, idleMs);
     entry.timer.unref();
   }

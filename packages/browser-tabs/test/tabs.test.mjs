@@ -120,7 +120,7 @@ test('an excerpt is cut at a line so its encoding, with the caller\'s escapes, f
 });
 
 test('an excerpt shows the start of a line too long to keep whole', () => {
-  for (const text of ['<'.repeat(20_000), `first\n${'x'.repeat(20_000)}`]) {
+  for (const text of ['<'.repeat(20_000), `first\n${'x'.repeat(20_000)}`, `${'short line\n'.repeat(250)}${'x'.repeat(20_000)}`]) {
     const cut = excerpt(text, 4096);
     assert.equal(cut.truncated, true);
     assert.ok(text.startsWith(cut.text.slice(0, -1)) && cut.text.endsWith('…'), cut.text.slice(-20));
