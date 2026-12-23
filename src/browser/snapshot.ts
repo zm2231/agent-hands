@@ -39,6 +39,7 @@ export interface SnapshotResult {
   url: string;
   settled?: false;
   opened?: Array<{ ref_id: string; url: string }>;
+  opened_more?: number;
   lineno: number;
   content: ContentLine[];
   pattern?: string;
@@ -78,6 +79,7 @@ export function renderSnapshot(result: SnapshotResult): string {
   ];
   if (result.settled === false) header.push("settled: false (still loading after 2 seconds; open this ref_id again to see the rest)");
   for (const tab of result.opened ?? []) header.push(`opened: ${tab.ref_id} ${tab.url}`);
+  if (result.opened_more) header.push(`opened_more: ${result.opened_more} (use tabs to list them)`);
   if (result.pattern) header.push(`pattern: ${oneLine(result.pattern)}`);
   const last = result.content.at(-1);
   header.push(last ? `lines: ${result.content[0].line}-${last.line}` : "lines: none");
@@ -89,6 +91,7 @@ export interface WindowOptions {
   pattern?: string;
   lineno?: number;
   responseLength?: string;
+  landed?: Pick<SnapshotResult, "settled" | "opened" | "opened_more">;
 }
 
 export interface SnapshotLine {
@@ -138,6 +141,7 @@ export function fitLines(refId: string, title: string, url: string, allLines: Sn
     url: byteCap(cap(oneLine(url), FIELD_CAPS.url), 8_000),
     lineno,
     content,
+    ...options.landed,
   };
   if (cappedPattern) result.pattern = cappedPattern;
 

@@ -27,6 +27,10 @@ beforeAll(async () => {
     if (request.url === "/never") return;
     if (request.url === "/pending") return void response.end("<title>Pending</title><p>Loading</p><script>fetch('/never')</script>");
     if (request.url === "/opener") return void response.end("<title>Opener</title><script>window.open('/next')</script>");
+    if (request.url === "/asks") return void response.end("<title>Asks</title><script>window.open('/next'); fetch('/never'); setTimeout(() => alert('Hi'), 500)</script>");
+    if (request.url === "/asks-first") return void response.end("<title>Asks</title><script>window.open('/next'); alert('Hi')</script>");
+    if (request.url === "/many") return void response.end(`<title>Many</title><script>for (let n = 0; n < 14; n++) window.open('/next?' + n + 'x'.repeat(6000))</script>${"<p>a line of text that fills the answer</p>".repeat(900)}`);
+    if (request.url?.startsWith("/next?")) return void response.end("<title>Next</title>");
     if (request.url === "/tabs") return void response.end(`<title>Tabs</title><a href="/next" target="_blank">New tab</a>`);
     if (request.url === "/next") return void response.end("<title>Next</title><h1>Next page</h1>");
     if (request.url === "/long") return void response.end(`<title>Long</title>${"<p>line</p>".repeat(400)}`);
@@ -181,6 +185,22 @@ describe("named headless browsers", () => {
     expect(popup[2]).toBe(`${base}/next`);
     expect(await ok({ action: "tabs", browser: "other" })).toContain(popup[1]);
     expect(await ok({ action: "open", ref_id: popup[1] })).toContain("Next page");
+    await close();
+  }, 60_000);
+
+  it("names opened tabs beside a dialog, and keeps many of them within the answer's limit", async () => {
+    const { ok, close } = await connect();
+    const asks = JSON.parse(await ok({ action: "open", browser: "qa", url: `${base}/asks` }));
+    expect(asks).toMatchObject({ dialog: { message: "Hi" }, opened: [{ ref_id: expect.stringMatching(/^qa\/t/), url: `${base}/next` }] });
+    const first = JSON.parse(await ok({ action: "open", browser: "first", url: `${base}/asks-first` }));
+    expect(first.dialog.message).toBe("Hi");
+    const answered = JSON.parse(await ok({ action: "dialog", ref_id: first.ref_id, accept: true }));
+    expect(answered.opened).toEqual([{ ref_id: expect.stringMatching(/^first\/t/), url: `${base}/next` }]);
+    const many = await ok({ action: "open", browser: "many", url: `${base}/many`, response_length: "long" });
+    expect(Buffer.byteLength(many)).toBeLessThanOrEqual(38_000);
+    expect(many.match(/^opened: many\/t/gm)).toHaveLength(10);
+    expect(many).toContain("opened_more: 4 (use tabs to list them)");
+    expect(JSON.parse(await ok({ action: "tabs", browser: "many" })).tabs).toHaveLength(15);
     await close();
   }, 60_000);
 

@@ -3,6 +3,8 @@ import { inspect } from 'node:util';
 import { clipText, encodedBytes, excerpt } from './output.mjs';
 
 const MIN_LIMIT = 2 << 10;
+const OPENED_NAMED = 10;
+const OPENED_URL_BYTES = 300;
 const URL_BYTES = 2 << 10;
 const TITLE_BYTES = 512;
 const MESSAGE_BYTES = 1 << 10;
@@ -304,8 +306,14 @@ export class Tabs {
   }
 
   async state(tab, settled) {
-    const opened = tab.opened.filter(({ gone }) => !gone).map(({ id, page }) => ({ tab: id, url: clipText(page.url(), URL_BYTES) }));
-    return { ...await this.describe(tab), ...(settled === false ? { settled } : {}), ...(opened.length > 0 ? { opened } : {}) };
+    const opened = tab.opened.filter(({ gone }) => !gone);
+    const named = opened.slice(0, OPENED_NAMED).map(({ id, page }) => ({ tab: id, url: clipText(page.url(), OPENED_URL_BYTES) }));
+    return {
+      ...await this.describe(tab),
+      ...(settled === false ? { settled } : {}),
+      ...(named.length > 0 ? { opened: named } : {}),
+      ...(opened.length > named.length ? { openedMore: opened.length - named.length } : {}),
+    };
   }
 
   // An action may close its own tab, which is an outcome rather than a failure.

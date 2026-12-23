@@ -24,8 +24,8 @@ export interface Paged {
   full?: string;
 }
 
-/** `settled` is present and false when the page was still changing or loading after two seconds. `opened` lists tabs the page opened. */
-export type Landed = TabState & { settled?: false; opened?: Array<{ tab: string; url: string }> };
+/** `settled` is present and false when the page was still changing or loading after two seconds. `opened` lists the first ten tabs the page opened, and `openedMore` counts the rest. */
+export type Landed = TabState & { settled?: false; opened?: Array<{ tab: string; url: string }>; openedMore?: number };
 export type Outcome = (Landed & { closed?: undefined }) | { tab: string; closed: true };
 
 export interface OwnedTab {

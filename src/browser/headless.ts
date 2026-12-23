@@ -182,14 +182,15 @@ export class HeadlessBrowsers {
 
   private async page(tabs: Tabs, name: string, tab: string, fields: Fields, pattern?: string, landed?: Landed): Promise<Result> {
     const state = await tabs.snapshot({ owner: name, tab, limit: WHOLE_RESULT_BYTES });
-    if (state.snapshot === undefined) return this.answer(name, state, { result: "A dialog is open, so the page cannot be read. Answer it with the dialog action." });
+    if (state.snapshot === undefined) return this.landed(name, { ...landed, ...state }, "A dialog is open, so the page cannot be read. Answer it with the dialog action.");
     const lines = state.snapshot.split("\n").filter(Boolean)
       .map((text) => ({ text: text.length > LINE_CHARS ? `${text.slice(0, LINE_CHARS)}… (cut; use the text action)` : text }));
-    return renderSnapshot({ settled: landed?.settled, opened: this.opened(name, landed), ...fitLines(`${name}/${tab}`, state.title, state.url, lines, {
+    return renderSnapshot(fitLines(`${name}/${tab}`, state.title, state.url, lines, {
       pattern,
       lineno: fields.lineno as number | undefined,
       responseLength: fields.response_length as string | undefined,
-    }) });
+      landed: this.arrival(name, landed),
+    }));
   }
 
   private answer(name: string, state: TabState, more: Record<string, unknown>): Record<string, unknown> {
@@ -197,13 +198,16 @@ export class HeadlessBrowsers {
     return { ref_id: `${name}/${tab}`, ...more, url, title, ...(dialog ? { dialog } : {}) };
   }
 
-  private opened(name: string, state?: Landed): Array<{ ref_id: string; url: string }> | undefined {
-    return state?.opened?.map(({ tab, url }) => ({ ref_id: `${name}/${tab}`, url }));
+  private arrival(name: string, state?: Landed) {
+    return {
+      ...(state?.settled === false ? { settled: false as const } : {}),
+      ...(state?.opened ? { opened: state.opened.map(({ tab, url }) => ({ ref_id: `${name}/${tab}`, url })) } : {}),
+      ...(state?.openedMore ? { opened_more: state.openedMore } : {}),
+    };
   }
 
   private landed(name: string, state: Landed, result: string): Record<string, unknown> {
-    const opened = this.opened(name, state);
-    return this.answer(name, state, { result, ...(state.settled === false ? { settled: false } : {}), ...(opened ? { opened } : {}) });
+    return this.answer(name, state, { result, ...this.arrival(name, state) });
   }
 
   private async act(tabs: Tabs, name: string, action: Omit<Action, "owner">, done: string): Promise<Result> {
