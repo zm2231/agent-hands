@@ -115,6 +115,8 @@ function failure(code, message) {
   return new TabError(code, message);
 }
 
+const closedWhileOpening = () => failure('not_found', 'your tabs were closed while this one was opening');
+
 const BLOCKED = /intercepts pointer events|element is not (?:visible|enabled|stable|editable)|element is outside of the viewport/;
 
 function actionFailure(error) {
@@ -197,12 +199,11 @@ export class Tabs {
         context.off('close', closed);
       }
     }).catch(error => {
-      if (this.contexts.get(owner) !== pending) throw failure('not_found', 'your tabs were closed while this one was opening');
-      throw error;
+      throw pending.closed ? closedWhileOpening() : error;
     });
-    if (this.contexts.get(owner) !== pending) {
+    if (pending.closed) {
       await page.close().catch(() => {});
-      throw failure('not_found', 'your tabs were closed while this one was opening');
+      throw closedWhileOpening();
     }
     const tab = { id: `t${randomBytes(6).toString('hex')}`, owner, page, session, dialog: null, console: [], dropped: 0 };
     page.on('dialog', dialog => { tab.dialog = dialog; });
@@ -233,12 +234,18 @@ export class Tabs {
   context(owner) {
     const known = this.contexts.get(owner);
     if (known) return known;
-    const forgetIt = () => { if (this.contexts.get(owner) === pending) this.contexts.delete(owner); };
+    const forgetIt = () => {
+      if (this.contexts.get(owner) === pending) this.contexts.delete(owner);
+    };
     const pending = this.launch().then(() => {
-      if (this.contexts.get(owner) !== pending) throw new Error('the owner closed during launch');
+      if (pending.closed) throw closedWhileOpening();
+      pending.launched = true;
       return this.browser.browser.newContext({ viewport: { width: 1280, height: 720 } });
     }).then(context => {
-      context.on('close', forgetIt);
+      context.on('close', () => {
+        pending.closed = true;
+        forgetIt();
+      });
       return context;
     });
     pending.catch(forgetIt);
@@ -757,8 +764,9 @@ export class Tabs {
     for (const id of closed) this.drop(this.tabs.get(id));
     const pending = this.contexts.get(owner);
     this.contexts.delete(owner);
-    // While the browser launches there is no context yet, and none will be made.
-    if (!this.launching) await pending?.then(context => context.close()).catch(() => {});
+    if (pending) pending.closed = true;
+    // Before the browser has launched there is no context, and none will be made.
+    if (pending?.launched) await pending.then(context => context.close()).catch(() => {});
     this.output.removeOwner(owner);
     return { closed };
   }
@@ -770,7 +778,12 @@ export class Tabs {
 
   forget() {
     this.tabs.clear();
-    this.contexts.clear();
+    for (const [owner, pending] of this.contexts) {
+      // One still launching belongs to the next browser.
+      if (!pending.launched) continue;
+      pending.closed = true;
+      this.contexts.delete(owner);
+    }
     this.output.clear();
   }
 }

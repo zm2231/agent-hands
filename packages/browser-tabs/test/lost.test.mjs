@@ -41,6 +41,44 @@ test('closing an owner while the browser is still starting fails the waiting ope
   assert.equal(host.chrome().contexts()[0].pages().length, 1);
 });
 
+test('closing one owner closes its tabs even while another owner waits for a launch', async t => {
+  const host = startHost(t);
+  await host.tabs.open({ owner: 'a' });
+  let release;
+  host.hold(new Promise(resolve => { release = resolve; }));
+  const other = call(host, 'open', { owner: 'b' });
+  const second = call(host, 'open', { owner: 'c' });
+  await new Promise(resolve => setImmediate(resolve));
+  await host.tabs.closeOwner({ owner: 'a' });
+  assert.equal(host.chrome().contexts().length, 0);
+  release();
+  assert.equal((await other).error, undefined);
+  assert.equal((await second).error, undefined);
+  assert.equal(host.chrome().contexts().length, 2);
+});
+
+test('a failed launch reaches every waiting owner as itself, and the next open works', async t => {
+  const host = startHost(t);
+  host.hold(new Promise((_, reject) => setTimeout(reject, 50, new Error('no Chrome found'))));
+  for (const { error } of await Promise.all(['a', 'a', 'b'].map(name => call(host, 'open', { owner: name })))) assert.match(error.message, /no Chrome found/);
+  host.hold(null);
+  assert.ok((await host.tabs.open({ owner: 'a' })).tab);
+});
+
+test('losing the old browser does not fail an open waiting for the new one', async t => {
+  const host = startHost(t);
+  await host.tabs.open({ owner: 'a' });
+  let release;
+  host.hold(new Promise(resolve => { release = resolve; }));
+  const waiting = call(host, 'open', { owner: 'b' });
+  await new Promise(resolve => setImmediate(resolve));
+  await host.crash();
+  await new Promise(resolve => setTimeout(resolve, 300));
+  assert.deepEqual((await host.tabs.list({ owner: 'a' })).tabs, []);
+  release();
+  assert.equal((await waiting).error, undefined);
+});
+
 test('an action whose tab something else closes reports a lost tab, not its own doing', async t => {
   const { another, host } = await open(t, { '/': '<p>x</p>', '/busy': '<button onclick="setInterval(() => { document.title = Math.random() }, 20)">Busy</button><button onclick="confirm(1); setInterval(() => { document.title = Math.random() }, 20)">Ask</button>' });
   for (const close of ['close', 'closeOwner']) {
