@@ -24,7 +24,7 @@ async function open(t, options = {}) {
   const { tab } = await tabs.open({ owner: 'a', url: `http://127.0.0.1:${server.address().port}/` });
   const { snapshot } = await tabs.snapshot({ owner: 'a', tab, limit: 9999 });
   const ref = name => snapshot.match(new RegExp(`"${name}".*?\\[ref=((?:f\\d+)?e\\d+)\\]`))[1];
-  return { tabs, at: { owner: 'a', tab }, ref, snapshot };
+  return { tabs, chrome, at: { owner: 'a', tab }, ref, snapshot };
 }
 
 test('use runs Playwright code with the rules of act', async t => {
@@ -79,4 +79,233 @@ test('wait finds a visible match behind a hidden one', async t => {
   await tabs.wait({ ...at, selector: 'p', timeoutMs: 2000 });
   await tabs.use(at, page => page.evaluate(() => { document.body.innerHTML = '<p hidden>Ready</p>'; }));
   await assert.rejects(tabs.wait({ ...at, text: 'Ready', timeoutMs: 300 }), /did not come/);
+});
+
+test('a wait whose expression never returns is stopped, and the tab still works', { timeout: 30_000 }, async t => {
+  const { tabs, at } = await open(t);
+  for (const expression of ['() => { for (;;) {} }', '(() => { for (;;) {} })()']) {
+    await assert.rejects(tabs.wait({ ...at, expression, timeoutMs: 500 }), { code: 'timeout', message: /stopped/ });
+    assert.equal((await tabs.evaluate({ ...at, limit: 9999, expression: 'document.title' })).result, 'Use');
+  }
+});
+
+test('a wait on a function runs it, and one that is not true yet keeps waiting', async t => {
+  const { tabs, at } = await open(t);
+  for (const expression of ['() => window.ready', 'async () => window.ready', 'function () { return window.ready }', 'window.ready', 'Promise.resolve(window.ready)', 'const now = window.ready; now']) {
+    await tabs.evaluate({ ...at, limit: 9999, expression: 'window.ready = false' });
+    await assert.rejects(tabs.wait({ ...at, expression, timeoutMs: 200 }), { code: 'timeout', message: /did not come/ }, expression);
+    await tabs.evaluate({ ...at, limit: 9999, expression: 'setTimeout(() => { window.ready = true }, 100); 1' });
+    await tabs.wait({ ...at, expression, timeoutMs: 3000 });
+  }
+});
+
+test('a wait on an expression carries on across a navigation, and reports one that throws', async t => {
+  const { tabs, at } = await open(t);
+  await tabs.evaluate({ ...at, limit: 9999, expression: "setTimeout(() => { location.href = '/next' }, 150); 1" });
+  await tabs.wait({ ...at, expression: "location.pathname === '/next'", timeoutMs: 5000 });
+  await tabs.evaluate({ ...at, limit: 9999, expression: "setTimeout(() => { location.href = '/last' }, 150); 1" });
+  await tabs.wait({ ...at, expression: "const where = location.pathname; where === '/last'", timeoutMs: 5000 });
+  for (const expression of ['missing.thing', '() => missing.thing', 'const it = missing.thing; it']) {
+    await assert.rejects(tabs.wait({ ...at, expression, timeoutMs: 5000 }), { code: 'action_failed', message: /missing is not defined/ }, expression);
+  }
+});
+
+test('listing many busy tabs takes no longer than one', { timeout: 30_000 }, async t => {
+  const { tabs, at } = await open(t);
+  const opened = await Promise.all(Array.from({ length: 6 }, () => tabs.open({ owner: 'a', url: 'data:text/html,<title>Busy</title>' })));
+  const stuck = opened.map(({ tab }) => tabs.evaluate({ owner: 'a', tab, limit: 9999, expression: 'for (;;) {}', timeoutMs: 6000 }).catch(() => {}));
+  await new Promise(resolve => setTimeout(resolve, 200));
+  const started = Date.now();
+  const listed = (await tabs.list({ owner: 'a' })).tabs.map(({ tab }) => tab);
+  assert.ok(Date.now() - started < 4000, `took ${Date.now() - started} ms`);
+  assert.deepEqual(listed.sort(), [at.tab, ...opened.map(({ tab }) => tab)].sort());
+  await Promise.all(stuck);
+});
+
+test('a script that a dialog interrupts is still stopped once its time is up', { timeout: 40_000 }, async t => {
+  const { tabs, at } = await open(t);
+  const stuck = "confirm('Go?'); for (;;) {}";
+  for (const start of [
+    () => tabs.wait({ ...at, expression: `() => { ${stuck} }`, timeoutMs: 1000 }),
+    () => tabs.wait({ ...at, expression: `const n = 1; ${stuck}`, timeoutMs: 1000 }),
+    () => tabs.evaluate({ ...at, limit: 9999, expression: stuck, timeoutMs: 1000 }),
+  ]) {
+    assert.equal((await start()).dialog.type, 'confirm');
+    await new Promise(resolve => setTimeout(resolve, 1200));
+    await tabs.dialog({ ...at, accept: true });
+    await tabs.wait({ ...at, selector: '#out', timeoutMs: 8000 });
+    assert.equal((await tabs.evaluate({ ...at, limit: 9999, expression: 'document.title' })).result, 'Use');
+  }
+});
+
+test('a wait that a dialog ended does not go on checking', async t => {
+  const { tabs, at } = await open(t);
+  await tabs.wait({ ...at, expression: "() => { window.checks = (window.checks ?? 0) + 1; if (checks === 1) alert('Hi'); return false }", timeoutMs: 5000 });
+  await tabs.dialog({ ...at, accept: true });
+  await new Promise(resolve => setTimeout(resolve, 400));
+  assert.equal((await tabs.evaluate({ ...at, limit: 9999, expression: 'checks' })).result, '1');
+});
+
+test('a wait treats every false value as not yet, and text that spells one as true', async t => {
+  const { tabs, at } = await open(t);
+  for (const value of ['NaN', '-0', '0n', '0', "''", 'null', 'undefined', 'false']) {
+    for (const expression of [value, `const x = 1; ${value}`]) await assert.rejects(tabs.wait({ ...at, expression, timeoutMs: 120 }), { code: 'timeout' }, expression);
+  }
+  for (const value of ["'NaN'", "'0n'", '1n', 'Infinity', '[]', '({ toJSON: () => 0 })']) {
+    for (const expression of [value, `const x = 1; ${value}`]) await tabs.wait({ ...at, expression, timeoutMs: 1000 });
+  }
+});
+
+test('a check that a navigation cuts short is made again on the next page', async t => {
+  const { tabs, at } = await open(t);
+  for (const [i, expression] of ["() => location.search === '?1' || new Promise(() => {})", "const here = location.search; here === '?2' || new Promise(() => {})"].entries()) {
+    const waiting = tabs.wait({ ...at, expression, timeoutMs: 8000 });
+    await new Promise(resolve => setTimeout(resolve, 200));
+    await tabs.tabs.get(at.tab).page.evaluate(n => { location.search = n; }, i + 1);
+    await waiting;
+  }
+});
+
+// Chrome keeps its connection while stopped, so nothing it is asked comes back.
+async function stopped(t) {
+  const opened = await open(t);
+  const session = await opened.chrome.browser.newBrowserCDPSession();
+  const { processInfo } = await session.send('SystemInfo.getProcessInfo');
+  const { id } = processInfo.find(({ type }) => type === 'browser');
+  const resume = () => { try { process.kill(id, 'SIGCONT'); } catch {} };
+  t.after(resume);
+  return { ...opened, id, resume, stop: () => process.kill(id, 'SIGSTOP') };
+}
+
+async function until(done) {
+  const deadline = Date.now() + 10_000;
+  while (!done()) {
+    assert.ok(Date.now() < deadline, String(done));
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+}
+
+test('while the browser does not answer, open and close say so in time, and nothing is left once it does', { timeout: 60_000 }, async t => {
+  const { tabs, chrome, at, stop, resume } = await stopped(t);
+  const before = chrome.browser.contexts().length;
+  stop();
+  const started = Date.now();
+  await Promise.all([
+    assert.rejects(tabs.open({ owner: at.owner }), { code: 'timeout', message: /did not open a tab/ }),
+    assert.rejects(tabs.open({ owner: 'new' }), { code: 'timeout', message: /did not start a session/ }),
+    assert.rejects(tabs.close(at), { code: 'timeout', message: /not confirmed/ }),
+  ]);
+  assert.ok(Date.now() - started < 15_000, `took ${Date.now() - started} ms`);
+  resume();
+  await until(() => chrome.browser.contexts().flatMap(context => context.pages()).length === 0 && chrome.browser.contexts().length === before);
+  assert.deepEqual((await tabs.list({ owner: at.owner })).tabs, []);
+  const { tab } = await tabs.open({ owner: at.owner });
+  stop();
+  await assert.rejects(tabs.closeOwner({ owner: at.owner }), { code: 'timeout', message: /not confirmed/ });
+  resume();
+  await tabs.closeOwner({ owner: at.owner });
+  assert.ok(!chrome.browser.contexts().some(context => context.pages().length > 0), tab);
+});
+
+test('a tab whose close is not confirmed does not come back once its session is closed', { timeout: 40_000 }, async t => {
+  const { tabs, chrome, at, stop, resume } = await stopped(t);
+  const before = chrome.browser.contexts().length;
+  stop();
+  await Promise.all([assert.rejects(tabs.close(at)), assert.rejects(tabs.closeOwner({ owner: at.owner }), { code: 'timeout' })]);
+  assert.deepEqual((await tabs.list({ owner: at.owner })).tabs, []);
+  resume();
+  await tabs.closeOwner({ owner: at.owner });
+  assert.equal(chrome.browser.contexts().length, before - 1);
+});
+
+test('a close the browser refuses is reported, and one refused because the browser stopped is not', { timeout: 30_000 }, async t => {
+  const { tabs, chrome, at } = await open(t);
+  const { page } = tabs.tabs.get(at.tab);
+  const context = page.context();
+  const [closePage, closeContext] = [page.close, context.close];
+  const refuse = async () => { throw new Error('refused'); };
+  page.close = refuse;
+  context.close = refuse;
+  await assert.rejects(tabs.close(at), { code: 'action_failed', message: /refused/ });
+  assert.deepEqual((await tabs.list({ owner: 'a' })).tabs.map(({ tab }) => tab), [at.tab]);
+  for (let i = 0; i < 2; i++) await assert.rejects(tabs.closeOwner({ owner: 'a' }), { code: 'action_failed', message: /refused/ });
+  await closeContext.call(context);
+  await tabs.closeOwner({ owner: 'a' });
+  const { tab } = await tabs.open({ owner: 'b' });
+  tabs.tabs.get(tab).page.close = async () => { await chrome.close(); throw new Error('Target closed'); };
+  assert.deepEqual(await tabs.close({ owner: 'b', tab }), { closed: [tab] });
+  page.close = closePage;
+});
+
+test('a pop-up Chrome did not attach to runs no scripts, and everything else on it works', { timeout: 30_000 }, async t => {
+  const { tabs, at, ref } = await open(t);
+  const context = tabs.tabs.get(at.tab).page.context();
+  for (const attach of [async () => { throw new Error('no session'); }, () => new Promise(() => {})]) {
+    context.newCDPSession = attach;
+    const { opened: [{ tab }] } = await tabs.act({ ...at, kind: 'click', ref: ref('Open') });
+    const popup = { owner: at.owner, tab };
+    for (const expression of ['() => { for (;;) {} }', 'const n = 1; n']) {
+      await assert.rejects(tabs.wait({ ...popup, expression, timeoutMs: 1000 }), { code: 'action_failed', message: /did not attach/ });
+      await assert.rejects(tabs.evaluate({ ...popup, limit: 9999, expression }), { code: 'action_failed', message: /did not attach/ });
+    }
+    await tabs.wait({ ...popup, selector: '#out', timeoutMs: 3000 });
+    assert.match((await tabs.text({ ...popup, limit: 9999 })).text, /idle/);
+  }
+});
+
+test('a ref that is never found on a tab Chrome did not attach to is a timeout', { timeout: 30_000 }, async t => {
+  const { tabs, at, ref } = await open(t);
+  tabs.tabs.get(at.tab).session = null;
+  tabs.present = () => new Promise(() => {});
+  await assert.rejects(tabs.evaluate({ ...at, limit: 9999, ref: ref('Ask'), expression: 'element => 1', timeoutMs: 1 }), { code: 'timeout' });
+});
+
+test('each dialog a script opens gives it its time limit again', { timeout: 40_000 }, async t => {
+  for (const first of [900, 3000]) await twoDialogs(t, first);
+});
+
+// With the 2 s limit and the 3 s probe after it, the second dialog comes during
+// the limit when first is 900 and during the probe when it is 3000.
+async function twoDialogs(t, first) {
+  const { tabs, at } = await open(t);
+  const spin = ms => `{ const end = Date.now() + ${ms}; while (Date.now() < end); }`;
+  await tabs.evaluate({ ...at, limit: 9999, expression: `() => { confirm('One'); ${spin(first)} confirm('Two'); ${spin(4600)} window.finished = true; }`, timeoutMs: 2000 });
+  await tabs.dialog({ ...at, accept: true });
+  await until(() => tabs.tabs.get(at.tab).dialog);
+  await tabs.dialog({ ...at, accept: true });
+  await tabs.wait({ ...at, expression: 'window.finished', timeoutMs: 8000 });
+}
+
+test('closing an owner is not confirmed while a session it failed to open has not closed', { timeout: 60_000 }, async t => {
+  const { tabs, chrome, stop, resume } = await stopped(t);
+  const before = chrome.browser.contexts().length;
+  const unconfirmed = owner => assert.rejects(tabs.closeOwner({ owner }), { code: 'timeout', message: /not confirmed/ });
+  tabs.prepare = async owner => {
+    if (owner !== 'setup') return;
+    stop();
+    throw new Error('setup failed');
+  };
+  const opening = assert.rejects(tabs.open({ owner: 'setup' }), /closed while this one was opening/);
+  await until(() => tabs.ending.has('setup'));
+  await Promise.all([opening, unconfirmed('setup'), assert.rejects(tabs.open({ owner: 'late' }), { code: 'timeout' })]);
+  await Promise.all([unconfirmed('setup'), unconfirmed('late')]);
+  resume();
+  await Promise.all([tabs.closeOwner({ owner: 'setup' }), tabs.closeOwner({ owner: 'late' })]);
+  assert.equal(chrome.browser.contexts().length, before);
+  assert.equal(tabs.ending.size, 0);
+});
+
+test('a session whose setup never ends fails to open and is closed', { timeout: 30_000 }, async t => {
+  const { tabs, chrome } = await open(t);
+  const before = chrome.browser.contexts().length;
+  tabs.prepare = () => new Promise(() => {});
+  await assert.rejects(tabs.open({ owner: 'new' }), { code: 'timeout', message: /ready in time/ });
+  await until(() => chrome.browser.contexts().length === before);
+});
+
+test('closing a Chrome that does not answer kills it', { timeout: 40_000 }, async t => {
+  const { chrome, id, stop } = await stopped(t);
+  stop();
+  await chrome.close();
+  assert.throws(() => process.kill(id, 0), { code: 'ESRCH' });
 });

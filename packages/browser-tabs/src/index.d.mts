@@ -63,6 +63,7 @@ export class Chrome implements BrowserSource {
   constructor(options: { dir: string; executablePath?: string; headless?: boolean; args?: string[]; disconnected?: () => void });
   readonly browser: PlaywrightBrowser | null;
   launch(): Promise<void>;
+  /** Ends this Chrome, killing it when it does not answer for 10 seconds. */
   close(): Promise<void>;
 }
 
@@ -87,7 +88,9 @@ export class Tabs {
   dialog(params: OwnedTab & { accept?: boolean; text?: string }): Promise<Outcome>;
   resize(params: OwnedTab & { width: number; height: number }): Promise<TabState>;
   list(params: { owner: string }): Promise<{ tabs: TabState[] }>;
+  /** Fails with `timeout` when the browser has not confirmed it within 12 seconds; the tab stays listed, so call it again. */
   close(params: OwnedTab): Promise<{ closed: string[] }>;
+  /** Drops the owner's tabs and saved files at once. Fails with `timeout` when the browser has not confirmed it within 12 seconds; calling it again waits for the same close. */
   closeOwner(params: { owner: string }): Promise<{ closed: string[] }>;
   /** Drops every tab and saved file. Call it when the browser disconnects. */
   forget(): void;
