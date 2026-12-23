@@ -1,6 +1,6 @@
 {
   "name": "@zmerchant/agent-hands",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "description": "MCP server giving any coding agent hands: macOS desktop control and Chrome browser control.",
   "type": "module",
   "workspaces": [

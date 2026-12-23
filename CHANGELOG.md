@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.0](https://github.com/zm2231/agent-hands/compare/agent-hands-v0.8.0...agent-hands-v0.9.0) (2026-12-23)
+
+
+### Features
+
+* **browser-tabs:** add a shared package for headless browser tabs ([#57](https://github.com/zm2231/agent-hands/issues/57)) ([269d591](https://github.com/zm2231/agent-hands/commit/269d591afb483fcd074dd04dab851409f54957ae))
+
 ## [0.8.0](https://github.com/zm2231/agent-hands/compare/agent-hands-v0.7.5...agent-hands-v0.8.0) (2026-12-23)
 
 
