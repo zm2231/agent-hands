@@ -18,6 +18,7 @@ const QUIET_MS = 100;
 const SETTLE_MS = 2_000;
 const SETTLE_POLL_MS = 10;
 const RESPOND_MS = 12_000;
+const WAIT_POLL_MS = 50;
 const TITLE_MS = 2_000;
 const BLOCKED_MS = 3_000;
 const CLOSING_MS = 300;
@@ -205,9 +206,14 @@ export class Tabs {
       let closed;
       const ended = new Promise((_, reject) => { closed = () => reject(new Error('the context closed')); });
       context.once('close', closed);
+      const creating = context.newPage();
+      const attached = creating.then(async opened => [opened, await context.newCDPSession(opened)]);
       try {
-        const opened = await Promise.race([context.newPage(), ended]);
-        return [opened, await context.newCDPSession(opened)];
+        return await within(Promise.race([attached, ended]), RESPOND_MS, 'the browser did not open a tab in time; try again');
+      } catch (error) {
+        attached.catch(() => {});
+        creating.then(opened => opened.close()).catch(() => {});
+        throw error;
       } finally {
         context.off('close', closed);
       }
@@ -796,6 +802,22 @@ export class Tabs {
     }
   }
 
+  // Playwright's waitForFunction takes a promise for true, and calls no function given as text.
+  async becomesTrue(tab, expression, timeout) {
+    const call = asFunction(expression);
+    const holds = call && new AsyncFunction(`return Boolean(await (${call})());`);
+    const deadline = Date.now() + timeout;
+    while (!tab.dialog) {
+      try {
+        if (await within(holds ? tab.page.evaluate(holds) : this.script(tab, expression), Math.max(deadline - Date.now(), 1), 'not true yet')) return;
+      } catch (error) {
+        if (tab.gone || !/context was destroyed|cannot find context|navigated or closed/i.test(error.message)) throw error;
+      }
+      if (Date.now() >= deadline) throw failure('timeout', 'not true yet');
+      await new Promise(resolve => setTimeout(resolve, WAIT_POLL_MS));
+    }
+  }
+
   async wait(params) {
     const tab = this.tab(params);
     const timeout = Math.min(Math.max(Number(params.timeoutMs) || MAX_WAIT_MS, 1), MAX_WAIT_MS);
@@ -807,13 +829,15 @@ export class Tabs {
         else if (params.text) await tab.page.getByText(params.text).filter({ visible: true }).first().waitFor({ timeout });
         else if (params.ref) await this.locate(tab, params.ref).waitFor({ timeout });
         else if (params.selector) await tab.page.locator(params.selector).filter({ visible: true }).first().waitFor({ timeout });
-        else if (params.expression) await tab.page.waitForFunction(params.expression, undefined, { timeout });
+        else if (params.expression) await this.becomesTrue(tab, params.expression, timeout);
         else if (params.url) await tab.page.waitForURL(url => url.href.includes(params.url), { timeout });
         else if (params.idle) await tab.page.waitForLoadState('networkidle', { timeout });
         else throw failure('invalid', 'wait needs text, ref, selector, expression, url, idle or ms');
       }, timeout + RESPOND_MS);
     } catch (error) {
-      if (error.name === 'TimeoutError') {
+      const late = params.expression && error.code === 'timeout';
+      if (late && await this.unblock(tab)) throw failure('timeout', `the expression held the page past the ${timeout} ms limit, so it was stopped partway`);
+      if (late || error.name === 'TimeoutError') {
         const [sought, value] = ['text', 'ref', 'selector', 'expression', 'url'].map(name => [name, params[name]]).find(([, given]) => given) ?? ['network', 'idle'];
         throw failure('timeout', `waited ${timeout} ms for ${sought} ${clipText(JSON.stringify(value), MESSAGE_BYTES)}, which did not come`);
       }
@@ -850,19 +874,15 @@ export class Tabs {
   }
 
   async list({ owner }) {
-    const tabs = [];
-    for (const tab of this.tabs.values()) {
-      if (tab.owner !== owner) continue;
-      const entry = await this.describe(tab).catch(error => { if (!tab.gone) throw error; });
-      if (entry) tabs.push(entry);
-    }
-    return { tabs };
+    const own = [...this.tabs.values()].filter(tab => tab.owner === owner);
+    const entries = await Promise.all(own.map(tab => this.describe(tab).catch(error => { if (!tab.gone) throw error; })));
+    return { tabs: entries.filter(Boolean) };
   }
 
   async close(params) {
     const tab = this.tab(params);
     this.drop(tab);
-    await tab.page.close().catch(() => {});
+    await within(tab.page.close(), RESPOND_MS, 'still closing').catch(() => {});
     return { closed: [tab.id] };
   }
 
@@ -873,7 +893,7 @@ export class Tabs {
     this.contexts.delete(owner);
     if (pending) pending.closed = true;
     // Before the browser has launched there is no context, and none will be made.
-    if (pending?.launched) await pending.then(context => context.close()).catch(() => {});
+    if (pending?.launched) await within(pending.then(context => context.close()), RESPOND_MS, 'still closing').catch(() => {});
     this.output.removeOwner(owner);
     return { closed };
   }

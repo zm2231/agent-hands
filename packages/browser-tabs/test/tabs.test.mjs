@@ -119,6 +119,15 @@ test('an excerpt is cut at a line so its encoding, with the caller\'s escapes, f
   assert.deepEqual(excerpt('- short', 4096), { text: '- short', truncated: false });
 });
 
+test('an excerpt shows the start of a line too long to keep whole', () => {
+  for (const text of ['<'.repeat(20_000), `first\n${'x'.repeat(20_000)}`]) {
+    const cut = excerpt(text, 4096);
+    assert.equal(cut.truncated, true);
+    assert.ok(text.startsWith(cut.text.slice(0, -1)) && cut.text.endsWith('…'), cut.text.slice(-20));
+    assert.ok(encodedBytes(cut.text) <= 4096 && encodedBytes(cut.text) > 4000, `${encodedBytes(cut.text)} bytes`);
+  }
+});
+
 test('an agent opens a page, acts on snapshot refs, waits for text and answers a dialog', { timeout: 30_000 }, async t => {
   const url = await serve(t);
   const host = startHost(t);

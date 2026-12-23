@@ -80,3 +80,62 @@ test('wait finds a visible match behind a hidden one', async t => {
   await tabs.use(at, page => page.evaluate(() => { document.body.innerHTML = '<p hidden>Ready</p>'; }));
   await assert.rejects(tabs.wait({ ...at, text: 'Ready', timeoutMs: 300 }), /did not come/);
 });
+
+test('a wait whose expression never returns is stopped, and the tab still works', { timeout: 30_000 }, async t => {
+  const { tabs, at } = await open(t);
+  for (const expression of ['() => { for (;;) {} }', '(() => { for (;;) {} })()']) {
+    await assert.rejects(tabs.wait({ ...at, expression, timeoutMs: 500 }), { code: 'timeout', message: /stopped/ });
+    assert.equal((await tabs.evaluate({ ...at, limit: 9999, expression: 'document.title' })).result, 'Use');
+  }
+});
+
+test('a wait on a function runs it, and one that is not true yet keeps waiting', async t => {
+  const { tabs, at } = await open(t);
+  for (const expression of ['() => window.ready', 'async () => window.ready', 'function () { return window.ready }', 'window.ready', 'Promise.resolve(window.ready)', 'const now = window.ready; now']) {
+    await tabs.evaluate({ ...at, limit: 9999, expression: 'window.ready = false' });
+    await assert.rejects(tabs.wait({ ...at, expression, timeoutMs: 200 }), { code: 'timeout', message: /did not come/ }, expression);
+    await tabs.evaluate({ ...at, limit: 9999, expression: 'setTimeout(() => { window.ready = true }, 100); 1' });
+    await tabs.wait({ ...at, expression, timeoutMs: 3000 });
+  }
+});
+
+test('a wait on an expression carries on across a navigation, and reports one that throws', async t => {
+  const { tabs, at } = await open(t);
+  await tabs.evaluate({ ...at, limit: 9999, expression: "setTimeout(() => { location.href = '/next' }, 150); 1" });
+  await tabs.wait({ ...at, expression: "location.pathname === '/next'", timeoutMs: 5000 });
+  await tabs.evaluate({ ...at, limit: 9999, expression: "setTimeout(() => { location.href = '/last' }, 150); 1" });
+  await tabs.wait({ ...at, expression: "const where = location.pathname; where === '/last'", timeoutMs: 5000 });
+  for (const expression of ['missing.thing', '() => missing.thing', 'const it = missing.thing; it']) {
+    await assert.rejects(tabs.wait({ ...at, expression, timeoutMs: 5000 }), { code: 'action_failed', message: /missing is not defined/ }, expression);
+  }
+});
+
+test('listing many busy tabs takes no longer than one', { timeout: 30_000 }, async t => {
+  const { tabs, at } = await open(t);
+  const opened = await Promise.all(Array.from({ length: 6 }, () => tabs.open({ owner: 'a', url: 'data:text/html,<title>Busy</title>' })));
+  const stuck = opened.map(({ tab }) => tabs.evaluate({ owner: 'a', tab, limit: 9999, expression: 'for (;;) {}', timeoutMs: 6000 }).catch(() => {}));
+  await new Promise(resolve => setTimeout(resolve, 200));
+  const started = Date.now();
+  const listed = (await tabs.list({ owner: 'a' })).tabs.map(({ tab }) => tab);
+  assert.ok(Date.now() - started < 4000, `took ${Date.now() - started} ms`);
+  assert.deepEqual(listed, [at.tab, ...opened.map(({ tab }) => tab)]);
+  await Promise.all(stuck);
+});
+
+test('a browser that stops answering fails an open and does not hold up a close', { timeout: 60_000 }, async t => {
+  const { tabs, at } = await open(t);
+  const context = await tabs.context('a');
+  const never = () => new Promise(() => {});
+  const [newPage, close] = [context.newPage, context.close];
+  context.newPage = never;
+  context.close = never;
+  tabs.tabs.get(at.tab).page.close = never;
+  const started = Date.now();
+  await Promise.all([
+    assert.rejects(tabs.open({ owner: 'a' }), { code: 'timeout' }),
+    tabs.close(at).then(({ closed }) => assert.deepEqual(closed, [at.tab])),
+  ]);
+  await tabs.closeOwner({ owner: 'a' });
+  assert.ok(Date.now() - started < 40_000);
+  Object.assign(context, { newPage, close });
+});

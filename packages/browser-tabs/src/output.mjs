@@ -29,7 +29,10 @@ export function excerpt(text, budget) {
   let used = 2;
   for (const line of text.split('\n')) {
     const cost = encodedBytes(line + '\n') - 2;
-    if (used + cost > budget) break;
+    if (used + cost > budget) {
+      if (used < budget / 2) kept += clipText(line, budget - used + 2);
+      break;
+    }
     kept += line + '\n';
     used += cost;
   }
