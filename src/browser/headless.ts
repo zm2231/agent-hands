@@ -10,6 +10,7 @@ import { parseKey } from "./actions/press-key.js";
 import { NETWORK_EXPRESSION, formatNetwork } from "./actions/network.js";
 import { saveScreenshot, storedResult } from "./artifacts.js";
 import { fitLines, renderSnapshot } from "./snapshot.js";
+import type { Perform } from "./batch.js";
 
 const IDLE_MS = 30 * 60_000;
 const WHOLE_RESULT_BYTES = 64 << 20;
@@ -67,15 +68,32 @@ export class HeadlessBrowsers {
   }
 
   async open(name: string, fields: Fields): Promise<Result> {
+    return this.opening(name, fields, (tabs, tab, landed) => this.page(tabs, name, tab, fields, undefined, landed));
+  }
+
+  async batch(at: { refId: string } | { name: string; fields: Fields }, work: (refId: string, perform: Perform, opened?: Result) => Promise<void>): Promise<void> {
+    if ("refId" in at) {
+      const { name, tab } = parseHeadlessRef(at.refId)!;
+      return this.use(name, (tabs) => this.queued(at.refId, () => work(at.refId, (action, fields) => this.perform(tabs, name, tab, action, fields))));
+    }
+    const { name, fields } = at;
+    return this.opening(name, fields, (tabs, tab, landed) =>
+      work(`${name}/${tab}`, (action, given) => this.perform(tabs, name, tab, action, given), this.landed(name, landed, `Opened ${brief(fields.url)}`)));
+  }
+
+  private async opening<T>(name: string, fields: Fields, work: (tabs: Tabs, tab: string, landed: Landed) => Promise<T>): Promise<T> {
     checkName(name);
     const entry = this.enter(name);
     return this.use(name, async (tabs) => {
       let tab: string | undefined;
       try {
-        ({ tab } = await tabs.open({ owner: name }));
-        const landed = await tabs.navigate({ owner: name, tab, url: String(fields.url) });
-        entry.opened = true;
-        return await this.page(tabs, name, tab, fields, undefined, landed);
+        const opened = (await tabs.open({ owner: name })).tab;
+        tab = opened;
+        return await this.queued(`${name}/${opened}`, async () => {
+          const landed = await tabs.navigate({ owner: name, tab: opened, url: String(fields.url) });
+          entry.opened = true;
+          return work(tabs, opened, landed);
+        });
       } catch (error) {
         if (tab) await tabs.close({ owner: name, tab }).catch(() => {});
         throw error;

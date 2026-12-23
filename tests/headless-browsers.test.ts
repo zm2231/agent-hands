@@ -4,9 +4,8 @@ import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "nod
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { HeadlessBrowsers } from "../src/browser/headless.js";
+import { connectBrowser } from "./browser-client.js";
 
 const PAGE = `<title>Shop</title><h1>Shop</h1>
 <label>Name <input id="name" value="old"></label>
@@ -48,30 +47,7 @@ afterAll(() => {
   rmSync(home, { recursive: true, force: true });
 });
 
-async function connect(env: Record<string, string> = {}) {
-  const client = new Client({ name: "test", version: "1" });
-  const transport = new StdioClientTransport({
-    command: process.execPath,
-    args: ["dist/index.js"],
-    env: { ...process.env as Record<string, string>, AGENT_HANDS_SURFACES: "browser", AGENT_HANDS_BROWSER_TRANSPORT: "tcp", CDP_PORT: "1", HOME: home, XDG_CONFIG_HOME: home, ...env },
-  });
-  await client.connect(transport);
-  const call = async (args: Record<string, unknown>) => {
-    const result = await client.callTool({ name: "browser", arguments: args }) as { isError?: boolean; content: Array<{ text: string }> };
-    return { error: result.isError === true, text: result.content[0].text };
-  };
-  const ok = async (args: Record<string, unknown>) => {
-    const { error, text } = await call(args);
-    expect(error, text).toBe(false);
-    return text;
-  };
-  const fail = async (args: Record<string, unknown>) => {
-    const { error, text } = await call(args);
-    expect(error, text).toBe(true);
-    return text;
-  };
-  return { ok, fail, pid: transport.pid!, close: () => client.close() };
-}
+const connect = (env: Record<string, string> = {}) => connectBrowser(home, env);
 
 const refOf = (page: string) => page.match(/^ref_id: (\S+)$/m)![1];
 const element = (page: string, line: string) => page.split("\n").find((text) => text.includes(line))!.match(/\[ref=(\w+)\]/)![1];

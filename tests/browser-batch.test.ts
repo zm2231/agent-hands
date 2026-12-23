@@ -1,0 +1,194 @@
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import http from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fillStep } from "../src/browser/batch.js";
+import { closeBrowserConnection, closeBrowsers, createBrowserSurface, ensureRoot } from "../src/browser/surface.js";
+import { connectBrowser } from "./browser-client.js";
+import { createFakeCDP } from "./fake-cdp.js";
+
+const surface = createBrowserSurface();
+type Context = Parameters<typeof surface.handle>[2];
+const direct = async (args: Record<string, unknown>, signal?: AbortSignal) => {
+  const result = await surface.handle("browser_batch", args, { signal } as Context);
+  return { text: (result.content[0] as { text: string }).text, failed: result.isError };
+};
+
+describe("batch rules, checked before any step runs", () => {
+  const open = { action: "open", url: "http://localhost/" };
+  it.each([
+    [{ browser: "qa", steps: [] }, "1 to 20 actions (got 0)"],
+    [{ browser: "qa", steps: [open, ...Array(20).fill({ action: "text" })] }, "1 to 20 actions (got 21)"],
+    [{ browser: "qa", steps: ["open"] }, "Step 1 must be an object"],
+    [{ browser: "qa", steps: [{ action: "text" }] }, "Step 1: start with open and a url"],
+    [{ browser: "qa", steps: [open, open] }, "Step 2: a batch stays in one tab"],
+    [{ ref_id: "qa/t1", steps: [open] }, "Step 1: a batch stays in one tab"],
+    [{ browser: "qa", ref_id: "qa/t1", steps: [open] }, "not both"],
+    [{ browser: "qa", steps: [open, { action: "text", ref_id: "qa/t2" }] }, "Step 2: give ref_id or browser once"],
+    [{ browser: "qa", steps: [open, { action: "stop" }] }, "Step 2: stop works only as its own browser call"],
+    [{ browser: "qa", steps: [open, { action: "click", id: 4 }] }, "Step 2: unknown click field(s): id"],
+    [{ browser: "qa", steps: [open, { action: "wait", ms: "100" }] }, 'Step 2: Argument "ms" must be an integer'],
+    [{ steps: [open, { action: "wait", ms: 100 }] }, "Step 2: unsupported: wait works only in a headless browser"],
+    [{ browser: "qa", steps: [open, { action: "type", text: "%{total}" }, { action: "text", as: "total" }] }, 'Step 2: no earlier step has "as": "total"'],
+    [{ browser: "qa", steps: [open, { action: "click", selector: "a", as: "x" }] }, "Step 2: as works with"],
+    [{ browser: "qa", steps: [open, { action: "text", as: "x" }, { action: "html", as: "x" }] }, 'Step 3: "x" is already'],
+    [{ ref_id: "ABCDEF12", steps: [{ action: "evaluate", expression: "1", as: "x" }, { action: "raw", method: "Page.navigate", params: { url: "%{x}" } }] }, "Step 2: %{name} is not filled in inside params"],
+  ])("refuses %j", async (args, reason) => {
+    const { text, failed } = await direct(args);
+    expect(text).toContain(reason);
+    expect(failed).toBe(true);
+  });
+});
+
+describe("filling in earlier results", () => {
+  const values = new Map([["x", 'a"; globalThis.hacked = 1; "\n`${1}`\\ é😀']]);
+
+  it("puts the value back whole in an expression, and as it is elsewhere", () => {
+    const { expression, text } = fillStep({ expression: "%{x} + '!'", text: "say %{x}" }, values) as Record<string, string>;
+    expect((0, eval)(expression)).toBe(`${values.get("x")}!`);
+    expect(text).toBe(`say ${values.get("x")}`);
+  });
+
+  it.each(['"%{x}"', "'%{x}'", "`%{x}`", '"a %{x} b"', "/* %{x} */ 1", "// %{x}\n1", "/%{x}/"])("never runs the value as code in %s", (expression) => {
+    try { (0, eval)((fillStep({ expression }, values) as { expression: string }).expression); } catch {}
+    expect((globalThis as { hacked?: number }).hacked).toBeUndefined();
+  });
+});
+
+describe("in the user's Chrome", () => {
+  afterEach(closeBrowserConnection);
+
+  it("holds the tab for every step, then lets a waiting call in", async () => {
+    const order: string[] = [];
+    const client = createFakeCDP();
+    const send = client.send.bind(client);
+    client.send = async (method, params, sessionId) => {
+      if (method !== "Runtime.evaluate") return send(method, params, sessionId);
+      order.push(String(params?.expression));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return { result: { value: `did ${params?.expression}` } };
+    };
+    await ensureRoot(async () => ({ client, extensionConnection: null }));
+    const batch = direct({ ref_id: "ABCDEF12", steps: [{ action: "evaluate", expression: "one" }, { action: "evaluate", expression: "two" }] });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const other = surface.handle("browser", { action: "evaluate", ref_id: "ABCDEF12", expression: "three" }, {} as Context);
+    const { text, failed } = await batch;
+    await other;
+    expect(failed, text).toBe(false);
+    expect(order).toEqual(["one", "two", "three"]);
+    expect(text).toBe('ref_id: ABCDEF12\nresult: 2 of 2 steps done\n--- step 1: evaluate\n{"value":"did one"}\n--- step 2: evaluate\n{"value":"did two"}');
+  });
+
+  it("opens a new tab as its first step", async () => {
+    await ensureRoot(async () => ({ client: createFakeCDP(), extensionConnection: null }));
+    const { text, failed } = await direct({ steps: [{ action: "open", url: "https://example.com" }, { action: "open" }] });
+    expect(failed, text).toBe(false);
+    expect(text).toMatch(/^ref_id: NEWPAGE1\nresult: 2 of 2 steps done\n--- step 1: open\n\{"result":"Opened https:\/\/example.com"\}\n--- step 2: open\n/);
+    expect(text).toContain("Click me");
+  });
+});
+
+describe("in a headless browser", () => {
+  const home = mkdtempSync(join(tmpdir(), "batch-home-"));
+  let server: http.Server;
+  let base: string;
+  let client: Awaited<ReturnType<typeof connectBrowser>>;
+
+  beforeAll(async () => {
+    server = http.createServer((_, response) => {
+      response.setHeader("content-type", "text/html");
+      response.end(`<title>Shop</title><input id="name"><button onclick="setTimeout(() => out.textContent = 'Bought ' + document.getElementById('name').value, 300)">Buy</button><p id="out"></p><p id="big">${"word ".repeat(20_000)}</p>`);
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    client = await connectBrowser(home);
+  });
+
+  afterAll(async () => {
+    await client.close();
+    await closeBrowsers();
+    server.closeAllConnections();
+    server.close();
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  it("opens, types, clicks, waits, passes results on and takes a screenshot in one call", async () => {
+    const text = await client.batch({ browser: "whole", steps: [
+      { action: "open", url: base },
+      { action: "evaluate", expression: "document.title", as: "title" },
+      { action: "type", selector: "#name", text: "%{title} \"mug\"" },
+      { action: "click", selector: "button" },
+      { action: "wait", text: "Bought" },
+      { action: "text", selector: "#out", as: "out" },
+      { action: "evaluate", expression: "%{out}.toUpperCase()" },
+      { action: "screenshot", as: "shot" },
+    ] });
+    expect(text).toMatch(/^ref_id: whole\/t\w+\nresult: 8 of 8 steps done\n/);
+    expect(text).toContain('"value":"BOUGHT SHOP \\"MUG\\""');
+    expect(existsSync(text.match(/"file":"([^"]+)"/)![1])).toBe(true);
+  });
+
+  it("stops at the first failure and says what ran, or carries on when asked", async () => {
+    const steps = [
+      { action: "open", url: base },
+      { action: "evaluate", expression: "missing()", as: "x" },
+      { action: "evaluate", expression: "%{x}" },
+      { action: "evaluate", expression: "1 + 1" },
+    ];
+    const stopped = await client.failBatch({ browser: "stops", steps });
+    expect(stopped).toMatch(/result: 1 of 4 steps done; failed: step 2 \(evaluate\); 2 not run\n/);
+    expect(stopped).toContain("--- step 2: evaluate FAILED\n");
+    expect(stopped).not.toContain("--- step 3");
+    const carried = await client.failBatch({ browser: "stops", steps, continue_on_error: true });
+    expect(carried).toMatch(/result: 2 of 4 steps done; failed: step 2 \(evaluate\), 3 \(evaluate\)\n/);
+    expect(carried).toContain('The step that sets "x" failed');
+    expect(carried).toContain('{"value":"2"}');
+  });
+
+  it("keeps long answers within the limit, whole through read_result, and passes them on whole", async () => {
+    const text = await client.batch({ browser: "long", steps: [
+      { action: "open", url: base },
+      { action: "text", selector: "#big", as: "big" },
+      { action: "evaluate", expression: "%{big}.length" },
+      { action: "open" },
+      ...Array.from({ length: 15 }, () => ({ action: "evaluate", expression: "'é\"'.repeat(9000)" })),
+      { action: "evaluate", expression: "'last'" },
+    ] });
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(38_000);
+    expect(Number(text.match(/--- step 3: evaluate\n\{"value":"(\d+)"\}/)![1])).toBeGreaterThan(99_000);
+    expect(text).toContain('--- step 20: evaluate\n{"value":"last"}');
+    const page = text.match(/--- step 4: open\n([^]*?)\n\[cut; the rest: (.*)\]/)!;
+    expect(page[1]).toContain("title: Shop");
+    expect(JSON.parse(await client.ok(JSON.parse(page[2]))).complete).toBe(true);
+    const cut = JSON.parse(text.match(/--- step 5: evaluate\n(.*)/)![1]);
+    let rest = "";
+    for (let offset: number | undefined = cut.next_offset; offset !== undefined;) {
+      const part = JSON.parse(await client.ok({ action: "read_result", handle: cut.result_handle, offset }));
+      rest += part.text;
+      offset = part.next_offset;
+    }
+    expect(cut.value + rest).toBe('é"'.repeat(9000));
+    expect(cut.omitted_chars).toBe(rest.length);
+  });
+
+  it("closes the tab it could not open, and reports a tab that is gone", async () => {
+    expect(await client.failBatch({ browser: "bad", steps: [{ action: "open", url: "http://127.0.0.1:1" }, { action: "text" }] })).toContain("ERR_");
+    expect(await client.fail({ action: "tabs", browser: "bad" })).toContain('"bad"');
+    expect(await client.failBatch({ ref_id: "whole/t1", steps: [{ action: "text" }] })).toContain("0 of 1 steps done");
+  });
+
+  it("answers when time runs out, naming the unfinished step, and runs nothing after it", async () => {
+    const opened = await direct({ browser: "slow", steps: [{ action: "open", url: base }] });
+    const refId = opened.text.match(/^ref_id: (\S+)/)![1];
+    const { text, failed } = await direct({ ref_id: refId, steps: [
+      { action: "evaluate", expression: "window.first = 1" },
+      { action: "wait", ms: 1500 },
+      { action: "evaluate", expression: "window.third = 1" },
+    ] }, AbortSignal.timeout(700));
+    expect(failed).toBe(true);
+    expect(text).toContain("result: 1 of 3 steps done; out of time during step 2 (wait), which may still finish; 1 not run");
+    const after = await direct({ ref_id: refId, steps: [{ action: "evaluate", expression: "[window.first, window.third]" }] });
+    expect(after.text.replace(/\\n|\s/g, "")).toContain("[1,null]");
+  });
+});

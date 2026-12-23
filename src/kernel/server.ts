@@ -133,9 +133,9 @@ export function createServer(surfaces: SurfaceDescriptor[]): {
     };
 
     try {
-      const result = await surface.handle(name, (rawArgs ?? {}) as Record<string, unknown>, ctx);
+      const { errorsCleaned, ...result } = await surface.handle(name, (rawArgs ?? {}) as Record<string, unknown>, ctx);
       // Sanitize all text blocks in error results from surfaces.
-      if (result.isError && result.content) {
+      if (result.isError && !errorsCleaned && result.content) {
         for (const block of result.content) {
           if (block.type === "text" && block.text) {
             block.text = sanitizeError(block.text);

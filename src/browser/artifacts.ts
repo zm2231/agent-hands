@@ -104,10 +104,10 @@ export interface TextResult {
   nextOffset?: number;
 }
 
-export async function storeText(text: string): Promise<TextResult> {
+export async function storeText(text: string, budget: number = TEXT_BUDGET_BYTES): Promise<TextResult> {
   sweepExpired().catch(() => {}); // Non-blocking cleanup.
   const encoded = Buffer.from(JSON.stringify(text));
-  if (encoded.length <= TEXT_BUDGET_BYTES) {
+  if (encoded.length <= budget) {
     return { inline: text, truncated: false };
   }
   // Store full text and return a handle.
@@ -117,7 +117,7 @@ export async function storeText(text: string): Promise<TextResult> {
   await writeFile(filepath, text, { mode: 0o600 });
 
   // Return first chunk.
-  const chunkEnd = findJsonSafeCut(text, TEXT_BUDGET_BYTES);
+  const chunkEnd = findJsonSafeCut(text, budget);
   return {
     inline: text.slice(0, chunkEnd),
     truncated: true,
@@ -187,6 +187,11 @@ export async function readResult(
   };
 }
 
+export async function readStored(handle: string): Promise<string> {
+  assertHandle(handle);
+  return readFile(join(await ensureArtifactDir(), `result-${handle}.txt`), "utf-8");
+}
+
 export async function discardResult(handle: string): Promise<void> {
   assertHandle(handle);
   const dir = await ensureArtifactDir();
@@ -194,7 +199,7 @@ export async function discardResult(handle: string): Promise<void> {
   await unlink(filepath).catch(() => {});
 }
 
-function findJsonSafeCut(text: string, budget: number): number {
+export function findJsonSafeCut(text: string, budget: number): number {
   if (Buffer.from(JSON.stringify(text.slice(0, budget))).length <= budget) {
     return Math.min(budget, text.length);
   }

@@ -130,6 +130,26 @@ The result starts with a `ref_id` such as `qa/t3f9a1c2b4d5`, which later calls u
 - A name closes after 30 minutes without use, and `stop` with `browser` closes it at once. Chrome ends with agent-hands, even after a crash.
 - agent-hands never opens a headless browser in place of your Chrome. When it cannot reach your Chrome it says so and names this option.
 
+### Several steps in one call
+
+`browser_batch` runs up to 20 browser actions in one tab, in your Chrome or a headless browser. Nothing else can act in that tab until it finishes.
+
+```json
+{ "browser": "qa", "steps": [
+  { "action": "open", "url": "http://localhost:3000" },
+  { "action": "wait", "selector": "h1" },
+  { "action": "evaluate", "expression": "document.title", "as": "title" },
+  { "action": "type", "selector": "#search", "text": "%{title}" },
+  { "action": "screenshot" }
+] }
+```
+
+- To work in a tab that is already open, give its `ref_id` instead of `browser`.
+- The first failure stops the rest, and the answer says which steps ran. `continue_on_error` runs them all.
+- `as` keeps a step's result, and later steps use it as `%{name}`. In an expression it becomes a quoted string, so write no quotes around it.
+- Opening a url in a batch returns only the new `ref_id`. Add `{ "action": "open" }` to read the page.
+- Long results are shortened to fit one answer, each with a handle for `read_result`.
+
 ### Browser via extension (no debug port)
 
 By default the browser surface uses the unpacked MV3 extension when its native-host manifest is installed and reachable. Otherwise it connects to Chrome over the remote-debugging port. The extension path drives your real Chrome profile without a `--remote-debugging-port` launch flag. Install agent-hands globally or use a source checkout. Running the host from `npx` is not supported because its cache path is not stable across updates.
