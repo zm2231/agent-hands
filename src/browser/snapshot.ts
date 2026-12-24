@@ -43,6 +43,7 @@ export interface SnapshotResult {
   ref_id: string;
   title: string;
   url: string;
+  status?: number;
   settled?: false;
   opened?: Array<{ ref_id: string; url: string }>;
   opened_more?: number;
@@ -68,7 +69,7 @@ function oneLine(s: string): string {
   return s.replace(/\s*[\r\n\u2028\u2029]\s*/g, " ").replace(/[\u0000-\u001f\u007f]/g, " ");
 }
 
-const RESERVED_LINE = /^\s*(\[\d+\]|(ref_id|title|url|revision|result|settled|opened|opened_more|changes|pattern|lines|next_lineno):)/i;
+const RESERVED_LINE = /^\s*(\[\d+\]|(ref_id|title|url|status|revision|result|settled|opened|opened_more|changes|pattern|lines|next_lineno):)/i;
 
 const CHANGE_MARKER = /^(?:[+-](?=\s|$)|@ line \d)/;
 
@@ -85,6 +86,7 @@ export function renderSnapshot(result: SnapshotResult): string {
     `url: ${result.url}`,
   ];
   if (result.result) header.splice(1, 0, `result: ${oneLine(result.result)}`);
+  if (result.status) header.push(`status: ${result.status} (the server answered with an error)`);
   if (result.revision) header.push(`revision: ${result.revision}`);
   if (result.settled === false) header.push("settled: false (still loading after 2 seconds; open this ref_id again to see the rest)");
   for (const tab of result.opened ?? []) header.push(`opened: ${tab.ref_id} ${tab.url}`);
@@ -103,7 +105,7 @@ export interface WindowOptions {
   lineno?: number;
   responseLength?: string;
   lead?: (index: number) => string | undefined;
-  landed?: Pick<SnapshotResult, "settled" | "opened" | "opened_more" | "revision" | "result" | "changes">;
+  landed?: Pick<SnapshotResult, "status" | "settled" | "opened" | "opened_more" | "revision" | "result" | "changes">;
 }
 
 export interface ReadOptions extends WindowOptions {

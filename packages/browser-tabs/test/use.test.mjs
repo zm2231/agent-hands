@@ -72,13 +72,24 @@ test('context, prepare, answer, args and json do what they say', async t => {
   assert.equal((await tabs.wait({ ...at, ms: 500 })).dialog.message, 'left open');
 });
 
+test('a failed action says whether nothing matches, several do, or the page is stuck', { timeout: 60_000 }, async t => {
+  const { tabs, at } = await open(t);
+  const click = selector => tabs.use(at, page => page.locator(selector).click({ timeout: 700 }));
+  await assert.rejects(click('#zz'), { message: /nothing on the page matches locator\('#zz'\)/ });
+  await assert.rejects(tabs.use(at, page => page.waitForURL('**/never', { timeout: 300 })), { message: /Timeout 300ms exceeded/ });
+  await assert.rejects(click('button'), error => /1\) <button/.test(error.message) && /2\) <button/.test(error.message) && !error.message.includes('\u001b'));
+  await tabs.use(at, page => page.evaluate(() => { document.body.innerHTML = '<button id="loop">Loop</button>'; document.getElementById('loop').onclick = () => { for (;;) {} }; }));
+  await assert.rejects(click('#loop'), { code: 'timeout', message: /page is not answering/ });
+});
+
 test('wait finds a visible match behind a hidden one', async t => {
   const { tabs, at } = await open(t);
   await tabs.use(at, page => page.evaluate(() => { document.body.innerHTML = '<p hidden>Ready</p><p>Ready</p>'; }));
   await tabs.wait({ ...at, text: 'Ready', timeoutMs: 2000 });
   await tabs.wait({ ...at, selector: 'p', timeoutMs: 2000 });
   await tabs.use(at, page => page.evaluate(() => { document.body.innerHTML = '<p hidden>Ready</p>'; }));
-  await assert.rejects(tabs.wait({ ...at, text: 'Ready', timeoutMs: 300 }), /did not come/);
+  await assert.rejects(tabs.wait({ ...at, text: 'Ready', timeoutMs: 300 }), /on the page but hidden/);
+  await assert.rejects(tabs.wait({ ...at, selector: '#nope', timeoutMs: 300 }), /did not come/);
 });
 
 test('a wait whose expression never returns is stopped, and the tab still works', { timeout: 30_000 }, async t => {

@@ -111,7 +111,7 @@ describe.concurrent("the z-agent-browser command", { timeout: 60_000 }, () => {
     expect(await ok("get", "text", "#out")).toBe("Bought tea");
     expect(await ok("snapshot", "-i")).toMatch(/- button "Buy" \[ref=e\d+\] \[active\]\n/);
     expect(await ok("eval", "({ a: [1] })")).toBe(JSON.stringify({ a: [1] }, null, 2));
-    expect(await ok("console")).toBe("[log] sold");
+    expect(await ok("console")).toBe(`[log] sold (${base}/:1)`);
     expect(await ok("--json", "get", "title")).toBe('{"success":true,"data":{"title":"Shop"}}');
     expect(await ok("screenshot", "shot.png")).toBe(`✓ Screenshot saved to ${join(realpathSync(home), "shot.png")}`);
     expect(readFileSync(join(home, "shot.png")).subarray(1, 4).toString()).toBe("PNG");
@@ -146,7 +146,7 @@ describe.concurrent("the z-agent-browser command", { timeout: 60_000 }, () => {
     });
     for (const example of examples) {
       if (example.startsWith("wait ")) {
-        await expect(asPrinted(`${example} --timeout 300`)).rejects.toThrow("did not come");
+        await expect(asPrinted(`${example} --timeout 300`)).rejects.toThrow(/did not come|on the page but hidden/);
         await ok("eval", example.includes("--text") ? "note.textContent = 'Saved'" : "history.pushState(0, '', '/done')");
       }
       said[example.split(" ")[0]] = await asPrinted(example);
@@ -187,6 +187,43 @@ describe.concurrent("the z-agent-browser command", { timeout: 60_000 }, () => {
     await ok("--session", "a", "--persist", "open", base);
     expect(await ok("--session", "a", "cookies")).toBe("sid=42");
     await end();
+  });
+
+  it("closes and keeps its logins when a page never lets go", async () => {
+    const { ok, run, background, chromeOf } = shell();
+    await ok("--persist", "open", `${base}/login`);
+    const [server] = await background();
+    const chrome = await chromeOf(server);
+    await ok("eval", "localStorage.kept = 'yes'; 1");
+    await ok("eval", "setTimeout(() => { for (;;) {} }, 200); 1");
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    const started = Date.now();
+    expect(await ok("close")).toBe("✓ Browser closed");
+    expect(Date.now() - started).toBeLessThan(20_000);
+    await gone([server, ...chrome]);
+    const again = await run("--persist", "open", base);
+    expect(again).toMatchObject({ code: 0, err: expect.stringContaining("starts with the logins it saved last time") });
+    expect(await ok("cookies", "get")).toContain("sid=42");
+  });
+
+  it("says what went wrong on a page", async () => {
+    const { ok, run } = shell();
+    expect(await run("open", `${base}/broken`)).toMatchObject({ code: 0, err: expect.stringContaining("HTTP 500") });
+    await ok("eval", "console.log('first'); 1");
+    await ok("open", base);
+    await ok("click", "text=Buy");
+    const lines = await ok("console");
+    expect(lines).toContain(`On ${base}/broken:`);
+    expect(lines).toContain(`On ${base}/:`);
+    await ok("eval", "setTimeout(() => { throw new Error('broken till') }); 1");
+    expect(await ok("errors")).toContain("broken till (");
+    const several = await run("click", "button");
+    expect(several.code).toBe(1);
+    expect(several.err).toContain("1) <button");
+    expect(several.err).toContain("2) <button");
+    expect(several.err).not.toContain("\u001b");
+    await ok("eval", "const stuck = document.createElement('button'); stuck.id = 'stuck'; stuck.onclick = () => { for (;;) {} }; document.body.append(stuck); stuck.textContent = 'Stuck'; 1");
+    expect(await run("click", "#stuck")).toMatchObject({ code: 1, err: expect.stringContaining("page is not answering") });
   });
 
   it("looks like an ordinary Chrome with --stealth, and says when a flag comes too late", async () => {
@@ -451,6 +488,30 @@ describe("sessions", { timeout: 30_000 }, () => {
     expect(readFileSync(join(home, "victim"), "utf8")).toBe("untouched");
     expect(lstatSync(join(home, "auth.json")).mode & 0o170777).toBe(0o100600);
     expect(readdirSync(home).sort()).toEqual(["auth.json", "victim"]);
+    await sessions.closeAll();
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  it("keeps cookies and says what it could not save when a page never answers", async () => {
+    const { Sessions } = await import("../src/shell/sessions.js");
+    const home = mkdtempSync(join(tmpdir(), "zab-state-"));
+    const file = join(home, "s.json");
+    const sessions = new Sessions({ stateDir: home });
+    const open = { name: "open", url: "data:text/html,x" };
+    const never = () => new Promise(() => {});
+    writeFileSync(file, JSON.stringify({ cookies: [], origins: [{ origin: "https://a.example", localStorage: [] }] }));
+    expect((await sessions.run("s", { persist: true }, open)).notes).toEqual([]);
+    const { context } = (sessions as any).sessions.get("s");
+    await context.addCookies([{ name: "sid", value: "42", url: "https://a.example" }]);
+    context.storageState = never;
+    const closed = await sessions.run("s", {}, { name: "close" });
+    expect(closed).toMatchObject({ data: { closed: true }, notes: [expect.stringContaining("new localStorage was not")] });
+    expect(JSON.parse(readFileSync(file, "utf8")).cookies).toMatchObject([{ name: "sid", value: "42" }]);
+
+    await sessions.run("s", { persist: true }, open);
+    Object.assign((sessions as any).sessions.get("s").context, { storageState: never, cookies: never });
+    await sessions.closeAll();
+    expect((await sessions.run("s", {}, open)).notes).toEqual([expect.stringContaining("were not saved when it closed")]);
     await sessions.closeAll();
     rmSync(home, { recursive: true, force: true });
   });

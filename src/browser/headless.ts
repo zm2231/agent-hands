@@ -6,7 +6,7 @@ import { readFileSync, rmSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Chrome, Output, Tabs, type Action, type Landed, type TabState } from "@zmerchant/browser-tabs";
+import { Chrome, Output, Tabs, type Action, type Landed, type Reached, type TabState } from "@zmerchant/browser-tabs";
 import { parseKey } from "./actions/press-key.js";
 import { NETWORK_EXPRESSION, formatNetwork } from "./actions/network.js";
 import { saveScreenshot, storedResult } from "./artifacts.js";
@@ -24,7 +24,7 @@ const RESERVED = new Set(["user", "chrome", "default"]);
 
 type Fields = Record<string, unknown>;
 type Result = Record<string, unknown> | string;
-type Arrival = { settled?: false; opened?: Array<{ ref_id: string; url: string }>; opened_more?: number };
+type Arrival = { status?: number; settled?: false; opened?: Array<{ ref_id: string; url: string }>; opened_more?: number };
 type Engine = { chrome: Chrome; tabs: Tabs; dir: string };
 type Entry = { calls: number; opened: boolean; timer?: ReturnType<typeof setTimeout> };
 
@@ -279,15 +279,16 @@ export class HeadlessBrowsers {
     return { ref_id: `${name}/${tab}`, ...more, url, title, ...(dialog ? { dialog } : {}) };
   }
 
-  private arrival(name: string, state?: Landed): Arrival {
+  private arrival(name: string, state?: Reached): Arrival {
     return {
+      ...(state?.status ? { status: state.status } : {}),
       ...(state?.settled === false ? { settled: false as const } : {}),
       ...(state?.opened ? { opened: state.opened.map(({ tab, url }) => ({ ref_id: `${name}/${tab}`, url })) } : {}),
       ...(state?.openedMore ? { opened_more: state.openedMore } : {}),
     };
   }
 
-  private landed(name: string, state: Landed, result: string): Record<string, unknown> {
+  private landed(name: string, state: Reached, result: string): Record<string, unknown> {
     return this.answer(name, state, { result, ...this.arrival(name, state) });
   }
 

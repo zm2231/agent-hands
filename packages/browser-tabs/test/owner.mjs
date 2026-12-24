@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import { Chrome, Output, Tabs } from '../src/index.mjs';
 
 const [dir, end] = process.argv.slice(2);
@@ -10,7 +11,8 @@ await tabs.screenshot({ owner: 'a', tab });
 const session = await chrome.browser.newBrowserCDPSession();
 const { commandLine } = await session.send('SystemInfo.getInfo');
 const { processInfo } = await session.send('SystemInfo.getProcessInfo');
-console.log(JSON.stringify({ pids: processInfo.map(({ id }) => id), profile: commandLine.match(/--user-data-dir=(\S+)/)[1] }));
+const profile = commandLine.match(/--user-data-dir=(\S+)/)[1];
+console.log(JSON.stringify({ pids: processInfo.map(({ id }) => id), profile, socket: fs.readlinkSync(`${profile}/SingletonSocket`) }));
 if (end === 'SIGKILL') process.kill(process.pid, 'SIGKILL');
 if (end === 'abort') process.abort();
 if (end === 'exit') process.exit(0);

@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { inspect } from 'node:util';
+import { inspect, stripVTControlCharacters } from 'node:util';
 import { clipText, encodedBytes, excerpt } from './output.mjs';
 
 const MIN_LIMIT = 2 << 10;
@@ -23,6 +23,7 @@ const TITLE_MS = 2_000;
 const BLOCKED_MS = 3_000;
 const CLOSING_MS = 300;
 const CONSOLE_ENTRIES = 500;
+const SEVERAL_NAMED = 5;
 const CONSOLE_ENTRY_BYTES = 2 << 10;
 const KINDS = new Set(['click', 'type', 'select', 'hover', 'drag', 'press', 'upload']);
 const INTERACTIVE = new Set(['button', 'link', 'textbox', 'searchbox', 'checkbox', 'radio', 'combobox', 'listbox', 'option', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'tab', 'switch', 'slider', 'spinbutton', 'treeitem']);
@@ -124,7 +125,16 @@ const BLOCKED = /intercepts pointer events|element is not (?:visible|enabled|sta
 
 function actionFailure(error) {
   if (error instanceof TabError) return error;
-  const [first, ...log] = error.message.split('\n');
+  const message = stripVTControlCharacters(error.message);
+  const [first, ...log] = message.split('\n');
+  if (error.name === 'TimeoutError' && !log.some(line => line.includes('locator resolved to'))) {
+    const sought = log.map(line => /^\s*- waiting for ((?:locator|getBy\w+|frameLocator)\(.+)$/.exec(line)?.[1]).find(Boolean);
+    if (sought) return failure('action_failed', `nothing on the page matches ${clipText(sought, MESSAGE_BYTES)}`);
+  }
+  if (first.includes('strict mode violation')) {
+    const several = log.filter(line => /^\s+\d+\) /.test(line)).slice(0, SEVERAL_NAMED).map(line => clipText(line.trim(), MESSAGE_BYTES));
+    return failure('action_failed', [first, ...several].join('\n'));
+  }
   const reason = log.filter(line => BLOCKED.test(line)).pop();
   return failure('action_failed', reason ? `${first} ${clipText(reason.replace(/^[\s-]+/, ''), MESSAGE_BYTES)}` : first);
 }
@@ -235,7 +245,7 @@ export class Tabs {
     }
     const tab = this.adopt(owner, page, Promise.resolve(session));
     await tab.attached;
-    return url ? this.state(tab, await this.goto(tab, url)) : this.describe(tab);
+    return url ? this.reached(tab, await this.goto(tab, url)) : this.describe(tab);
   }
 
   adopt(owner, page, attaching) {
@@ -351,6 +361,13 @@ export class Tabs {
   lost(tab) {
     const why = tab.gone === 'crashed' ? 'crashed' : tab.gone === 'closed itself' && this.stopped(tab) ? 'was lost when the browser stopped' : 'was closed';
     return failure('not_found', `tab ${tab.id} ${why}; open a new one`);
+  }
+
+  async diagnose(tab, error) {
+    if (error.name === 'TimeoutError' && !tab.gone && !tab.dialog && await within(tab.page.evaluate('1'), BLOCKED_MS, 'busy').then(() => false, ({ code }) => code === 'timeout')) {
+      return tab.gone ? this.lost(tab) : failure('timeout', 'the page is not answering, so this may or may not have happened. A script is holding it, or the computer is overloaded. Wait and try again, or navigate to leave the page');
+    }
+    return this.explain(tab, error);
   }
 
   explain(tab, error) {
@@ -490,11 +507,14 @@ export class Tabs {
 
   async goto(tab, url) {
     let settled;
+    let status;
     try {
       await this.guarded(tab, async () => {
-        settled = await this.settled(tab, () => tab.page.goto(url, { timeout: NAVIGATE_TIMEOUT_MS }));
+        settled = await this.settled(tab, async () => {
+          status = (await tab.page.goto(url, { timeout: NAVIGATE_TIMEOUT_MS }))?.status();
+        });
       }, NAVIGATE_TIMEOUT_MS + RESPOND_MS + SETTLE_MS);
-      return settled;
+      return { settled, status };
     } catch (error) {
       if (tab.gone) throw this.lost(tab);
       throw failure('navigation_failed', error.message.split('\n')[0]);
@@ -504,7 +524,11 @@ export class Tabs {
   async navigate(params) {
     const tab = this.tab(params);
     if (tab.dialog) throw failure('dialog_open', 'a dialog is open; answer it with the dialog action first');
-    return this.state(tab, await this.goto(tab, params.url));
+    return this.reached(tab, await this.goto(tab, params.url));
+  }
+
+  async reached(tab, { settled, status }) {
+    return { ...await this.state(tab, settled), ...(status >= 400 ? { status } : {}) };
   }
 
   limit(params) {
@@ -686,7 +710,7 @@ export class Tabs {
       }, (params.timeoutMs ?? 2 * RESPOND_MS) + SETTLE_MS);
     } catch (error) {
       if (tab.gone === 'closed itself') return this.outcome(tab);
-      throw this.explain(tab, error);
+      throw await this.diagnose(tab, error);
     }
     return { ...await this.outcome(tab, settled), value };
   }
@@ -839,7 +863,7 @@ export class Tabs {
       }, 2 * RESPOND_MS + SETTLE_MS);
     } catch (error) {
       if (tab.gone === 'closed itself') return this.outcome(tab);
-      throw this.explain(tab, error);
+      throw await this.diagnose(tab, error);
     }
     return this.outcome(tab, settled);
   }
@@ -921,7 +945,9 @@ export class Tabs {
       if (late && await this.unblock(tab)) throw failure('timeout', `the expression held the page for ${BLOCKED_MS} ms past the ${timeout} ms limit, so it was stopped partway`);
       if (late || error.name === 'TimeoutError') {
         const [sought, value] = ['text', 'ref', 'selector', 'expression', 'url'].map(name => [name, params[name]]).find(([, given]) => given) ?? ['network', 'idle'];
-        throw failure('timeout', `waited ${timeout} ms for ${sought} ${clipText(JSON.stringify(value), MESSAGE_BYTES)}, which did not come`);
+        const same = { text: () => tab.page.getByText(value), selector: () => tab.page.locator(value), ref: () => this.locate(tab, value) }[sought];
+        const hidden = same && !tab.gone && !tab.dialog && await within(same().count(), RESPOND_MS, 'busy').then(count => count > 0, () => false);
+        throw failure('timeout', `waited ${timeout} ms for ${sought} ${clipText(JSON.stringify(value), MESSAGE_BYTES)}, ${hidden ? 'which is on the page but hidden' : 'which did not come'}`);
       }
       throw this.explain(tab, error);
     } finally {
