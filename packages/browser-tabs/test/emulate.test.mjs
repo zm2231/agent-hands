@@ -124,3 +124,25 @@ test('a picture drawn at the wrong size once is taken again, and one that stays 
   };
   for (const ratios of [[1], [2.512, 1], [2], [0.4, 2]]) assert.equal((await atWidth(980, 1 / 3, camera(...ratios))).readUInt32BE(16), 980);
 });
+
+test('clicks land in the right place after slow screenshots of a zoomed-out phone page', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tabs-emulate-'));
+  const chrome = new Chrome({ dir: path.join(root, 'chrome'), executablePath: process.env.BROWSER_TABS_CHROME });
+  const tabs = new Tabs({ browser: chrome, output: new Output(path.join(root, 'out')) });
+  t.after(async () => {
+    await chrome.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const file = path.join(root, 'page.html');
+  fs.writeFileSync(file, '<title>Old</title><h1>Old page</h1><button id=go style="margin: 60px 200px" onclick="window.went = true">Go</button>');
+  const { tab } = await tabs.open({ owner: 'a', url: `file://${file}` });
+  const at = { owner: 'a', tab };
+  await tabs.emulate({ ...at, device: 'iPhone 15' });
+  const { session } = tabs.tab(at);
+  await tabs.drawn(tabs.tab(at), async () => {
+    await new Promise(resolve => setTimeout(resolve, 310));
+    await session.send('Page.captureScreenshot', { format: 'png', clip: { x: 0, y: 0, width: 980, height: 1600, scale: 1 } });
+  });
+  await tabs.act({ ...at, kind: 'click', selector: '#go' });
+  assert.equal(await tabs.page(at).evaluate(() => window.went), true);
+});

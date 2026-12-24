@@ -184,7 +184,7 @@ describe.each(["headless", "extension", "debug port"])("the same actions in a %s
     const film = await json("film", { selector: "#corner", ms: 1500, frames: 6 });
     expect(film.times).toHaveLength(6);
     expect(film.still_after_ms).toBeGreaterThanOrEqual(500);
-    expect(film.still_after_ms).toBeLessThan(1500);
+    expect(film.still_after_ms).toBeLessThanOrEqual(film.times.at(-1));
     const { width, data } = PNG.sync.read(await readFile(film.file));
     const cell = (width - 8) / film.columns;
     const color = (index: number, x: number, y: number) => {
