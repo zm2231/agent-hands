@@ -13,7 +13,6 @@ const PYTHON = fileURLToPath(new URL('script-python.py', import.meta.url));
 const TEST = /\.(spec|test)\.[cm]?[jt]sx?$/;
 const KEPT_CHARS = 1 << 20;
 const END_MS = 3000;
-const LIST_MS = 60_000;
 const bound = new WeakMap();
 
 const refused = message => Object.assign(new Error(message), { code: 'invalid' });
@@ -30,15 +29,15 @@ const loading = (env, given) => ({ ...env, BROWSER_TABS_SCRIPT: JSON.stringify(g
 
 // Listing the tests loads the file, so the line stops that too. Then no test is reached
 // before the line, and the run itself stops there while it loads.
-async function testAt({ cli, named, file, line, args, cwd, env }) {
+async function testAt({ cli, named, file, line, args, cwd, env, signal }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'script-tests-'));
   const list = path.join(dir, 'tests.json');
   const reached = path.join(dir, 'reached');
   try {
     const said = await new Promise(resolve => {
-      execFile(process.execPath, [cli, 'test', named, '--list', '--reporter=json', ...args], { cwd, env: { ...loading(env, { file, line, test: true, reached }), PLAYWRIGHT_JSON_OUTPUT_NAME: list }, timeout: LIST_MS, maxBuffer: KEPT_CHARS * 16 }, (_, out, err) => resolve(out + err));
+      execFile(process.execPath, [cli, 'test', named, '--list', '--reporter=json', ...args], { cwd, env: { ...loading(env, { file, line, test: true, reached }), PLAYWRIGHT_JSON_OUTPUT_NAME: list }, signal, killSignal: 'SIGKILL', maxBuffer: KEPT_CHARS * 16 }, (_, out, err) => resolve(out + err));
     });
-    if (fs.existsSync(reached)) return undefined;
+    if (signal.aborted || fs.existsSync(reached)) return undefined;
     if (!fs.existsSync(list)) throw refused(`Playwright could not list the tests in ${path.basename(file)}: ${said.trim().slice(-2000)}`);
     const { suites = [], errors = [], config } = JSON.parse(fs.readFileSync(list, 'utf8'));
     const lines = [];
@@ -55,7 +54,7 @@ async function testAt({ cli, named, file, line, args, cwd, env }) {
   }
 }
 
-async function commandFor({ file, args, cwd, env, line, joinable }) {
+async function commandFor({ file, args, cwd, env, line, joinable, signal }) {
   if (file.endsWith('.py')) {
     if (!joinable) throw refused("in the user's Chrome a script is JavaScript; Python scripts run in a private browser");
     const python = upFrom(file, ['.venv/bin/python', 'venv/bin/python']) ?? (env.VIRTUAL_ENV ? path.join(env.VIRTUAL_ENV, 'bin/python') : 'python3');
@@ -73,7 +72,7 @@ async function commandFor({ file, args, cwd, env, line, joinable }) {
   const config = upFrom(file, ['ts', 'js', 'mjs', 'cjs', 'mts', 'cts'].map(kind => `playwright.config.${kind}`));
   const named = file.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const folder = config ? path.dirname(config) : path.dirname(file);
-  const at = line && await testAt({ cli, named: `${named}$`, file, line, args, cwd: folder, env });
+  const at = line && await testAt({ cli, named: `${named}$`, file, line, args, cwd: folder, env, signal });
   return {
     command: process.execPath, test: true, cwd: folder,
     argv: [cli, 'test', `${named}$${at ? `:${at}` : ''}`, '--workers=1', '--retries=0', '--reporter=line', '--timeout=0', ...args],
@@ -103,7 +102,11 @@ export async function runScript({ page, address, file: named, args = [], untilLi
   const file = fs.realpathSync(named);
   const problem = untilLine && !file.endsWith('.py') && whyNot(untilLine, fs.readFileSync(file, 'utf8'));
   if (problem) throw refused(`${path.basename(file)} cannot stop at line ${untilLine}: ${problem}. Nothing was run`);
-  const { command, argv, test = false, cwd: folder } = await commandFor({ file, args, cwd, env: base, line: untilLine, joinable: Boolean(address) });
+  const startedAt = Date.now();
+  const late = AbortSignal.timeout(timeoutMs);
+  const ready = signal ? AbortSignal.any([signal, late]) : late;
+  const { command, argv, test = false, cwd: folder } = await commandFor({ file, args, cwd, env: base, line: untilLine, joinable: Boolean(address), signal: ready });
+  if (ready.aborted) return { output: '', code: null, ended: signal?.aborted ? 'aborted' : 'timeout' };
   const cdp = await page.context().newCDPSession(page);
   const { targetInfo } = await cdp.send('Target.getTargetInfo');
   await cdp.detach();
@@ -124,7 +127,7 @@ export async function runScript({ page, address, file: named, args = [], untilLi
   const env = test ? loading(base, given) : { ...base, BROWSER_TABS_SCRIPT: JSON.stringify(given) };
   let output = '';
   let dropped = 0;
-  const timer = setTimeout(() => end('timeout'), timeoutMs);
+  const timer = setTimeout(() => end('timeout'), timeoutMs - (Date.now() - startedAt));
   const aborted = () => end('aborted');
   signal?.addEventListener('abort', aborted, { once: true });
   try {

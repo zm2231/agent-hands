@@ -268,6 +268,15 @@ test('a', async () => {});
   assert.equal(fs.existsSync(mark), false);
 });
 
+test('a test file that hangs while it loads ends on time', async () => {
+  write('package.json', JSON.stringify({ type: 'commonjs' }));
+  const file = write('hang.spec.ts', "import { test } from '@playwright/test';\nwhile (Date.now()) {}\ntest('a', async () => {\n  console.log('ran');\n});\n");
+  const started = Date.now();
+  assert.equal((await run(file, { untilLine: 4, timeoutMs: 2000 })).ended, 'timeout');
+  assert.equal((await run(file, { untilLine: 4, signal: AbortSignal.timeout(1000) })).ended, 'aborted');
+  assert.ok(Date.now() - started < 10_000);
+});
+
 test('output over the limit says that some was dropped', async () => {
   const { output } = await run(write('plain/long.mjs', "console.log('first'); console.log('x'.repeat(1 << 20)); console.log('last');"));
   assert.match(output, /^\[the first \d+ characters were dropped[^]*last$/);
