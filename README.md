@@ -280,6 +280,7 @@ Or in your MCP config:
 | Variable | Default | What it does |
 |---|---|---|
 | `AGENT_HANDS_SURFACES` | `desktop,browser` | Which surfaces to enable |
+| `AGENT_HANDS_KEEP_FRONT_APP` | on | macOS: when a page in your Chrome opens a tab and Chrome comes forward, put the app you were in back in front. `0` turns it off |
 | `AGENT_HANDS_BROWSER_TRANSPORT` | auto | Browser transport: auto-detect extension then TCP, `tcp` (debug port), or `extension` (required unpacked MV3 extension + native host) |
 | `CDP_HOST` | `127.0.0.1` | Chrome debug host |
 | `CDP_PORT` | `9222` | Chrome debug port |
