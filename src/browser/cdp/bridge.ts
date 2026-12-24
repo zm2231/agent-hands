@@ -223,8 +223,8 @@ export class Bridge {
         // Chrome lets a page object to closing, and a stuck page never answers. Asked again, it closes the tab.
         if (await Promise.race([first.then(() => true), pause(CLOSE_MS, false, { ref: false })])) return { success: true };
         const again = close().catch(async (error: unknown) => {
-          if ((await this.list()).some((tab) => tab.tabId === tabId)) throw error;
-          return {};
+          await pause(CLOSE_MS, undefined, { ref: false });
+          throw error;
         });
         await Promise.race([first, again]);
         return { success: true };

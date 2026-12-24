@@ -53,7 +53,7 @@ describe("the bridge between the engine and the user's Chrome", () => {
     const call = async (method: string, params: Message = {}, sessionId?: string) => {
       const mine = ++id;
       engine.send(JSON.stringify({ id: mine, method, params, sessionId }));
-      return vi.waitFor(() => heard.find((message) => message.id === mine) ?? Promise.reject(new Error(`no reply to ${method}`)));
+      return vi.waitFor(() => heard.find((message) => message.id === mine) ?? Promise.reject(new Error(`no reply to ${method}`)), 3000);
     };
     const send = (message: HostMessage) => chrome.write(encode(message));
     await call("Target.setAutoAttach", { autoAttach: true });
@@ -135,16 +135,18 @@ describe("the bridge between the engine and the user's Chrome", () => {
   });
 
   it.each([
-    ["succeeds", { ok: true, result: {} }, [], { result: { success: true } }],
-    ["finds the tab gone", { ok: false, error: { message: "no" } }, [], { result: { success: true } }],
-    ["fails", { ok: false, error: { message: "no" } }, [{ tabId: 7, title: "", url: "http://a/" }], { error: { message: "no" } }],
-  ])("asks again when a page does not let a tab close, and the second request %s", async (_, answer, tabs, outcome) => {
-    let first = true;
+    ["succeeds", { ok: true, result: {} }, false, { result: { success: true } }],
+    ["fails as the first goes through", { ok: false, error: { message: "no" } }, true, { result: { success: true } }],
+    ["fails", { ok: false, error: { message: "no" } }, false, { error: { message: "no" } }],
+  ])("asks again when a page does not let a tab close, and the second request %s", async (_, answer, firstGoesThrough, outcome) => {
+    let first: unknown;
     const { call, asked } = await connect((message, reply) => {
-      if (message.op === "listTabs") reply({ id: message.id, ok: true, result: { tabs } });
-      else if (message.op !== "closeTab") return;
-      else if (first) first = false;
-      else reply({ id: message.id, ...answer });
+      if (message.op !== "closeTab") return;
+      if (first === undefined) first = message.id;
+      else {
+        reply({ id: message.id, ...answer });
+        if (firstGoesThrough) reply({ id: first, ok: true, result: {} });
+      }
       return true;
     });
     const { targetId } = (await call("Target.createTarget")).result as { targetId: string };
