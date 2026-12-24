@@ -83,6 +83,20 @@ test('a failed action says whether nothing matches, several do, or the page is s
   assert.equal((await tabs.navigate({ ...at, url: 'about:blank' })).url, 'about:blank');
 });
 
+test('a page that Chrome will not free says to close the tab, at once and every time', { timeout: 60_000 }, async t => {
+  const { tabs, at } = await open(t);
+  const { session } = tabs.tabs.get(at.tab);
+  const send = session.send.bind(session);
+  session.send = (method, params) => method === 'Runtime.terminateExecution'
+    ? Promise.reject(new Error('Runtime.terminateExecution is not allowed for untrusted clients'))
+    : send(method, params);
+  const started = Date.now();
+  await assert.rejects(tabs.evaluate({ ...at, limit: 9999, expression: 'for (;;) {}', timeoutMs: 300 }), { code: 'timeout', message: /Close this tab/ });
+  await assert.rejects(tabs.navigate({ ...at, url: 'about:blank' }), { code: 'timeout', message: /Close this tab/ });
+  assert.ok(Date.now() - started < 15_000);
+  assert.deepEqual(await tabs.close(at), { closed: [at.tab] });
+});
+
 test('wait finds a visible match behind a hidden one', async t => {
   const { tabs, at } = await open(t);
   await tabs.use(at, page => page.evaluate(() => { document.body.innerHTML = '<p hidden>Ready</p><p>Ready</p>'; }));

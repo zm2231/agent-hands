@@ -53,7 +53,7 @@ describe("the bridge between the engine and the user's Chrome", () => {
     const call = async (method: string, params: Message = {}, sessionId?: string) => {
       const mine = ++id;
       engine.send(JSON.stringify({ id: mine, method, params, sessionId }));
-      return vi.waitFor(() => heard.find((message) => message.id === mine) ?? Promise.reject(new Error(`no reply to ${method}`)));
+      return vi.waitFor(() => heard.find((message) => message.id === mine) ?? Promise.reject(new Error(`no reply to ${method}`)), 3000);
     };
     const send = (message: HostMessage) => chrome.write(encode(message));
     await call("Target.setAutoAttach", { autoAttach: true });
@@ -132,6 +132,26 @@ describe("the bridge between the engine and the user's Chrome", () => {
     expect(asked.at(-1)).toMatchObject({ op: "detach", sessionId: "s8" });
     expect((await call("Target.createTarget")).error.message).toBe("no");
     expect(asked.at(-1)).toMatchObject({ op: "closeTab", tabId: 7 });
+  });
+
+  it.each([
+    ["succeeds", { ok: true, result: {} }, false, { result: { success: true } }],
+    ["fails as the first goes through", { ok: false, error: { message: "no" } }, true, { result: { success: true } }],
+    ["fails", { ok: false, error: { message: "no" } }, false, { error: { message: "no" } }],
+  ])("asks again when a page does not let a tab close, and the second request %s", async (_, answer, firstGoesThrough, outcome) => {
+    let first: unknown;
+    const { call, asked } = await connect((message, reply) => {
+      if (message.op !== "closeTab") return;
+      if (first === undefined) first = message.id;
+      else {
+        reply({ id: message.id, ...answer });
+        if (firstGoesThrough) reply({ id: first, ok: true, result: {} });
+      }
+      return true;
+    });
+    const { targetId } = (await call("Target.createTarget")).result as { targetId: string };
+    expect(await call("Target.closeTarget", { targetId })).toMatchObject(outcome);
+    expect(asked.filter(({ op }) => op === "closeTab")).toHaveLength(2);
   });
 
   it("answers a request to bring a tab forward without passing it on", async () => {

@@ -670,14 +670,18 @@ export class Tabs {
 
   // A script stuck in a loop would hang every later call on its tab, so one
   // still holding the page BLOCKED_MS past its time limit is ended. Chrome only
-  // does that through a session opened before the loop began.
+  // does that through a session opened before the loop began, and from version 159
+  // never for an extension, which is how agents reach the user's own Chrome.
   async unblock(tab) {
     if (tab.gone || tab.dialog || !tab.session) return false;
     const { dialogs } = tab;
     const send = (method, params) => within(tab.session.send(method, params), BLOCKED_MS, 'busy');
     const blocked = await send('Runtime.evaluate', { expression: '1' }).then(() => false, error => error.code === 'timeout');
     if (!blocked || tab.gone || tab.dialogs !== dialogs) return false;
-    return send('Runtime.terminateExecution').then(() => true, () => false);
+    return send('Runtime.terminateExecution').then(() => true, error => {
+      if (/not allowed/.test(error.message)) throw failure('timeout', "a script is holding the page, and Chrome does not let agents stop a script in the user's own browser. Close this tab and open a new one");
+      return false;
+    });
   }
 
   // A call returns when its script opens a dialog. The script runs on once that is
@@ -693,7 +697,7 @@ export class Tabs {
       }
       const { dialogs } = tab;
       await within(work, timeout, 'running').catch(() => {});
-      if (!done && !tab.dialog && tab.dialogs === dialogs && (await this.unblock(tab) || tab.dialogs === dialogs)) return;
+      if (!done && !tab.dialog && tab.dialogs === dialogs && (await this.unblock(tab).catch(() => false) || tab.dialogs === dialogs)) return;
     }
   }
 
