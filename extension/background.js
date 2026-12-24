@@ -7,6 +7,7 @@ const recentTabs = new Map();
 const popupWindows = new Set();
 const downloads = new Map();
 const unshownTabs = new Map();
+const notices = new Set();
 let expectedDownloads = [];
 let newDownloads = [];
 let downloadsSeen = 0;
@@ -109,7 +110,13 @@ function inTurn(tabId, run) {
   return turn;
 }
 
+function clearNotice(tabId) {
+  if (!notices.delete(tabId)) return;
+  void chrome.notifications.clear(`${NOTICE}${tabId}`).catch(() => {});
+}
+
 function release(tabId) {
+  clearNotice(tabId);
   tabOwners.delete(tabId);
   forgetFrames(tabId);
   return inTurn(tabId, () => chrome.debugger.detach({ tabId }).catch(() => {}));
@@ -240,9 +247,11 @@ async function handle(message) {
     if (message.kind === "control" && message.op === "notify") {
       const tabId = Number(message.tabId);
       if (tabOwners.get(tabId)?.controllerId !== controllerId) throw new Error("Only the controller that claimed a tab can ask for the user there.");
-      const id = `${NOTICE}${tabId}`;
-      if (message.need === undefined) await chrome.notifications.clear(id);
-      else await chrome.notifications.create(id, { type: "basic", iconUrl: NOTICE_ICON, title: "An agent needs you", message: String(message.need), contextMessage: "Click to open the tab", requireInteraction: true });
+      if (message.need === undefined) clearNotice(tabId);
+      else {
+        notices.add(tabId);
+        await chrome.notifications.create(`${NOTICE}${tabId}`, { type: "basic", iconUrl: NOTICE_ICON, title: "An agent needs you", message: String(message.need), contextMessage: "Click to open the tab", requireInteraction: true });
+      }
       send({ id: message.id, kind: "control", op: "notify", controllerId, ok: true, result: {} });
       return;
     }
@@ -286,8 +295,9 @@ chrome.runtime.onConnect.addListener((port) => {
 
 chrome.notifications.onClicked.addListener((id) => {
   if (!id.startsWith(NOTICE)) return;
-  void chrome.notifications.clear(id);
-  void chrome.tabs.update(Number(id.slice(NOTICE.length)), { active: true }).then(({ windowId }) => chrome.windows.update(windowId, { focused: true })).catch(() => {});
+  const tabId = Number(id.slice(NOTICE.length));
+  clearNotice(tabId);
+  void chrome.tabs.update(tabId, { active: true }).then(({ windowId }) => chrome.windows.update(windowId, { focused: true })).catch(() => {});
 });
 
 chrome.downloads.onCreated.addListener(({ id, url, finalUrl }) => {
@@ -317,6 +327,7 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
 chrome.tabs.onActivated.addListener(({ tabId, windowId }) => noteActive(tabId, windowId));
 chrome.tabs.onRemoved.addListener((tabId) => {
   tabOwners.delete(tabId);
+  clearNotice(tabId);
   const unshown = unshownTabs.get(tabId);
   // Chrome closes a tab that was opened only to download, before it shows a page.
   if (unshown) expectDownload(unshown.sourceTabId, unshown.url, unshown.after);

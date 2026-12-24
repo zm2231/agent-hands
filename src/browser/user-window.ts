@@ -5,19 +5,61 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as pause } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
 import { Chrome, Output, Tabs } from "@zmerchant/browser-tabs";
 import { PageActions, type Fields } from "./page-actions.js";
 
 const OWNER = "window";
 const CHECK_LIMIT_MS = 500;
+const MOVE_MS = 30_000;
 
 type Page = ReturnType<Tabs["page"]>;
-type Opened = { chrome: Chrome; tabs: Tabs; tab: string; page: Page; dir: string };
+type State = Awaited<ReturnType<ReturnType<Page["context"]>["storageState"]>>;
+type Origin = State["origins"][number] & { indexedDB?: Array<{ name: string }> };
+type Opened = { before: State; chrome: Chrome; tabs: Tabs; tab: string; page: Page; dir: string };
 export interface WindowOptions { executablePath?: string; headless?: boolean }
 
-async function moveLogin(from: Page, to: Page): Promise<void> {
+const stateOf = (page: Page) => page.context().storageState({ indexedDB: true });
+const cookieKey = ({ name, domain, path }: State["cookies"][number]) => JSON.stringify([name, domain, path]);
+const itemKey = ({ name }: { name: string }) => name;
+
+export function withChanges<T>(now: T[], before: T[], after: T[], keyOf: (item: T) => string): T[] {
+  const had = new Map(before.map((item) => [keyOf(item), item]));
+  const has = new Map(after.map((item) => [keyOf(item), item]));
+  const changed = after.filter((item) => !isDeepStrictEqual(item, had.get(keyOf(item))));
+  const touched = new Set([...changed.map(keyOf), ...[...had.keys()].filter((key) => !has.has(key))]);
+  return [...now.filter((item) => !touched.has(keyOf(item))), ...changed];
+}
+
+function originsWithChanges(now: State["origins"], before: State["origins"], after: State["origins"]): State["origins"] {
+  const find = (all: State["origins"], origin: string) => all.find((entry) => entry.origin === origin);
+  return [...new Set([...now, ...before, ...after].map(({ origin }) => origin))].map((origin) => {
+    const [current, old, latest] = [now, before, after].map((all) => find(all, origin) as Origin | undefined);
+    return {
+      origin,
+      localStorage: withChanges(current?.localStorage ?? [], old?.localStorage ?? [], latest?.localStorage ?? [], itemKey),
+      indexedDB: withChanges(current?.indexedDB ?? [], old?.indexedDB ?? [], latest?.indexedDB ?? [], itemKey),
+    };
+  });
+}
+
+async function bringBack(before: State, from: Page, to: Page): Promise<void> {
+  const after = await stateOf(from);
+  const context = to.context();
+  const kept = new Set(after.cookies.map(cookieKey));
+  for (const cookie of before.cookies.filter((item) => !kept.has(cookieKey(item)))) await context.clearCookies({ name: cookie.name, domain: cookie.domain, path: cookie.path });
+  const cookies = withChanges([], before.cookies, after.cookies, cookieKey);
+  if (cookies.length > 0) await context.addCookies(cookies);
+  if (!isDeepStrictEqual(before.origins, after.origins)) {
+    const now = await stateOf(to);
+    await context.setStorageState({ cookies: now.cookies, origins: originsWithChanges(now.origins, before.origins, after.origins) });
+  }
+  await goThere(from, to);
+}
+
+async function goThere(from: Page, to: Page): Promise<void> {
   const url = from.url();
-  await to.context().setStorageState(await from.context().storageState({ indexedDB: true }));
   const kept = await from.evaluate(() => ({ ...sessionStorage })).catch(() => ({}));
   await to.goto(url, { waitUntil: "domcontentloaded" });
   if (Object.keys(kept).length === 0) return;
@@ -66,9 +108,11 @@ export class UserWindow {
       const { tab } = await tabs.open({ owner: OWNER });
       await chrome.browser?.contexts()[0]?.pages()[0]?.close();
       const page = tabs.page({ owner: OWNER, tab });
-      await moveLogin(this.page, page);
+      const before = await stateOf(this.page);
+      await page.context().setStorageState(before);
+      await goThere(this.page, page);
       if (this.closed) throw new Error("The wait ended.");
-      return this.opened = { chrome, tabs, tab, page, dir };
+      return this.opened = { before, chrome, tabs, tab, page, dir };
     } catch (error) {
       await chrome.close();
       rmSync(dir, { recursive: true, force: true });
@@ -76,7 +120,6 @@ export class UserWindow {
     }
   }
 
-  /** Once the condition holds in the window, takes its login and address back to the private browser. */
   async finished(condition: Fields): Promise<boolean> {
     const { opened } = this;
     if (!opened) return false;
@@ -86,7 +129,7 @@ export class UserWindow {
     }
     const actions = new PageActions(opened.tabs, OWNER, (tab) => tab);
     if (!await actions.perform(opened.tab, "wait", { ...condition, timeout_ms: CHECK_LIMIT_MS }).then(() => true, () => false)) return false;
-    await moveLogin(opened.page, this.page);
+    await Promise.race([bringBack(opened.before, opened.page, this.page), pause(MOVE_MS, undefined, { ref: false }).then(() => { throw new Error("The login could not be brought back from the window in time."); })]);
     return true;
   }
 

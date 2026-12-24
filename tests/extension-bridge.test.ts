@@ -140,8 +140,13 @@ describe("the extension's bridge messages", () => {
     chrome.notifications.onClicked.fire("agent-hands-2");
     await settle();
     expect(did.slice(-3)).toEqual(["clear agent-hands-2", "activate 2", "focus 10 true"]);
+    await ask("a", { kind: "control", op: "notify", tabId: 2, need: "Sign in" });
     await ask("a", { kind: "control", op: "notify", tabId: 2 });
     expect(did.at(-1)).toBe("clear agent-hands-2");
+    await ask("a", { kind: "control", op: "notify", tabId: 2, need: "Sign in" });
+    page.port.onMessage.fire({ kind: "control", op: "disconnect", controllerId: "a" });
+    await settle();
+    expect(did.slice(did.lastIndexOf("notice agent-hands-2: Sign in"))).toContain("clear agent-hands-2");
   });
 
   it("does not take a download of the user's for that of a page opened in a new tab", async () => {

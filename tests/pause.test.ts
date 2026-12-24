@@ -83,6 +83,19 @@ describe("pausing for the user", { timeout: 30_000 }, () => {
     expect(await ok("browser_batch", { run, stop: true })).toContain("paused before step 1, as asked");
   });
 
+  it("answers again at a second pause, and refuses a pause in cases", async () => {
+    const steps = [{ action: "pause", need: "Give the password", text: "Code" }, { action: "pause", need: "Give the code", text: "Your accounts" }];
+    const ref_id = await open();
+    const first = await ok("browser_batch", { ref_id, steps });
+    expect(first).toContain("Give the password");
+    await ok("browser", { action: "click", ref_id, role: "button", name: "Sign in" });
+    const second = await ok("browser_batch", { run: runOf(first) });
+    expect(second).toContain("waiting for the user at step 2 of 2: Give the code");
+    expect(second).toMatch(/http:\/\/127\.0\.0\.1:\d+\/[0-9a-f]{48}/);
+    await ok("browser_batch", { run: runOf(first), stop: true });
+    expect((await call("browser_batch", { browser: "bank", steps: [{ action: "open", url: base }, ...steps], cases: [{}, {}] })).text).toContain("cannot run in cases");
+  });
+
   it("fails when nobody answers in time, and soon after the tab is closed", async () => {
     const late = await ok("browser", { action: "pause", ref_id: await open(), need: "Sign in", text: "Your accounts", timeout_ms: 1500 });
     const { failed, text } = await call("browser_batch", { run: runOf(late) });

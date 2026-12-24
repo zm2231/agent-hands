@@ -15,6 +15,7 @@ const ANSWER_MS = 90_000;
 const STORED = ["text", "links", "console", "value", "html", "network", "raw", "output"];
 const CHECK_MS = 1_000;
 const CHECK_LIMIT_MS = 500;
+const SAME_HERE_MS = 10_000;
 const ANSWER_IN_MS = 60 * 60_000;
 const LOST_CHECKS = 5;
 const PAGE_AFTER_FAILURE = { response_length: "short" };
@@ -83,7 +84,7 @@ class Run {
   state: State = "running";
   refId?: string;
   finished: Promise<void> = Promise.resolve();
-  needsUser: Promise<void> = Promise.resolve();
+  nextAsk!: Promise<void>;
   private askUser = () => {};
   private need?: { text: string; told: boolean; link?: string; until: number };
   private steps: Step[];
@@ -133,7 +134,7 @@ class Run {
   private go(allowSubmit?: number): void {
     this.state = "running";
     this.asked = false;
-    this.needsUser = new Promise((resolve) => { this.askUser = resolve; });
+    this.awaitAsk();
     this.stopper = new AbortController();
     const { signal } = this.stopper;
     const last = this.untilIndex();
@@ -208,6 +209,10 @@ class Run {
     });
   }
 
+  private awaitAsk(): void {
+    this.nextAsk = new Promise((resolve) => { this.askUser = resolve; });
+  }
+
   private async untilAnswered(signal: AbortSignal): Promise<boolean> {
     const { need, timeout_ms: limit = ANSWER_IN_MS, ...condition } = fillStep(this.steps[this.next].fields, this.values, this.types);
     const text = this.hidden(need) as string;
@@ -216,17 +221,30 @@ class Run {
     const help: UserHelp = await this.host.tellUser?.(this.refId!, text).catch(() => undefined) ?? { told: false, clear: () => {} };
     this.need = { text, told: help.told, link: help.link, until };
     this.askUser();
+    this.awaitAsk();
     try {
+      let met = false;
+      let notCarried: Error | undefined;
       for (let lost = 0; Date.now() < until;) {
         await pause(CHECK_MS, undefined, { signal }).catch(() => {});
         if (signal.aborted) return false;
         try {
           await this.host.hold({ refId: this.refId }, async (_, perform) => {
-            if (!await help.finishedElsewhere?.(condition)) await perform("wait", { ...condition, timeout_ms: CHECK_LIMIT_MS });
+            if (signal.aborted || Date.now() >= until) return;
+            const elsewhere = await help.finishedElsewhere?.(condition) === true;
+            await perform("wait", { ...condition, timeout_ms: elsewhere ? SAME_HERE_MS : CHECK_LIMIT_MS }).catch((error) => {
+              if (!elsewhere) throw error;
+              notCarried = new Error(`The user finished in the window, but the private browser does not show it after taking over the login: ${message(error)}. Look at the page${this.next + 2 <= this.steps.length ? `, then go on with ${this.words.from(this.next + 2)} if it is right` : ""}.`);
+              throw notCarried;
+            });
+            met = true;
           }, signal);
+          if (signal.aborted) return false;
+          if (!met) break;
           this.note({ action: "pause", result: `Answered after ${Math.round((Date.now() - began) / 1000)} seconds.`, failed: false, step: this.next + 1 });
           return true;
         } catch (error) {
+          if (notCarried) throw notCarried;
           // A page that is loading or was signed in elsewhere can miss a check or two.
           if (["timeout", "dialog_open"].includes(codeOf(error) as string)) lost = 0;
           else if (++lost === LOST_CHECKS) throw error;
@@ -433,6 +451,7 @@ export class Runs {
 
   beginCases(start: Omit<Start, "given">, cases: Array<Record<string, unknown>>, shared: Record<string, unknown>): CaseRuns {
     if (cases.length === 0 || cases.length > MAX_CASES) throw new Error(`cases must hold 1 to ${MAX_CASES} sets of inputs.`);
+    if (start.workflow.steps.some((step) => step?.action === "pause")) throw new Error("A workflow with a pause cannot run in cases, since each would ask the user again. Do the pause once first; its login stays in that browser for the cases.");
     const secret = new Set(start.workflow.inputs.filter((input) => input.secret).map((input) => input.name));
     return this.keep(new CaseRuns(this.host, cases, (given) => this.keep(new Run(this.host, this.types, { ...start, ownTab: true, given: { ...shared, ...given } }, this.words)), secret, this.words));
   }
@@ -466,7 +485,7 @@ export class Runs {
       void run.finished.finally(() => signal?.removeEventListener("abort", stop));
       void enough.then(() => signal?.removeEventListener("abort", stop));
     });
-    await Promise.race([run.finished, enough, cancelled, ...(!forUser && run instanceof Run ? [run.needsUser] : [])]);
+    await Promise.race([run.finished, enough, cancelled, ...(run instanceof Run ? [!forUser && run.state === "waiting" ? undefined : run.nextAsk] : [])]);
     clearTimeout(timer);
     const { id, state, ok } = run;
     return { id, state, ok, text: await run.answer(budget) };
