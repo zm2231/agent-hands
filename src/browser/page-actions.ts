@@ -1,3 +1,4 @@
+import { comparedWith } from "./compare-images.js";
 import { bySelector, describeElement } from "./naming.js";
 import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
@@ -235,8 +236,10 @@ export class PageActions {
       case "screenshot": {
         const shot = await this.tabs.screenshot({ ...at, ...part, fullPage: fields.full_page === true, scale: "css" });
         if (!shot.file) throw blockedBy(shot, "no screenshot was taken");
-        const file = await saveScreenshot(await readFile(shot.file), refId, undefined, "png");
-        return { ref_id: refId, file, width: shot.width, height: shot.height, dpr: 1, coordinates: "CSS pixels" };
+        const image = await readFile(shot.file);
+        const file = await saveScreenshot(image, refId, undefined, "png");
+        const compared = fields.compare === undefined ? {} : await comparedWith(String(fields.compare), image, fields.max_changed as number | undefined, (marked) => saveScreenshot(marked, refId, undefined, "png"));
+        return { ref_id: refId, file, ...compared, width: shot.width, height: shot.height, dpr: 1, coordinates: "CSS pixels" };
       }
       case "text": {
         const { text: body, ...state } = await this.tabs.text({ ...at, ...part, limit: WHOLE_RESULT_BYTES });

@@ -292,6 +292,19 @@ describe("in a headless browser", { timeout: 60_000 }, () => {
     expect(existsSync(text.match(/"file":"([^"]+)"/)![1])).toBe(true);
   });
 
+  it("compares screenshots taken in one batch, and fails when too much changed", async () => {
+    const red = "document.body.insertAdjacentHTML('beforeend', '<div style=\"position:fixed;left:200px;top:300px;width:100px;height:50px;background:red\"></div>')";
+    const same = await client.batch({ browser: "compare", steps: [{ action: "open", url: base }, { action: "screenshot", as: "before" }, { action: "screenshot", compare: "%{before}", max_changed: 0 }] });
+    expect(same).toContain('"changed_percent":0,"areas":[]');
+    const steps = [{ action: "open", url: base }, { action: "screenshot", as: "before" }, { action: "evaluate", expression: red }];
+    const changed = await client.batch({ browser: "compare", steps: [...steps, { action: "screenshot", compare: "%{before}" }] });
+    expect(changed).toContain('"areas":[{"x":200,"y":300,"width":100,"height":50}]');
+    expect(existsSync(changed.match(/"marked_file":"([^"]+)"/)![1])).toBe(true);
+    const failed = await client.failBatch({ browser: "compare", steps: [...steps, { action: "screenshot", compare: "%{before}", max_changed: 0.1 }] });
+    expect(failed).toMatch(/% of the picture changed, more than 0\.1%\. The largest of 1 changed areas is 100x50 at 200,300\. Marked picture: \//);
+    expect(await client.failBatch({ browser: "compare", steps: [{ action: "open", url: base }, { action: "screenshot", max_changed: 1 }] })).toContain("max_changed goes with compare");
+  });
+
   it("stops at the first failure and says what ran, or carries on when asked", async () => {
     const steps = [
       { action: "open", url: base },

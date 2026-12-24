@@ -14,7 +14,7 @@ import { sanitizeError } from "../kernel/sanitize.js";
 import { validateArgs } from "../kernel/validate.js";
 import { checkName, HEADLESS_HINT, HeadlessBrowsers, parseHeadlessRef } from "./headless.js";
 import { helpAction } from "./help.js";
-import { checkNaming, checkWait, NAMING } from "./naming.js";
+import { checkNaming, checkScreenshot, checkWait, NAMING } from "./naming.js";
 import { parseKey } from "./keys.js";
 import { Runs, type Answer } from "./runs.js";
 import { UserChrome } from "./user-chrome.js";
@@ -42,7 +42,7 @@ const TAB_FIELDS: Record<string, Set<string>> = {
   wait: new Set(["ref_id", ...ELEMENT, "text", "url", "expression", "ms", "timeout_ms"]),
   dialog: new Set(["ref_id", "accept", "text", "observe"]),
   resize: new Set(["ref_id", "width", "height"]),
-  screenshot: new Set(["ref_id", ...ELEMENT, "full_page"]),
+  screenshot: new Set(["ref_id", ...ELEMENT, "full_page", "compare", "max_changed"]),
   navigate: new Set(["ref_id", "url", "observe"]),
   evaluate: new Set(["ref_id", ...ELEMENT, "expression", "timeout_ms"]),
   console: new Set(["ref_id", "errors", "clear"]),
@@ -227,6 +227,7 @@ function validateAction(args: Record<string, unknown>, inHeadless: boolean): { a
   }
   checkNaming(fields);
   if (action === "wait") checkWait(fields);
+  if (action === "screenshot") checkScreenshot(fields);
   return { action, fields };
 }
 
@@ -531,6 +532,8 @@ export function createBrowserSurface(): SurfaceDescriptor {
         failed: { type: "boolean", description: "With network: only requests that failed or were answered with an error." },
         secrets: { type: "boolean", description: "With network and request: show cookies and tokens in the headers." },
         full_page: { type: "boolean" },
+        compare: { type: "string", description: "With screenshot: an earlier .png screenshot, to get what changed since." },
+        max_changed: { type: "number", description: "With compare: fail when more than this percentage changed." },
       },
       required: ["action"],
       additionalProperties: false,

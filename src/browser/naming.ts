@@ -18,6 +18,11 @@ export function checkWait(fields: Fields): void {
   if (given.length > 1) throw new Error(`Wait for one thing at a time, not ${given.join(" and ")}. Use one wait after another.`);
 }
 
+export function checkScreenshot({ compare, max_changed: most }: Fields): void {
+  if (most !== undefined && compare === undefined) throw new Error("max_changed goes with compare, the earlier screenshot.");
+  if (most !== undefined && !(Number(most) >= 0 && Number(most) <= 100)) throw new Error("max_changed is a percentage, 0 to 100.");
+}
+
 export function bySelector(fields: Fields): Fields {
   const { role, name, label, test_id: testId, exact, ...rest } = fields;
   const match = exact === true ? "s" : "i";

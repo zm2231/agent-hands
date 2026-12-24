@@ -21,7 +21,12 @@ export function print(command: Command, data: Data, session: string): string {
     case "state load": return data.url ? `✓ State loaded\n  ${data.url}` : "✓ State loaded. Next: z-agent-browser open <url>";
     case "snapshot": return data.snapshot || "(empty page)";
     case "eval": return data.done ? "✓ Done" : JSON.stringify(data.result, null, 2);
-    case "screenshot": return `✓ Screenshot saved to ${data.path}`;
+    case "screenshot": return [
+      `✓ Screenshot saved to ${data.path}`,
+      ...(data.changed_percent === undefined ? [] : [data.changed_percent === 0 ? "  Nothing changed" : `  ${data.changed_percent}% changed${data.before_size ? `, and the size went from ${data.before_size} to ${data.after_size}` : ""}. Marked: ${data.marked_file}`]),
+      ...(data.areas ?? []).map((area: Data) => `  ${area.width}x${area.height} at ${area.x},${area.y}`),
+      ...(data.more_areas ? [`  and ${data.more_areas} smaller areas`] : []),
+    ].join("\n");
     case "pdf": return `✓ PDF saved to ${data.path}`;
     case "state save": return `✓ State saved to ${data.path}`;
     case "get text": return data.text;
