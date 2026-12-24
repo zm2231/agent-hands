@@ -106,7 +106,7 @@ function inspect(target?: Element): Layout {
     for (const box of lines) [left, right, top, bottom, line] = [Math.min(left, box.left), Math.max(right, box.right), Math.min(top, box.top), Math.max(bottom, box.bottom), Math.min(line, box.height)];
     const past = (box: DOMRect) => {
       const wide = Math.round(Math.max(right - box.right, box.left - left));
-      const tall = Math.round(bottom - box.bottom);
+      const tall = Math.round(Math.max(bottom - box.bottom, box.top - top));
       return { wide, tall, tooWide: wide > SLACK, tooTall: tall > line / 3 };
     };
     const style = getComputedStyle(element);

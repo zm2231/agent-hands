@@ -16,6 +16,7 @@ const FAULTS: Array<[string, string, string]> = [
   ["text runs out of its box", "#tall", "<div id=tall style='width: 200px; height: 24px; margin-bottom: 200px'>Several lines of text in a box that has room for only one of them, so they go on below it</div>"],
   ["text is cut off", "#outer", "<div id=outer style='width: 80px; white-space: nowrap; overflow: hidden'><span>A title that is far too long</span></div>"],
   ["text is cut off", "#inner", "<div style='height: 30px; overflow: hidden'><div><p id=inner style='margin: 0; width: 200px'>Several lines of text in a box that has room for only one of them</p></div></div>"],
+  ["text is cut off", "#raised", "<div style='width: 300px; height: 40px; overflow: hidden'><p id=raised style='margin: -12px 0 0'>Its top half is gone</p></div>"],
   ["text is cut off", "#word", "<div style='width: 60px; overflow: hidden'><p id=word>Donaudampfschifffahrtsgesellschaft</p><p>Short</p></div>"],
   ["covered, so it cannot be clicked", "#half", "<div style='position: relative; height: 40px'><button id=half style='width: 200px'>Pay</button><div style='position: absolute; left: 110px; top: 0; width: 100px; height: 40px'></div></div>"],
   ["covered, so it cannot be clicked", "#veil", "<style>.veil { position: relative; height: 40px } .veil::after { content: ''; position: absolute; inset: 0 }</style><div class=veil><button id=veil>Pay</button></div>"],
