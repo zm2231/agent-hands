@@ -56,15 +56,20 @@ function valuesFor(workflow: Workflow, given: Record<string, unknown>): Map<stri
 }
 
 // A step edited after it submitted still counts as tried, or a rewind would submit twice.
-function triedIn(steps: Step[], before: Step[], tried: Set<number>): Set<number> {
+export function triedIn(steps: Step[], before: Step[], tried: Set<number>): Set<number> {
   const same = (a: Step, b: Step) => isDeepStrictEqual({ ...a, submits: undefined }, { ...b, submits: undefined });
   const shorter = Math.min(steps.length, before.length);
   let start = 0;
   while (start < shorter && same(steps[start], before[start])) start++;
   let end = 0;
   while (end < shorter - start && same(steps[steps.length - 1 - end], before[before.length - 1 - end])) end++;
-  const untried = before.filter((_, index) => !tried.has(index));
-  const changed = steps.slice(start, steps.length - end).map((step, index) => ({ step, index: start + index })).filter(({ step }) => !untried.some((old) => same(step, old)) || [...tried].some((index) => same(step, before[index])));
+  const untried = before.slice(start, before.length - end).filter((_, index) => !tried.has(start + index));
+  const changed = steps.slice(start, steps.length - end).map((step, index) => ({ step, index: start + index })).filter(({ step }) => {
+    if ([...tried].some((index) => same(step, before[index]))) return true;
+    const unchanged = untried.findIndex((old) => same(step, old));
+    if (unchanged >= 0) untried.splice(unchanged, 1);
+    return unchanged < 0;
+  });
   return new Set([...tried].flatMap((index) => {
     if (index < start) return [index];
     if (index >= before.length - end) return [index + steps.length - before.length];

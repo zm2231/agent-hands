@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { Runs, type TabHost } from "../src/browser/runs.js";
+import { Runs, triedIn, type TabHost } from "../src/browser/runs.js";
 import { closeBrowsers, createBrowserSurface } from "../src/browser/surface.js";
 import { parseWorkflow } from "../src/browser/workflow-file.js";
 
@@ -252,4 +252,22 @@ describe("workflows", { timeout: 30_000 }, () => {
     run.continue({});
     expect((await runs.wait(run)).text).toContain("state: done");
   });
+});
+
+describe("which steps of an edited file count as tried", () => {
+  const step = (action: string, on: string, submits?: true) => ({ action, fields: { selector: on }, ...(submits ? { submits } : {}) });
+  const wait = (ms: number) => ({ action: "wait", fields: { ms } });
+  const before = [wait(1), step("click", "#a"), step("click", "#b", true), wait(9)];
+  const tried = (steps: Parameters<typeof triedIn>[0]) => [...triedIn(steps, before, new Set([2]))];
+
+  it.each([
+    ["nothing changed", before, [2]],
+    ["the marker is gone", [wait(1), step("click", "#a"), step("click", "#b"), wait(9)], [2]],
+    ["it became the same as an earlier step", [wait(1), step("click", "#a"), step("click", "#a"), wait(9)], [2]],
+    ["that and a step before it changed", [wait(2), step("click", "#a"), step("click", "#a"), wait(9)], [2]],
+    ["a step was added before it and it was renamed", [wait(1), wait(5), step("click", "#a"), step("click", "#c"), wait(9)], [3]],
+    ["another action took its place", [wait(1), step("click", "#a"), step("press_key", "#b"), wait(9)], [2]],
+    ["it was removed", [wait(1), step("click", "#a"), wait(9)], []],
+    ["it moved", [step("click", "#b"), wait(1), step("click", "#a"), wait(9)], [0]],
+  ])("%s", (_, steps, expected) => expect(tried(steps)).toEqual(expected));
 });
