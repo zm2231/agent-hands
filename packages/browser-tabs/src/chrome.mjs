@@ -15,6 +15,7 @@ import { chromium } from 'playwright-core';
 // which it puts in the system's temporary folder whatever TMPDIR says.
 const OWNED = '--browser-tabs-files';
 const CLOSE_MS = 10_000;
+const ADDRESS_MS = 10_000;
 const GUARD = `keep=
 sockets=
 while IFS= read -r line; do
@@ -48,6 +49,17 @@ async function guard(dir, files, temp) {
     sockets: link => shell.stdin.write(`${link}\n`),
     release: () => shell.stdin.end('keep\n'),
   };
+}
+
+// Chrome can answer over its pipe before it has written this file.
+async function addressOf(file, running) {
+  const deadline = Date.now() + ADDRESS_MS;
+  while (running() && Date.now() < deadline) {
+    const [, port, route] = /^(\d+)\n(\/devtools\/browser\/[\w-]{36})/.exec(await fs.promises.readFile(file, 'utf8').catch(() => '')) ?? [];
+    if (port) return `ws://127.0.0.1:${port}${route}`;
+    await pause(20);
+  }
+  if (running()) throw new Error(`Chrome did not give the address scripts need within ${ADDRESS_MS / 1000} seconds; try again`);
 }
 
 export class Chrome {
@@ -103,10 +115,7 @@ export class Chrome {
       guarded.sockets(await fs.promises.readlink(path.join(temp, 'profile', 'SingletonSocket')).catch(() => ''));
       // Closing its only window can end a visible Chrome.
       if (this.headless) await own.pages()[0]?.close();
-      if (this.scripts) {
-        const [port, route] = (await fs.promises.readFile(path.join(temp, 'profile', 'DevToolsActivePort'), 'utf8')).split('\n');
-        this.address = `ws://127.0.0.1:${port}${route}`;
-      }
+      if (this.scripts) this.address = await addressOf(path.join(temp, 'profile', 'DevToolsActivePort'), () => !starting.closed && browser.isConnected());
       if (starting.closed) throw new Error('Chrome was closed while it was starting');
       if (!browser.isConnected()) throw new Error('Chrome stopped while it was starting');
     } catch (error) {

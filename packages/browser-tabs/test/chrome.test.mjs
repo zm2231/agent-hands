@@ -127,3 +127,19 @@ test('a Chrome that cannot start leaves nothing behind', async t => {
   await assert.rejects(chrome.launch());
   assert.deepEqual(fs.readdirSync(dir), []);
 });
+
+test('a Chrome that is slow to write its address still starts, ready for scripts', async t => {
+  const chrome = new Chrome({ dir: folder(t), scripts: true, executablePath });
+  t.after(() => chrome.close());
+  const { readFile } = fs.promises;
+  const early = [Object.assign(new Error('not there yet'), { code: 'ENOENT' }), '', '92'];
+  t.mock.method(fs.promises, 'readFile', async (file, ...rest) => {
+    if (!String(file).endsWith('DevToolsActivePort') || !early.length) return readFile(file, ...rest);
+    const answer = early.shift();
+    if (answer instanceof Error) throw answer;
+    return answer;
+  });
+  await chrome.launch();
+  assert.equal(early.length, 0);
+  assert.match(chrome.address, /^ws:\/\/127\.0\.0\.1:\d+\/devtools\/browser\/[\w-]{36}$/);
+});
