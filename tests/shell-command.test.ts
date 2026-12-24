@@ -95,13 +95,17 @@ describe.concurrent("the z-agent-browser command", { timeout: 60_000 }, () => {
   });
 
   it("acts as a phone, in new tabs too, until told otherwise", async () => {
-    const { ok, run } = shell();
+    const { ok, run, home } = shell();
     const facts = async () => JSON.parse(await ok("eval", "[screen.width, devicePixelRatio, navigator.maxTouchPoints, navigator.platform]"));
     expect(await ok("set", "device", "iPhone", "15")).toBe("✓ iPhone 15, 393x659");
     await ok("open", base);
     expect(await facts()).toEqual([393, 3, 5, "iPhone"]);
     await ok("tab", "new", base);
     expect(await facts()).toEqual([393, 3, 5, "iPhone"]);
+    const file = join(home, "phone.png");
+    await ok("screenshot", file);
+    expect(readFileSync(file).readUInt32BE(16) % 3).toBe(0);
+    expect((await facts())[1]).toBe(3);
     expect(await ok("set", "network", "slow", "4g")).toBe("✓ iPhone 15, 393x659; network slow 4g");
     expect(await run("set", "device", "iPhone", "99")).toMatchObject({ code: 1, err: expect.stringContaining("Close to it: ") });
     await ok("set", "network", "none");

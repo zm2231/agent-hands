@@ -82,7 +82,7 @@ export class Tabs {
   claim(params: { owner: string; page: Page }): Promise<TabState>;
   page(params: OwnedTab): Page;
   /** Drops a tab and leaves its page open. */
-  release(params: OwnedTab): void;
+  release(params: OwnedTab): Promise<void>;
   navigate(params: OwnedTab & { url: string }): Promise<Reached>;
   snapshot(params: Limited & Part & { depth?: number; interactive?: boolean }): Promise<TabState & Paged & { snapshot?: string }>;
   text(params: Limited & Part & { scroll?: boolean }): Promise<TabState & Paged & { text?: string; loaded?: { complete: boolean; idle: boolean; scrollHeight: number } }>;
@@ -99,7 +99,7 @@ export class Tabs {
   downloads(params: OwnedTab & { id?: string }): Promise<{ tab: string; downloads: Download[] }>;
   request(params: Limited & { id: string; secrets?: boolean }): Promise<TabState & Paged & { request: string; requestFile?: string; body?: string; missing?: string }>;
   /** `scale` css gives one image pixel per CSS pixel on a high-density screen. */
-  screenshot(params: OwnedTab & Part & { fullPage?: boolean; scale?: 'css' | 'device' }): Promise<TabState & { file?: string; bytes?: number; width?: number; height?: number }>;
+  screenshot(params: OwnedTab & Part & { fullPage?: boolean; scale?: 'css' | 'device'; type?: 'png' | 'jpeg' }): Promise<TabState & { file?: string; bytes?: number; width?: number; height?: number }>;
   scroll(params: OwnedTab & { to?: 'top' | 'bottom'; by?: number; ref?: string; selector?: string; idle?: boolean }): Promise<TabState & { moved?: boolean; inView?: boolean; scroller?: 'page' | 'element'; scrollTop?: number; scrollHeight?: number; clientHeight?: number; atEnd?: boolean; idle?: boolean }>;
   act(params: Action): Promise<Outcome>;
   /** Runs `work` on the Playwright page with act's dialog and error handling. `refs` must still match. With `settle`, it returns once the page has settled. With `leaves`, a script that holds the page is stopped first. */
@@ -110,7 +110,7 @@ export class Tabs {
   wait(params: OwnedTab & { text?: string; ref?: string; selector?: string; expression?: string; url?: string; idle?: boolean; ms?: number; timeoutMs?: number }): Promise<TabState>;
   dialog(params: OwnedTab & { accept?: boolean; text?: string }): Promise<Outcome>;
   resize(params: OwnedTab & { width: number; height: number }): Promise<TabState>;
-  /** Acts as a named phone or tablet (size, touch, pixel density, user agent), on a slow network (3g, slow 4g, fast 4g, offline) or a slower processor. "none" ends a device or network, and cpu 1 is full speed. */
+  /** Acts as a named phone or tablet (size, touch, pixel density, user agent), on a slow network (3g, slow 4g, fast 4g, offline) or a slower processor. "none" ends a device or network, and cpu 1 is full speed. Clicks become taps. A pop-up has the settings before its first action, but its own first request leaves without them. */
   emulate(params: OwnedTab & { device?: string; network?: string; cpu?: number }): Promise<TabState & { device?: string; viewport?: { width: number; height: number }; network?: string; cpu?: number }>;
   list(params: { owner: string }): Promise<{ tabs: TabState[] }>;
   /** Fails with `timeout` when the browser has not confirmed it within 12 seconds; the tab stays listed, so call it again. */

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, extname, join } from "node:path";
 import { Chrome, Output, Tabs, type Landed, type Reached, type TabState } from "@zmerchant/browser-tabs";
@@ -585,7 +585,11 @@ export class Sessions {
         const markedPath = path.replace(/(\.png)?$/i, "-changes.png");
         for (const written of before ? [path, markedPath] : []) if (isSameFile(written, String(command.compare))) throw new Error(`This would write over the picture to compare with, at ${written}. Save the new screenshot under another name.`);
         const type = /^\.jpe?g$/i.test(extname(path)) ? "jpeg" as const : "png" as const;
-        await use((page, element) => target ? element().screenshot({ path, type, timeout: LONG_MS }) : page.screenshot({ path, type, fullPage: command.full === true, timeout: LONG_MS }), { timeoutMs: LONG_MS + TIMEOUT_MS });
+        if (session.emulated.device) {
+          const { file } = await tabs.screenshot({ ...at, ...target, fullPage: command.full === true, type });
+          if (!file) throw new Error("A dialog is open, so no screenshot was taken. Answer it with: dialog accept, or dialog dismiss");
+          copyFileSync(file, path);
+        } else await use((page, element) => target ? element().screenshot({ path, type, timeout: LONG_MS }) : page.screenshot({ path, type, fullPage: command.full === true, timeout: LONG_MS }), { timeoutMs: LONG_MS + TIMEOUT_MS });
         if (before === undefined) return { path };
         return { path, ...await comparedWith(before, readFileSync(path), command.maxChanged as number | undefined, async (marked) => {
           writeFileSync(markedPath, marked);
@@ -683,10 +687,15 @@ export class Sessions {
 
       case "tab list": return { tabs: (await tabs.list({ owner: session.owner })).tabs.map(({ tab: id, title, url }, index) => ({ index, title, url, active: id === session.tab })) };
       case "tab new": {
-        const opened = await this.openTab(session, command.url);
-        session.tab = opened.tab;
+        if (Object.keys(session.emulated).length === 0 || !command.url) {
+          const opened = await this.openTab(session, command.url);
+          session.tab = opened.tab;
+          await this.resize(session);
+          return reached(opened);
+        }
+        session.tab = (await this.openTab(session)).tab;
         await this.resize(session);
-        return reached(opened);
+        return reached(await tabs.navigate({ owner: session.owner, tab: session.tab, url: String(command.url) }));
       }
       case "tab switch": case "tab close": {
         const all = (await tabs.list({ owner: session.owner })).tabs;

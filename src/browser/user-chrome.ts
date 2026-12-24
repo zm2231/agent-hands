@@ -143,7 +143,7 @@ export class UserChrome {
     const claimed = this.claimed.get(tabId);
     if (!claimed) return;
     this.drop(tabId, claimed);
-    if (this.isOpen(claimed)) this.tabs.release({ owner: OWNER, tab: claimed.tab });
+    if (this.isOpen(claimed)) await this.tabs.release({ owner: OWNER, tab: claimed.tab });
     await this.bridge.release(tabId);
   }
 

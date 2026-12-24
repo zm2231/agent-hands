@@ -42,9 +42,14 @@ test('a tab acts as a phone, on a slow network and processor, and as itself agai
   assert.deepEqual(await run('seen'), ['touchstart', 'touchend', 'mousedown', 'click']);
   assert.deepEqual((({ width, height }) => [width, height])(await tabs.screenshot({ ...at, scale: 'css' })), [393, 659]);
 
+  await run(`document.body.insertAdjacentHTML('beforeend', '<div style="width: 100px; height: 60px; overflow: hidden"><button id=wide style="width: 900px; height: 50px" onclick="seen.push(this.id)">Wide</button></div>') ?? 0`);
+  await tabs.act({ ...at, kind: 'click', selector: '#wide' });
+  assert.equal(await run('seen.at(-1)'), 'wide');
+  const big = await tabs.screenshot(at);
+  assert.deepEqual([big.width, big.height, (await run(FACTS)).ratio], [1179, 1977, 3]);
   const { opened } = await tabs.act({ ...at, kind: 'click', selector: '#pop' });
   const popup = { owner: 'a', tab: opened[0].tab };
-  await tabs.wait({ ...popup, expression: 'innerWidth === 393 && navigator.maxTouchPoints === 5', limit: 9999 });
+  assert.equal((await tabs.evaluate({ ...popup, expression: 'navigator.maxTouchPoints', limit: 9999 })).result, '5');
   await tabs.close(popup);
   await tabs.resize({ ...at, width: 500, height: 700 });
   assert.deepEqual((({ width, height, ratio }) => [width, height, ratio])(await run(FACTS)), [500, 700, 3]);

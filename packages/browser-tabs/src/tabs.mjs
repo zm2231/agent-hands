@@ -201,6 +201,23 @@ function isFunctionText(source) {
 
 // An expression as a function Playwright can run, calling it when it is itself
 // a function. Null when the source is a script of several statements.
+function reachable(element) {
+  const box = element.getBoundingClientRect();
+  const within = [0.5, 0.25, 0.75, 0.1, 0.9];
+  const view = { left: Math.max(box.left, 0), top: Math.max(box.top, 0), right: Math.min(box.right, innerWidth), bottom: Math.min(box.bottom, innerHeight) };
+  const root = element.getRootNode();
+  for (const down of within) {
+    for (const across of within) {
+      for (const area of [box, view]) {
+        const [x, y] = [area.left + (area.right - area.left) * across, area.top + (area.bottom - area.top) * down];
+        const hit = root.elementFromPoint(x, y);
+        if (hit && (hit === element || element.contains(hit))) return { x: (x - box.left) / box.width, y: (y - box.top) / box.height };
+      }
+    }
+  }
+  return { x: 0.5, y: 0.5 };
+}
+
 const plainNone = value => value === null || String(value).toLowerCase() === 'none';
 
 function asFunction(source) {
@@ -280,12 +297,12 @@ export class Tabs {
     return this.tab(params).page;
   }
 
-  release(params) {
+  async release(params) {
     const tab = this.tab(params);
     this.drop(tab);
-    if (tab.emulated) this.pretend(tab, { device: null, network: null, cpu: 1 }).catch(() => {});
     tab.requests.stop();
     tab.downloads.stop();
+    if (tab.emulated) await within(this.pretend(tab, { device: null, network: null, cpu: 1 }), BLOCKED_MS, 'still resetting').catch(() => {});
   }
 
   adopt(owner, page, attaching) {
@@ -318,7 +335,9 @@ export class Tabs {
       if (popup.isClosed()) return;
       const opened = this.adopt(owner, popup, page.context().newCDPSession(popup));
       tab.opened.push(opened);
-      if (tab.emulated) opened.attached.then(() => this.pretend(opened, tab.emulated)).catch(() => {});
+      if (!tab.emulated) return;
+      opened.following = opened.attached.then(() => this.pretend(opened, tab.emulated)).finally(() => { opened.following = null; });
+      opened.following.catch(() => {});
     });
     this.tabs.set(tab.id, tab);
     tab.attached = attaching.then(session => {
@@ -511,7 +530,7 @@ export class Tabs {
     let opened;
     const dialog = new Promise(resolve => { opened = () => { if (tab.dialog) resolve(); }; });
     tab.page.on('dialog', opened);
-    const work = run();
+    const work = tab.following ? tab.following.then(run) : run();
     try {
       await Promise.race([within(work, ms, 'the page did not respond in time; it may still be loading. Wait, or navigate somewhere else'), dialog]);
     } finally {
@@ -1008,8 +1027,8 @@ export class Tabs {
       await this.guarded(tab, async () => {
         await this.present(tab, params.ref);
         const part = this.root(tab, params);
-        const options = { timeout: ACTION_TIMEOUT_MS };
-        const shot = params.scale === 'css' || tab.emulated?.device ? within(this.captured(tab, part, params.fullPage, params.scale), ACTION_TIMEOUT_MS, 'Chrome did not finish the screenshot in time. Try again')
+        const options = { timeout: ACTION_TIMEOUT_MS, type: params.type ?? 'png' };
+        const shot = params.scale === 'css' || tab.emulated?.device ? within(this.captured(tab, part, params.fullPage, params.scale, params.type), ACTION_TIMEOUT_MS, 'Chrome did not finish the screenshot in time. Try again')
           : part ? part.screenshot(options) : tab.page.screenshot({ ...options, fullPage: Boolean(params.fullPage) });
         image = await this.drawn(tab, shot);
       });
@@ -1018,13 +1037,14 @@ export class Tabs {
     }
     const out = await this.describe(tab);
     if (tab.dialog || image === undefined) return out;
+    if (params.type === 'jpeg') return { ...out, file: this.keep(tab, 'jpg', image), bytes: image.length };
     const file = this.keep(tab, 'png', image);
     return { ...out, file, bytes: image.length, width: image.readUInt32BE(16), height: image.readUInt32BE(20) };
   }
 
   // Playwright does not see a size or scale it did not set, so its own screenshots would then show another area
   // at another scale. Chrome drops a device set on one session when another session takes a screenshot.
-  async captured(tab, part, fullPage, size) {
+  async captured(tab, part, fullPage, size, type = 'png') {
     await part?.scrollIntoViewIfNeeded({ timeout: ACTION_TIMEOUT_MS });
     const box = await part?.boundingBox({ timeout: ACTION_TIMEOUT_MS });
     if (part && !box) throw failure('action_failed', 'the element is not visible, so there is nothing to capture');
@@ -1036,8 +1056,8 @@ export class Tabs {
       const { cssContentSize } = await session.send('Page.getLayoutMetrics');
       const area = box ? inside({ ...box, x: box.x + view.x, y: box.y + view.y }, cssContentSize) : fullPage ? { x: 0, y: 0, width: cssContentSize.width, height: cssContentSize.height } : view;
       if (area.width <= 0 || area.height <= 0) throw failure('action_failed', 'the element is outside the page, so there is nothing to capture');
-      const capture = async scale => Buffer.from((await session.send('Page.captureScreenshot', { format: 'png', clip: { ...area, scale }, captureBeyondViewport: Boolean(box || fullPage) })).data, 'base64');
-      if (size !== 'css') return await capture(1);
+      const capture = async (scale, format = 'png') => Buffer.from((await session.send('Page.captureScreenshot', { format, clip: { ...area, scale }, captureBeyondViewport: Boolean(box || fullPage) })).data, 'base64');
+      if (size !== 'css') return await capture(1, type);
       const image = await capture(1 / ratio);
       // Chrome can draw at another ratio than the page reports, when a raw command and Playwright each set one.
       const width = image.readUInt32BE(16);
@@ -1125,10 +1145,13 @@ export class Tabs {
   // Playwright taps only in a context made for touch, so it checks the element here and the tap is sent apart.
   async tapped(tab, where, timeout) {
     if (where.x !== undefined) return tap(tab.session, where);
-    await where.click({ timeout, trial: true });
-    const box = await where.boundingBox({ timeout });
+    const deadline = Date.now() + timeout;
+    const left = () => ({ timeout: Math.max(deadline - Date.now(), 1) });
+    await where.click({ ...left(), trial: true });
+    const part = await where.evaluate(reachable, undefined, left());
+    const box = await where.boundingBox(left());
     if (!box) throw failure('action_failed', 'the element is not visible, so it cannot be tapped');
-    await tap(tab.session, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
+    await tap(tab.session, { x: box.x + box.width * part.x, y: box.y + box.height * part.y });
   }
 
   // Playwright's waitForFunction takes a promise for true, and calls no function given as text.
@@ -1239,11 +1262,13 @@ export class Tabs {
     const had = tab.emulated ?? { size: tab.page.viewportSize() };
     tab.emulated = { ...had, ...(device === undefined ? {} : { device }), ...(network === undefined ? {} : { network }), ...(cpu === undefined ? {} : { cpu }) };
     if (device) {
+      tab.emulated.altered = true;
       if (had.size) await tab.page.setViewportSize(device.viewport);
       await actAs(tab.session, device);
-    } else if (device === null && had.device) {
+    } else if (device === null && had.altered) {
       await actAsItself(tab.session);
       if (had.size) await tab.page.setViewportSize(had.size);
+      tab.emulated.altered = false;
     }
     if (network !== undefined) await slowNetwork(tab.session, network);
     if (cpu !== undefined) await slowCpu(tab.session, cpu);
