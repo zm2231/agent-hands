@@ -42,6 +42,8 @@ export class DownloadLimits {
       if (state === 'inProgress') return this.check(guid, Math.max(receivedBytes, totalBytes));
       if (state === 'completed') this.finish(guid);
       this.running.delete(guid);
+      // A refusal nobody asked about must not explain a later failure of the same address.
+      setTimeout(() => this.refused.delete(guid), 2 * ANSWER_MS).unref();
     });
     await this.apply();
   }
@@ -86,12 +88,14 @@ export class DownloadLimits {
   // Playwright names a download only once it is complete. One that failed is known by its address and name.
   async refusal(download) {
     const deadline = Date.now() + ANSWER_MS;
+    let alike = [];
     while (Date.now() < deadline) {
-      const alike = [...this.refused].filter(([, { url, name }]) => url === download.url() && name === download.suggestedFilename());
+      alike = [...this.refused].filter(([, { url, name }]) => url === download.url() && name === download.suggestedFilename());
       const sure = alike.find(([, refusal]) => refusal.sure);
       if (sure || alike.length === 0) return sure;
       await pause(POLL_MS);
     }
+    for (const [guid] of alike) this.refused.delete(guid);
   }
 
   async save(entry, download) {

@@ -195,7 +195,8 @@ test('limits end with their context, and a cancel that Chrome never answers does
   const folder = fs.mkdtempSync(path.join(process.env.TMPDIR ?? '/tmp', 'limits-'));
   t.after(() => fs.rmSync(folder, { recursive: true, force: true }));
   const calls = [];
-  const session = Object.assign(new EventEmitter(), { send: method => { calls.push(method); return method === 'Browser.cancelDownload' ? new Promise(() => {}) : Promise.resolve(); }, detach: async () => { calls.push('detach'); } });
+  let confirm;
+  const session = Object.assign(new EventEmitter(), { send: method => { calls.push(method); return method === 'Browser.cancelDownload' ? new Promise(resolve => { confirm = resolve; }) : Promise.resolve(); }, detach: async () => { calls.push('detach'); } });
 
   const late = new DownloadLimits({ fileBytes: 10 }, folder);
   const watching = late.watch({ newBrowserCDPSession: async () => session }, 'c');
@@ -210,6 +211,10 @@ test('limits end with their context, and a cancel that Chrome never answers does
   const entry = { id: 'd', name: 'n', state: 'running' };
   await limits.save(entry, { url: () => 'u', suggestedFilename: () => 'n', failure: async () => 'canceled' });
   assert.deepEqual([entry.state, entry.error], ['failed', 'canceled']);
+  confirm();
+  const again = { id: 'e', name: 'n', state: 'running' };
+  await limits.save(again, { url: () => 'u', suggestedFilename: () => 'n', failure: async () => 'net::ERR_FAILED' });
+  assert.deepEqual([again.limit, again.error], [undefined, 'net::ERR_FAILED']);
 
   session.emit('Browser.downloadWillBegin', { guid: 'h', url: 'u', suggestedFilename: 'n' });
   session.emit('Browser.downloadProgress', { guid: 'h', state: 'inProgress', receivedBytes: 0, totalBytes: 11 });
