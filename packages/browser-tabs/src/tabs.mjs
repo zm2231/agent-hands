@@ -1052,8 +1052,8 @@ export class Tabs {
         await this.present(tab, params.ref);
         const part = this.root(tab, params);
         const options = { timeout: ACTION_TIMEOUT_MS, type: params.type ?? 'png' };
-        const shot = params.scale === 'css' || tab.emulated?.device ? within(this.captured(tab, part, params.fullPage, params.scale, params.type), ACTION_TIMEOUT_MS, 'Chrome did not finish the screenshot in time. Try again')
-          : part ? part.screenshot(options) : tab.page.screenshot({ ...options, fullPage: Boolean(params.fullPage) });
+        const shot = params.scale === 'css' || tab.emulated?.device ? () => this.captured(tab, part, params.fullPage, params.scale, params.type)
+          : () => part ? part.screenshot(options) : tab.page.screenshot({ ...options, fullPage: Boolean(params.fullPage) });
         image = await this.drawn(tab, shot);
       });
     } catch (error) {
@@ -1126,7 +1126,7 @@ export class Tabs {
       const { result: scroll } = await session.send('Runtime.evaluate', { expression: '({ x: scrollX, y: scrollY })', returnByValue: true });
       return Buffer.from((await session.send('Page.captureScreenshot', { format: 'png', clip: { ...scroll.value, width, height, scale } })).data, 'base64');
     };
-    const picture = () => this.drawn(tab, within(capture(), ACTION_TIMEOUT_MS, 'Chrome did not finish the pictures in time. Try again'));
+    const picture = () => this.drawn(tab, capture);
     const first = await picture();
     if (film.over) return;
     frames.push({ at: 0, image: first });
@@ -1145,7 +1145,8 @@ export class Tabs {
 
   // On Linux, Chrome can leave a screenshot of a tab that is not in front waiting for a frame it never draws.
   // Asking for another makes it draw one. That one has no clip: a clip also moves the picture being taken.
-  async drawn(tab, shot) {
+  // A picture that ran out of time can still be on its way, and would move the next one, so that waits for it.
+  async drawn(tab, shoot) {
     const shared = Boolean(tab.emulated?.device);
     let session = shared ? Promise.resolve(tab.session) : undefined;
     const nudge = setInterval(async () => {
@@ -1155,7 +1156,17 @@ export class Tabs {
       } catch {}
     }, REDRAW_MS);
     try {
-      return await shot;
+      const earlier = tab.picturing;
+      if (earlier) {
+        await within(earlier, BLOCKED_MS, 'Chrome is still taking an earlier picture. Try again').catch(error => {
+          if (tab.picturing === earlier) tab.picturing = null;
+          throw error;
+        });
+      }
+      const shot = shoot();
+      const done = shot.then(() => {}, () => {}).then(() => { if (tab.picturing === done) tab.picturing = null; });
+      tab.picturing = done;
+      return await within(shot, ACTION_TIMEOUT_MS + REDRAW_MS, 'Chrome did not finish the picture in time. Try again');
     } finally {
       clearInterval(nudge);
       if (!shared) session?.then(open => open.detach()).catch(() => {});
