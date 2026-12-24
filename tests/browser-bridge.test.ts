@@ -134,16 +134,21 @@ describe("the bridge between the engine and the user's Chrome", () => {
     expect(asked.at(-1)).toMatchObject({ op: "closeTab", tabId: 7 });
   });
 
-  it("asks again to close a tab whose page does not let the first request through", async () => {
-    let first = 0;
+  it.each([
+    ["succeeds", { ok: true, result: {} }, [], { result: { success: true } }],
+    ["finds the tab gone", { ok: false, error: { message: "no" } }, [], { result: { success: true } }],
+    ["fails", { ok: false, error: { message: "no" } }, [{ tabId: 7, title: "", url: "http://a/" }], { error: { message: "no" } }],
+  ])("asks again when a page does not let a tab close, and the second request %s", async (_, answer, tabs, outcome) => {
+    let first = true;
     const { call, asked } = await connect((message, reply) => {
-      if (message.op !== "closeTab") return;
-      if (first) reply({ id: message.id, ok: true, result: {} });
-      else first = message.id as number;
+      if (message.op === "listTabs") reply({ id: message.id, ok: true, result: { tabs } });
+      else if (message.op !== "closeTab") return;
+      else if (first) first = false;
+      else reply({ id: message.id, ...answer });
       return true;
     });
     const { targetId } = (await call("Target.createTarget")).result as { targetId: string };
-    expect((await call("Target.closeTarget", { targetId })).result).toEqual({ success: true });
+    expect(await call("Target.closeTarget", { targetId })).toMatchObject(outcome);
     expect(asked.filter(({ op }) => op === "closeTab")).toHaveLength(2);
   });
 
