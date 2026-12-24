@@ -18,7 +18,7 @@ export function validateArgs(
     const allowed = new Set(Object.keys(properties));
     const unknown = Object.keys(args).filter((k) => !allowed.has(k));
     if (unknown.length > 0) {
-      const instead = unknown.filter((key) => Object.hasOwn(replaced, key)).map((key) => ` ${replaced[key]}`);
+      const instead = [...new Set(unknown.filter((key) => Object.hasOwn(replaced, key)).map((key) => ` ${replaced[key]}`))];
       return `Unknown argument(s): ${unknown.join(", ")}${instead.length > 0 ? `.${instead.join("")}` : ""}`;
     }
   }

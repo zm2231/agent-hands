@@ -144,7 +144,7 @@ test('refs work inside iframes and shadow DOM, and a covered or disabled button 
   await run('act', { kind: 'click', ref: ref(snapshot, 'button "Shadow"') });
   assert.match((await run('text')).text, /shadow clicked/);
   const [covered, off] = await Promise.all(['Covered', 'Off'].map(name => fail('act', { kind: 'click', ref: ref(snapshot, `button "${name}"`) })));
-  assert.match(covered.message, /id="cover".*intercepts pointer events/);
+  assert.match(covered.message, /id="cover".*covers it: close that/);
   assert.match(off.message, /element is not enabled/);
   await run('evaluate', { expression: 'document.querySelector("iframe").remove()' });
   assert.equal((await fail('act', { kind: 'click', ref: ref(snapshot, 'button "Inside"') })).code, 'stale_ref');

@@ -126,18 +126,19 @@ export class PageActions {
   private async observed(tab: string, action: string, fields: Fields, signal?: AbortSignal): Promise<Result> {
     const refId = await this.refOf(tab);
     const history = this.history(refId);
-    if (!history.latest) {
+    const arriving = action === "navigate";
+    if (!arriving && !history.latest) {
       const { page } = await this.read(tab);
       if (page) history.add(page.lines);
     }
-    const since = history.latest;
+    const since = arriving ? undefined : history.latest;
     const outcome = await this.carryOut(tab, action, fields, signal) as Record<string, unknown>;
     if (outcome.closed || outcome.dialog) return outcome;
     try {
       const { state, page } = await this.read(tab);
       if (!page) return { ...outcome, dialog: state.dialog };
-      const { settled, opened, opened_more, result } = outcome as Arrival & { result: string };
-      return renderSnapshot(showPage(refId, page, { history, since, landed: { settled, opened, opened_more, result } }));
+      const { status, settled, opened, opened_more, result } = outcome as Arrival & { result: string };
+      return renderSnapshot(showPage(refId, page, { history, since, landed: { status, settled, opened, opened_more, result } }));
     } catch (error) {
       return { ...outcome, changes: `The page could not be read afterwards: ${error instanceof Error ? error.message : String(error)}` };
     }

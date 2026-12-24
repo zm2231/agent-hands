@@ -38,7 +38,7 @@ const TAB_FIELDS: Record<string, Set<string>> = {
   dialog: new Set(["ref_id", "accept", "text", "observe"]),
   resize: new Set(["ref_id", "width", "height"]),
   screenshot: new Set(["ref_id", "ref", "selector", "full_page"]),
-  navigate: new Set(["ref_id", "url"]),
+  navigate: new Set(["ref_id", "url", "observe"]),
   evaluate: new Set(["ref_id", "ref", "expression", "timeout_ms"]),
   console: new Set(["ref_id", "errors", "clear"]),
   network: new Set(["ref_id"]),
@@ -59,13 +59,16 @@ const USER_FIELDS: Record<string, Set<string>> = {
 
 const HEADLESS_FIELDS: Record<string, Set<string>> = {
   ...TAB_FIELDS,
+  help: new Set(["browser"]),
   start: new Set(["browser"]),
   tabs: new Set(["browser", "offset"]),
   open: new Set([...TAB_FIELDS.open, "browser"]),
   stop: new Set(["browser"]),
 };
 
-const REPLACED = { id: 'Elements are named by ref now, such as "ref":"e12", from open or find.' };
+const BY_REF = 'Elements are named by ref now, such as "ref":"e12", from open or find.';
+const BY_PIXELS = 'scroll takes "to":"top" or "bottom", or "by" with a number of pixels.';
+const REPLACED = { id: BY_REF, element_id: BY_REF, code: "Pass the script as expression.", script: "Pass the script as expression.", direction: BY_PIXELS, amount: BY_PIXELS, delta_y: BY_PIXELS };
 
 const headless = new HeadlessBrowsers();
 
@@ -209,8 +212,9 @@ function validateAction(args: Record<string, unknown>, inHeadless: boolean): { a
     }
   }
   if (unknown.length > 0) {
-    const instead = unknown.includes("id") ? ` ${REPLACED.id}` : "";
-    throw new Error(`unknown ${action} field(s): ${unknown.join(", ")}.${instead}`);
+    const instead = unknown.includes("id") ? `${REPLACED.id} ` : "";
+    const taken = [...allowed].map((field) => field === "ref_id" ? "ref_id (from tabs or open)" : field);
+    throw new Error(`unknown ${action} field(s): ${unknown.join(", ")}. ${instead}${action} takes ${taken.join(", ") || "no fields"}.`);
   }
   return { action, fields };
 }
@@ -261,9 +265,8 @@ async function handleSingleAction(
 ): Promise<Record<string, unknown> | string> {
   const inHeadless = args.browser !== undefined || parseHeadlessRef(args.ref_id) !== null;
   const { action, fields } = validateAction(args, inHeadless);
-  if (inHeadless) return handleHeadless(action, fields, signal);
-
   if (action === "help") return helpAction();
+  if (inHeadless) return handleHeadless(action, fields, signal);
 
   if (action === "read_result") {
     const handle = fields.handle as string;

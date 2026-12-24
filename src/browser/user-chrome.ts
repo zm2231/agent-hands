@@ -2,22 +2,29 @@ import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as pause } from "node:timers/promises";
 import { connect, Output, Tabs, type Landed } from "@zmerchant/browser-tabs";
+import { cut } from "../kernel/cut.js";
 import type { Bridge } from "./cdp/bridge.js";
 import { KeyedQueue } from "./keyed-queue.js";
-import { PageActions, type Fields, type Result } from "./page-actions.js";
+import { brief, PageActions, type Fields, type Result } from "./page-actions.js";
 
 const OWNER = "user";
 const IDLE_MS = 20 * 60_000;
 const APPEAR_MS = 10_000;
 const APPEAR_POLL_MS = 20;
+const TABS_NAMED = 5;
+const TITLE_CHARS = 50;
+const LIST_MS = 2_000;
 
 type Context = Awaited<ReturnType<typeof connect>>["context"];
 type Page = ReturnType<Context["pages"]>[number];
 type Claimed = { tab: string; timer?: ReturnType<typeof setTimeout> };
 
 function withAdvice(message: string, url: string): string {
-  return /^https?:/i.test(url) ? message : `${message}. The user's Chrome may refuse agents anything but http and https pages; use a private browser for this one, with browser "qa".`;
+  const refused = message.includes('"Not allowed"');
+  if (/^https?:/i.test(url) && !refused) return message;
+  return `${refused ? `Chrome does not let agents work on ${brief(url)}` : message.replace(/\.+$/, "")}. The user's Chrome may refuse agents its own pages, its web store and anything but http and https; use a private browser for this one, with browser "qa".`;
 }
 
 export class UserChrome {
@@ -146,7 +153,7 @@ export class UserChrome {
     const known = this.claimed.get(tabId);
     if (known && this.isOpen(known)) return known;
     if (known) this.drop(tabId, known);
-    const targetId = await this.bridge.claim(tabId);
+    const targetId = await this.bridge.claim(tabId).catch(async (error: Error) => { throw await this.unclaimable(tabId, error); });
     try {
       const { tab } = await this.tabs.claim({ owner: OWNER, page: await this.pageOf(targetId) });
       return this.keep(tabId, tab);
@@ -154,6 +161,18 @@ export class UserChrome {
       await this.bridge.release(tabId).catch(() => {});
       throw error;
     }
+  }
+
+  private async unclaimable(tabId: number, error: Error): Promise<Error> {
+    if (error.message.includes("already claimed")) {
+      return new Error(`Another agent is using tab ${tabId}. It is free once that agent lets go of it, or after 20 minutes without use. To work now, open your own tab with open and a url.`, { cause: error });
+    }
+    if (!/No tab with/.test(error.message)) return error;
+    const tabs = await Promise.race([this.list().catch(() => undefined), pause(LIST_MS, undefined, { ref: false })]);
+    if (!tabs) return new Error(`Tab ${tabId} is not open. Call tabs to see open tabs.`, { cause: error });
+    const named = tabs.slice(0, TABS_NAMED).map(({ tabId: id, title }) => `${id} "${cut(title.replace(/["\\\s]+/g, " "), TITLE_CHARS)}"`);
+    const more = tabs.length > named.length ? `\n${tabs.length - named.length} more: call tabs, with query to search.` : "";
+    return new Error(`Tab ${tabId} is not open. ${named.length ? `Open tabs:\n${named.join("\n")}${more}` : "No web page is open in the user's Chrome."}`, { cause: error });
   }
 
   private keep(tabId: number, tab: string): Claimed {

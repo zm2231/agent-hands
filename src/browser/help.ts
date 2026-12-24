@@ -43,7 +43,7 @@ export function helpAction(): Record<string, unknown> {
     },
     changes: {
       since: "open and find return a revision of the whole page. Pass it back as since, {\"action\":\"open\",\"ref_id\":\"...\",\"since\":\"...\"}, to get only the lines removed (-) and added (+) after that read, each group under the line number it is at now. The last 5 revisions of a tab are kept; with an older one you get the whole page.",
-      observe: "Add \"observe\": true to click, type, press_key, load_all, hover, select, drag, upload or dialog to get what changed since the page was last read, in the same answer.",
+      observe: "Add \"observe\": true to click, type, press_key, load_all, hover, select, drag, upload, navigate or dialog to get what changed since the page was last read, in the same answer.",
     },
     batch: {
       use: "The browser_batch tool runs up to 20 of these actions in one tab with one call and stops at the first failure.",

@@ -126,6 +126,12 @@ const BLOCKED = /intercepts pointer events|element is not (?:visible|enabled|sta
 
 const plainLines = error => stripVTControlCharacters(error.message).replace(/^\w+\.\w+: (?:Error: )?/, '').split('\n');
 
+function inside(box, page) {
+  const x = Math.max(0, box.x);
+  const y = Math.max(0, box.y);
+  return { x, y, width: Math.min(page.width, box.x + box.width) - x, height: Math.min(page.height, box.y + box.height) - y };
+}
+
 function actionFailure(error) {
   if (error instanceof TabError) return error;
   const [first, ...log] = plainLines(error);
@@ -138,7 +144,10 @@ function actionFailure(error) {
     return failure('action_failed', [first.replace('strict mode violation: ', ''), ...several].join('\n'));
   }
   const reason = log.filter(line => BLOCKED.test(line)).pop();
-  return failure('action_failed', reason ? `${first} ${clipText(reason.replace(/^[\s-]+/, ''), MESSAGE_BYTES)}` : first);
+  if (!reason) return failure('action_failed', first);
+  const why = reason.replace(/^[\s-]+/, '');
+  const cover = /^(.+?)(?: from .+ subtree)? intercepts pointer events/.exec(why)?.[1];
+  return failure('action_failed', `${first} ${cover ? `${clipText(cover, MESSAGE_BYTES)} covers it: close that, or act on it first` : clipText(why, MESSAGE_BYTES)}`);
 }
 
 function within(work, ms, message) {
@@ -862,8 +871,10 @@ export class Tabs {
       await this.guarded(tab, async () => {
         await this.present(tab, params.ref);
         const part = this.root(tab, params);
-        const options = { scale: params.scale, timeout: ACTION_TIMEOUT_MS };
-        image = await this.drawn(tab, part ? part.screenshot(options) : tab.page.screenshot({ ...options, fullPage: Boolean(params.fullPage) }));
+        const options = { timeout: ACTION_TIMEOUT_MS };
+        const shot = params.scale === 'css' ? within(this.inCssPixels(tab, part, params.fullPage), ACTION_TIMEOUT_MS, 'Chrome did not finish the screenshot in time. Try again')
+          : part ? part.screenshot(options) : tab.page.screenshot({ ...options, fullPage: Boolean(params.fullPage) });
+        image = await this.drawn(tab, shot);
       });
     } catch (error) {
       throw this.explain(tab, error);
@@ -872,6 +883,29 @@ export class Tabs {
     if (tab.dialog || image === undefined) return out;
     const file = this.keep(tab, 'png', image);
     return { ...out, file, bytes: image.length, width: image.readUInt32BE(16), height: image.readUInt32BE(20) };
+  }
+
+  // One image pixel per CSS pixel. Playwright does not see a size or scale set with a raw command,
+  // so its own screenshots would then show another area at another scale.
+  async inCssPixels(tab, part, fullPage) {
+    await part?.scrollIntoViewIfNeeded({ timeout: ACTION_TIMEOUT_MS });
+    const box = await part?.boundingBox({ timeout: ACTION_TIMEOUT_MS });
+    if (part && !box) throw failure('action_failed', 'the element is not visible, so there is nothing to capture');
+    const session = await tab.page.context().newCDPSession(tab.page);
+    try {
+      const { result } = await session.send('Runtime.evaluate', { expression: '({ x: scrollX, y: scrollY, width: innerWidth, height: innerHeight, ratio: devicePixelRatio })', returnByValue: true });
+      const { ratio, ...view } = result.value;
+      const { cssContentSize } = await session.send('Page.getLayoutMetrics');
+      const area = box ? inside({ ...box, x: box.x + view.x, y: box.y + view.y }, cssContentSize) : fullPage ? { x: 0, y: 0, width: cssContentSize.width, height: cssContentSize.height } : view;
+      if (area.width <= 0 || area.height <= 0) throw failure('action_failed', 'the element is outside the page, so there is nothing to capture');
+      const capture = async scale => Buffer.from((await session.send('Page.captureScreenshot', { format: 'png', clip: { ...area, scale }, captureBeyondViewport: Boolean(box || fullPage) })).data, 'base64');
+      const image = await capture(1 / ratio);
+      // Chrome can draw at another ratio than the page reports, when a raw command and Playwright each set one.
+      const width = image.readUInt32BE(16);
+      return Math.abs(width - area.width) > 2 ? await capture(area.width / width / ratio) : image;
+    } finally {
+      await session.detach().catch(() => {});
+    }
   }
 
   // On Linux, Chrome can leave a screenshot of a tab that is not in front waiting for a frame it never draws.
