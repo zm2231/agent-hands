@@ -16,12 +16,12 @@ test('waking Chrome during a slow screenshot does not change the picture', async
   const { tab: id } = await tabs.open({ owner: 'a', url: 'data:text/html,<title>Still</title><h1>Still</h1>' });
   const tab = tabs.tab({ owner: 'a', tab: id });
   const widths = new Set();
-  await tabs.drawn(tab, (async () => {
+  await tabs.drawn(tab, async () => {
     for (const end = Date.now() + 2000; Date.now() < end;) {
       const { data } = await tab.session.send('Page.captureScreenshot', { format: 'png' });
       widths.add(Buffer.from(data, 'base64').readUInt32BE(16));
     }
-  })());
+  });
   assert.deepEqual([...widths], [1280]);
 });
 
@@ -61,4 +61,24 @@ test('a film waits until its element can be clicked, survives a page change, rep
   const gone = await tabs.film({ ...at, selector: '#go', ms: 600, frames: 3 });
   assert.match(gone.url, /#there$/);
   assert.ok(gone.frames.length >= 2);
+});
+
+test('a picture waits for an earlier one that ran out of time, and gives up on one that never ends', async () => {
+  const tabs = new Tabs({ browser: {}, output: {} });
+  const tab = { page: { context: () => ({ newCDPSession: async () => ({ send: async () => {}, detach: async () => {} }) }) } };
+  const events = [];
+  let finish;
+  const slow = tabs.drawn(tab, () => new Promise(resolve => { finish = resolve; }));
+  await new Promise(resolve => setTimeout(resolve, 20));
+  const next = tabs.drawn(tab, async () => { events.push('next started'); return 'next'; });
+  await new Promise(resolve => setTimeout(resolve, 300));
+  events.push('slow ended');
+  finish('slow');
+  assert.deepEqual([await slow, await next], ['slow', 'next']);
+  assert.deepEqual(events, ['slow ended', 'next started']);
+  assert.equal(tab.picturing, null);
+
+  tab.picturing = new Promise(() => {});
+  await assert.rejects(tabs.drawn(tab, async () => 'too early'), /earlier picture/);
+  assert.equal(await tabs.drawn(tab, async () => 'fine'), 'fine');
 });
