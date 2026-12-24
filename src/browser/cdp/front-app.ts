@@ -4,9 +4,9 @@ import { promisify } from "node:util";
 import { getFrontmostBundleId } from "../../desktop/os/identity.js";
 
 const BROWSERS = /^(com\.google\.Chrome|org\.chromium\.|com\.brave\.Browser|com\.microsoft\.edgemac|com\.vivaldi\.|com\.operasoftware\.|company\.thebrowser\.)/;
-const LOOK_EVERY_MS = 200;
+const LOOK_EVERY_MS = 100;
 const LOOK_FOR_MS = 3_000;
-const RAISED_WITHIN_MS = 500;
+const RAISE_CHECKS = 3;
 const CHECK_EVERY_MS = 40;
 
 export interface Mac {
@@ -26,7 +26,7 @@ export class FrontApp {
   private looking = false;
   private restoring = false;
 
-  constructor(private readonly os: Mac | null = process.platform === "darwin" ? mac : null) {}
+  constructor(private readonly os: Mac | null = process.platform === "darwin" && process.env.AGENT_HANDS_KEEP_FRONT_APP !== "0" ? mac : null) {}
 
   watch(): void {
     this.lookUntil = Date.now() + LOOK_FOR_MS;
@@ -38,13 +38,18 @@ export class FrontApp {
   }
 
   async restore(): Promise<void> {
-    const { os, app } = this;
-    if (!os || !app || BROWSERS.test(app) || this.restoring) return;
+    const { os } = this;
+    if (!os || this.restoring) return;
     this.restoring = true;
     try {
-      for (const end = Date.now() + RAISED_WITHIN_MS; Date.now() < end; await pause(CHECK_EVERY_MS, undefined, { ref: false })) {
+      for (let check = 0; check < RAISE_CHECKS && Date.now() < this.lookUntil; check++) {
+        const { app } = this;
+        if (!app || BROWSERS.test(app)) return;
         const front = await os.front().catch(() => null);
+        if (Date.now() >= this.lookUntil) return;
         if (front && BROWSERS.test(front)) return await os.activate(app).catch(() => {});
+        if (front) this.app = front;
+        await pause(CHECK_EVERY_MS, undefined, { ref: false });
       }
     } finally {
       this.restoring = false;

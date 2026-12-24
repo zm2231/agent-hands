@@ -33,11 +33,34 @@ describe("keeping the user's app in front", () => {
     app.watch();
     await pause(20);
     const restored = app.restore();
-    await pause(100);
+    await pause(20);
     expect(mac.activated).toEqual([]);
     mac.now = CHROME;
     await restored;
     expect(mac.activated).toEqual([EDITOR]);
+  });
+
+  it("follows the user to another app while it waits", async () => {
+    const { mac, app } = user(EDITOR);
+    app.watch();
+    await pause(20);
+    const restored = app.restore();
+    mac.now = "com.example.mail";
+    await pause(50);
+    mac.now = CHROME;
+    await restored;
+    expect(mac.activated).toEqual(["com.example.mail"]);
+  });
+
+  it("puts nothing back once it is stopped", async () => {
+    const { mac, app } = user(EDITOR);
+    app.watch();
+    await pause(20);
+    const restored = app.restore();
+    app.stop();
+    mac.now = CHROME;
+    await restored;
+    expect(mac.activated).toEqual([]);
   });
 
   it("puts one app back once when several tabs open together", async () => {
