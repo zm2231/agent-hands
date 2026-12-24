@@ -1,0 +1,126 @@
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { relay } from './relay.mjs';
+
+const NODE = fileURLToPath(new URL('script-node.mjs', import.meta.url));
+const PYTHON = fileURLToPath(new URL('script-python.py', import.meta.url));
+const TEST = /\.(spec|test)\.[cm]?[jt]sx?$/;
+const KEPT_CHARS = 1 << 20;
+const END_MS = 3000;
+const bound = new WeakMap();
+
+const refused = message => Object.assign(new Error(message), { code: 'invalid' });
+
+function upFrom(file, names) {
+  for (let at = path.dirname(file); ; at = path.dirname(at)) {
+    const name = names.find(one => fs.existsSync(path.join(at, one)));
+    if (name) return path.join(at, name);
+    if (path.dirname(at) === at) return undefined;
+  }
+}
+
+function commandFor({ file, args, cwd, env, joinable }) {
+  if (file.endsWith('.py')) {
+    if (!joinable) throw refused("in the user's Chrome a script is JavaScript; Python scripts run in a private browser");
+    const python = upFrom(file, ['.venv/bin/python', 'venv/bin/python']) ?? (env.VIRTUAL_ENV ? path.join(env.VIRTUAL_ENV, 'bin/python') : 'python3');
+    return { command: python, argv: ['-u', PYTHON], cwd };
+  }
+  if (!/\.[cm]?[jt]s$/.test(file)) throw refused('a script is a .mjs, .js, .cjs, .ts or .py file');
+  if (!TEST.test(file)) return { command: process.execPath, argv: [NODE], cwd };
+  if (!joinable) throw refused("in the user's Chrome a script works on page; Playwright tests run in a private browser");
+  let cli;
+  try {
+    cli = createRequire(file).resolve('@playwright/test/cli');
+  } catch {
+    throw refused(`@playwright/test is not installed for ${file}`);
+  }
+  const config = upFrom(file, ['ts', 'js', 'mjs', 'cjs', 'mts', 'cts'].map(kind => `playwright.config.${kind}`));
+  const named = file.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return {
+    command: process.execPath, test: true, cwd: config ? path.dirname(config) : path.dirname(file),
+    argv: [cli, 'test', `${named}$`, '--workers=1', '--retries=0', '--reporter=line', '--timeout=0', ...args],
+  };
+}
+
+// Playwright serves a browser once, so scripts running side by side share it.
+async function shared(browser) {
+  const entry = bound.get(browser) ?? { users: 0, served: browser.bind('agent-hands', { host: '127.0.0.1', port: 0 }) };
+  bound.set(browser, entry);
+  entry.users++;
+  const leave = async () => {
+    if (--entry.users > 0) return;
+    bound.delete(browser);
+    await browser.unbind().catch(() => {});
+  };
+  try {
+    return { endpoint: (await entry.served).endpoint, leave };
+  } catch (error) {
+    await leave();
+    throw error;
+  }
+}
+
+export async function runScript({ page, address, file: named, args = [], untilLine, timeoutMs, signal, cwd = process.cwd(), env: base = process.env }) {
+  if (!fs.existsSync(named)) throw refused(`there is no script at ${named}`);
+  const file = fs.realpathSync(named);
+  const { command, argv, test = false, cwd: folder } = commandFor({ file, args, cwd, env: base, joinable: Boolean(address) });
+  const cdp = await page.context().newCDPSession(page);
+  const { targetInfo } = await cdp.send('Target.getTargetInfo');
+  await cdp.detach();
+  const ending = { reason: undefined, end: () => {} };
+  const end = reason => {
+    ending.reason ??= reason;
+    ending.end();
+  };
+  const door = await relay({ address, contextId: targetInfo.browserContextId, stopped: () => end('stopped') });
+  const served = address ? undefined : await shared(page.context().browser()).catch(error => {
+    door.close();
+    throw error;
+  });
+  const given = {
+    file, args, line: untilLine, test, targetId: targetInfo.targetId, control: `http://127.0.0.1:${door.port}`,
+    ...(served ? { endpoint: served.endpoint } : { relay: `ws://127.0.0.1:${door.port}` }),
+  };
+  const env = { ...base, BROWSER_TABS_SCRIPT: JSON.stringify(given), ...(test ? { NODE_OPTIONS: `${base.NODE_OPTIONS ?? ''} --import=${pathToFileURL(NODE)}`.trim() } : {}) };
+  let output = '';
+  const timer = setTimeout(() => end('timeout'), timeoutMs);
+  const aborted = () => end('aborted');
+  signal?.addEventListener('abort', aborted, { once: true });
+  try {
+    const code = await new Promise((resolve, reject) => {
+      const child = spawn(command, argv, { cwd: folder, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+      const tell = name => {
+        try {
+          process.kill(-child.pid, name);
+        } catch {}
+      };
+      let killing;
+      ending.end = () => {
+        door.close();
+        tell('SIGINT');
+        killing ??= setTimeout(() => tell('SIGKILL'), test ? END_MS : 100);
+      };
+      for (const stream of [child.stdout, child.stderr]) {
+        const decoder = new StringDecoder('utf8');
+        stream.on('data', chunk => { output = (output + decoder.write(chunk)).slice(-KEPT_CHARS); });
+      }
+      child.once('error', reject);
+      child.once('exit', () => tell('SIGKILL'));
+      child.once('close', exit => {
+        clearTimeout(killing);
+        resolve(exit);
+      });
+      if (ending.reason || signal?.aborted) end('aborted');
+    });
+    return { output: output.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '').trim(), code, ended: ending.reason };
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', aborted);
+    door.close();
+    await served?.leave();
+  }
+}

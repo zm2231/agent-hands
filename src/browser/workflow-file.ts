@@ -1,16 +1,17 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type { Fields } from "./batch.js";
 
 const FOLDER = join(".agent-hands", "workflows");
 const NAME = /^[a-z0-9][\w-]{0,79}$/i;
 const INPUT = /^[a-z_][a-z0-9_]*$/i;
 const PAGE_REF = /^(?:f\d+)?e\d+$/;
+const SCRIPT = /\.([cm]?[jt]s|py)$/i;
 const KEYS = new Set(["name", "description", "inputs", "steps"]);
 const SUBMITS = /\b(buy|pay|purchase|order|checkout|send|submit|post|publish|delete|remove|transfer|confirm)\b/i;
 
 export interface Input { name: string; secret?: boolean; default?: string }
-export interface Workflow { name: string; description?: string; inputs: Input[]; steps: Fields[]; file?: string }
+export interface Workflow { name: string; description?: string; inputs: Input[]; steps: Fields[]; file?: string; script?: boolean }
 
 function folderFrom(cwd: string): string {
   for (let at = resolve(cwd); ; at = dirname(at)) {
@@ -40,8 +41,13 @@ export function parseWorkflow(value: unknown, where: string): Workflow {
 }
 
 export function loadWorkflow(name: string, cwd = process.cwd()): Workflow {
+  if (SCRIPT.test(name)) {
+    const file = resolve(cwd, name);
+    if (!existsSync(file)) throw new Error(`There is no script at ${file}.`);
+    return { name: basename(file), inputs: [], steps: [{ action: "script", file, submits: false }], file, script: true };
+  }
   const isFile = name.endsWith(".json");
-  if (!isFile && !NAME.test(name)) throw new Error("workflow is a saved name, or the path of a .json file.");
+  if (!isFile && !NAME.test(name)) throw new Error("workflow is a saved name, or the path of a .json file or a script.");
   const file = isFile ? resolve(cwd, name) : join(folderFrom(cwd), `${name}.json`);
   if (!existsSync(file)) {
     const names = isFile ? [] : listWorkflows(cwd).workflows.map((known) => known.name);
@@ -85,7 +91,8 @@ export function checkSavable(name: string, steps: Fields[], cwd = process.cwd())
 export function saveWorkflow(file: string, { name, description, inputs, steps }: Workflow): void {
   mkdirSync(dirname(file), { recursive: true });
   const short = inputs.map((input) => input.secret || input.default !== undefined ? input : input.name);
-  const lines = steps.map((step) => `    ${JSON.stringify(step)}`).join(",\n");
+  const kept = steps.map((step) => step.action === "script" ? { ...step, file: relative(dirname(file), resolve(String(step.file))) } : step);
+  const lines = kept.map((step) => `    ${JSON.stringify(step)}`).join(",\n");
   const head = JSON.stringify({ name, ...(description ? { description } : {}), ...(short.length > 0 ? { inputs: short } : {}) }, null, 2).slice(0, -2);
   writeFileSync(file, `${head},\n  "steps": [\n${lines}\n  ]\n}\n`, { flag: "wx" });
 }

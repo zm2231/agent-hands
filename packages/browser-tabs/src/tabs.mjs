@@ -1,3 +1,4 @@
+import { runScript } from './script.mjs';
 import { randomBytes } from 'node:crypto';
 import { inspect, stripVTControlCharacters } from 'node:util';
 import { clipText, encodedBytes, excerpt } from './output.mjs';
@@ -230,6 +231,7 @@ export class Tabs {
     this.contexts = new Map();
     this.ending = new Map();
     this.tabs = new Map();
+    this.scripted = new Set();
   }
 
   async open({ owner, url }) {
@@ -276,9 +278,11 @@ export class Tabs {
   }
 
   adopt(owner, page, attaching) {
+    const known = [...this.tabs.values()].find(tab => tab.page === page);
+    if (known) return known;
     const tab = { id: `t${randomBytes(6).toString('hex')}`, owner, page, session: null, dialog: null, dialogs: 0, console: [], dropped: 0, opened: [] };
     page.on('dialog', dialog => {
-      const reply = this.answer?.(owner, { type: dialog.type(), message: dialog.message() });
+      const reply = this.scripted.has(owner) ? undefined : this.answer?.(owner, { type: dialog.type(), message: dialog.message() });
       if (reply) (reply.accept ? dialog.accept(reply.text) : dialog.dismiss()).catch(() => {});
       else {
         tab.dialog = dialog;
@@ -306,6 +310,7 @@ export class Tabs {
     this.tabs.set(tab.id, tab);
     tab.attached = attaching.then(session => {
       tab.session = session;
+      session.on('Page.javascriptDialogClosed', () => { tab.dialog = null; });
       session.send('Page.enable').catch(() => {});
     }).catch(() => {});
     return tab;
@@ -746,6 +751,37 @@ export class Tabs {
       throw await this.diagnose(tab, error);
     }
     return { ...await this.outcome(tab, settled), value };
+  }
+
+  // The script may answer dialogs and open tabs itself, so both are left to it until it ends.
+  async runFile(params) {
+    const { owner, tab: _, ...options } = params;
+    const tab = this.tab(params);
+    if (tab.dialog) throw failure('dialog_open', 'a dialog is open; answer it with the dialog action first');
+    if (this.scripted.has(owner)) throw failure('invalid', 'another script is running in this browser; wait for it to end');
+    const context = tab.page.context();
+    const before = new Set(context.pages());
+    this.scripted.add(owner);
+    try {
+      const ran = await runScript({ ...options, page: tab.page, address: this.browser.address });
+      for (const page of context.pages()) {
+        if (before.has(page) || page.isClosed() || [...this.tabs.values()].some(known => known.page === page)) continue;
+        tab.opened.push(this.adopt(owner, page, context.newCDPSession(page)));
+      }
+      if (this.browser.downloads) await this.keepDownloads(tab);
+      return { ...await this.outcome(tab), ran };
+    } finally {
+      this.scripted.delete(owner);
+    }
+  }
+
+  // Chrome goes back to its usual download folder when a script's connection ends.
+  async keepDownloads(tab) {
+    if (tab.gone) return;
+    const { targetInfo } = await tab.session.send('Target.getTargetInfo');
+    const { browser } = this.browser;
+    if (this.downloading?.browser !== browser) this.downloading = { browser, session: browser.newBrowserCDPSession() };
+    await (await this.downloading.session).send('Browser.setDownloadBehavior', { behavior: 'allowAndName', browserContextId: targetInfo.browserContextId, downloadPath: this.browser.downloads, eventsEnabled: true });
   }
 
   async evaluate(params) {

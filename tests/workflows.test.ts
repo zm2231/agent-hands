@@ -68,6 +68,30 @@ describe("workflows", { timeout: 30_000 }, () => {
     server.close();
   });
 
+  it("runs a script as a step, asks before one that may submit, and saves its path relative to the workflow", async () => {
+    writeFileSync(join(folder, "order.mjs"), "await page.locator('#order').click(); await page.getByText('Ordered').waitFor(); console.log(process.argv[2]);");
+    const steps = [{ action: "open", url: `${base}/` }, { action: "script", file: "order.mjs", args: ["%{email}"], as: "who" }, { action: "type", label: "Email", text: "%{who}" }];
+    expect(await ok({ browser: "scripts", save_as: "scripted", inputs: { email: "a@b.c" }, steps })).toContain("state: done, 3 steps");
+    expect(orders).toBe(1);
+    expect(JSON.parse(readFileSync(file("scripted"), "utf8")).steps[1].file).toBe("../../order.mjs");
+    const paused = await ok({ browser: "scripts", workflow: "scripted", inputs: { email: "d@e.f" } });
+    expect(paused).toContain("script order.mjs");
+    expect(orders).toBe(1);
+    expect(await ok({ run: runOf(paused), continue: true, allow_submits: true })).toContain("state: done");
+    expect(orders).toBe(2);
+  });
+
+  it("ends a script when its run is stopped", async () => {
+    writeFileSync(join(folder, "long.mjs"), "import { writeFileSync } from 'node:fs'; writeFileSync('pid', String(process.pid)); await new Promise(resolve => setTimeout(resolve, 60_000));");
+    const cancel = new AbortController();
+    const going = surface.handle("browser_batch", { browser: "scripts", workflow: "long.mjs" }, { signal: cancel.signal } as never);
+    await vi.waitFor(() => expect(existsSync(join(folder, "pid"))).toBe(true), { timeout: 10_000 });
+    const pid = Number(readFileSync(join(folder, "pid"), "utf8"));
+    cancel.abort();
+    expect(((await going).content[0] as { text: string }).text).toContain("ref_id: scripts/");
+    await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), { timeout: 8_000 });
+  });
+
   it("saves steps that worked, without the values, and runs them again on other values", async () => {
     const saved = await ok({ browser: "qa", save_as: "sign-in", description: "Signs in", inputs: { email: "a@b.c", password: "hunter22" }, secret: ["password"], steps: [
       { action: "open", url: `${base}/` },

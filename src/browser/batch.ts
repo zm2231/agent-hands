@@ -8,7 +8,7 @@ const NAME = /^[a-z_][a-z0-9_]*$/i;
 const PLACEHOLDER = /%\{([a-z_][a-z0-9_]*)\}/gi;
 const NOT_IN_BATCH = new Set(["help", "workflows", "start", "stop", "tabs", "read_result", "discard_result"]);
 const VALUE_FIELD: Record<string, string> = {
-  evaluate: "value", text: "text", html: "html", links: "links", network: "network", console: "console", raw: "raw", screenshot: "file",
+  evaluate: "value", text: "text", html: "html", links: "links", network: "network", console: "console", raw: "raw", screenshot: "file", script: "output",
 };
 
 export type Fields = Record<string, unknown>;
@@ -48,7 +48,8 @@ export function prepareSteps(raw: unknown[], hasTab: boolean, check: (args: Fiel
     }
     const opens = step.action === "open" && step.fields.url !== undefined;
     if (opens && (hasTab || index > 0)) throw new Error(`${at}: a batch stays in one tab, so only its first step can open a url, and only without ref_id. Use navigate.`);
-    if (!hasTab && index === 0 && !opens) throw new Error(`${at}: start with open and a url, or give the ref_id of an open tab.`);
+    if (step.action === "script" && typeof step.fields.file !== "string") throw new Error(`${at}: script needs file, the path of the script.`);
+    if (!hasTab && index === 0 && !opens && step.action !== "script") throw new Error(`${at}: start with open and a url, or give the ref_id of an open tab.`);
     if (step.fields.params !== undefined && namesIn(JSON.stringify(step.fields.params)).length > 0) throw new Error(`${at}: %{name} is not filled in inside params.`);
     const missing = namesUsed(step.fields).find((name) => !known.has(name));
     if (missing) throw new Error(`${at}: no earlier step has "as": "${missing}"${inputs.length > 0 ? `, and the inputs are ${inputs.join(", ")}` : ""}.`);

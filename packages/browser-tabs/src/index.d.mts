@@ -61,8 +61,8 @@ export interface Action extends OwnedTab, Part {
 
 /** Installed Google Chrome with a temporary profile, headless unless `headless` is false. It ends with this process, even when that crashes. */
 export class Chrome implements BrowserSource {
-  /** `dir` is a private folder this Chrome may create and remove. `disconnected` runs when Chrome stops by itself. */
-  constructor(options: { dir: string; executablePath?: string; headless?: boolean; args?: string[]; disconnected?: () => void });
+  /** `scripts` gives Chrome a local address, which `Tabs.runFile` needs for Python scripts and Playwright tests. `dir` is a private folder this Chrome may create and remove. `disconnected` runs when Chrome stops by itself. */
+  constructor(options: { dir: string; executablePath?: string; headless?: boolean; args?: string[]; scripts?: boolean; disconnected?: () => void });
   readonly browser: PlaywrightBrowser | null;
   launch(): Promise<void>;
   /** Ends this Chrome, killing it when it does not answer for 10 seconds. */
@@ -94,6 +94,8 @@ export class Tabs {
   act(params: Action): Promise<Outcome>;
   /** Runs `work` on the Playwright page with act's dialog and error handling. `refs` must still match. With `settle`, it returns once the page has settled. With `leaves`, a script that holds the page is stopped first. */
   use<T>(params: OwnedTab & { refs?: string[]; settle?: boolean; leaves?: boolean; timeoutMs?: number }, work: (page: Page, element: (ref: string) => Locator) => Promise<T>): Promise<Outcome & { value?: T }>;
+  /** Runs a script file in its own process with this tab as its `page`. `untilLine` stops it before that line and leaves the tab as it is. `ran.ended` says why it was ended early. */
+  runFile(params: OwnedTab & { file: string; args?: string[]; untilLine?: number; timeoutMs: number; cwd?: string; env?: Record<string, string | undefined>; signal?: AbortSignal }): Promise<Outcome & { ran: { output: string; code: number | null; ended?: 'stopped' | 'timeout' | 'aborted' } }>;
   dismiss(params: OwnedTab): Promise<TabState & { dismissed?: boolean; by?: string; detail?: string; open?: number }>;
   wait(params: OwnedTab & { text?: string; ref?: string; selector?: string; expression?: string; url?: string; idle?: boolean; ms?: number; timeoutMs?: number }): Promise<TabState>;
   dialog(params: OwnedTab & { accept?: boolean; text?: string }): Promise<Outcome>;

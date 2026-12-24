@@ -51,8 +51,11 @@ async function guard(dir, files, temp) {
 }
 
 export class Chrome {
-  constructor({ dir, executablePath, headless = true, args = [], disconnected }) {
+  constructor({ dir, executablePath, headless = true, args = [], scripts = false, disconnected }) {
     this.dir = dir;
+    this.scripts = scripts;
+    this.address = null;
+    this.downloads = null;
     this.headless = headless;
     this.args = args;
     this.executablePath = executablePath;
@@ -89,7 +92,7 @@ export class Chrome {
       const own = await chromium.launchPersistentContext(path.join(temp, 'profile'), {
         headless: this.headless,
         artifactsDir: files,
-        args: [`${OWNED}=${files}`, ...this.args],
+        args: [`${OWNED}=${files}`, ...(this.scripts ? ['--remote-debugging-port=0'] : []), ...this.args],
         ...(process.platform === 'linux' ? { env: { ...process.env, TMPDIR: temp } } : {}),
         handleSIGINT: false,
         handleSIGTERM: false,
@@ -100,6 +103,10 @@ export class Chrome {
       guarded.sockets(await fs.promises.readlink(path.join(temp, 'profile', 'SingletonSocket')).catch(() => ''));
       // Closing its only window can end a visible Chrome.
       if (this.headless) await own.pages()[0]?.close();
+      if (this.scripts) {
+        const [port, route] = (await fs.promises.readFile(path.join(temp, 'profile', 'DevToolsActivePort'), 'utf8')).split('\n');
+        this.address = `ws://127.0.0.1:${port}${route}`;
+      }
       if (starting.closed) throw new Error('Chrome was closed while it was starting');
       if (!browser.isConnected()) throw new Error('Chrome stopped while it was starting');
     } catch (error) {
@@ -110,6 +117,7 @@ export class Chrome {
       throw error;
     }
     this.browser = browser;
+    this.downloads = files;
     this.release = guarded.release;
     browser.on('disconnected', () => {
       fs.rmSync(files, { recursive: true, force: true });

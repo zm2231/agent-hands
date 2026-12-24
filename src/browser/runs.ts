@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { basename, dirname, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { discardResult, readStored, storedResult } from "./artifacts.js";
 import { fillStep, prepareSteps, renderRuns, runSteps, type Fields, type FieldTypes, type Perform, type Step, type StepResult, type StepRun } from "./batch.js";
@@ -10,7 +11,7 @@ const MAX_STEPS = 200;
 const MAX_CASES = 50;
 const KEPT_RUNS = 30;
 const ANSWER_MS = 90_000;
-const STORED = ["text", "links", "console", "value", "html", "network", "raw"];
+const STORED = ["text", "links", "console", "value", "html", "network", "raw", "output"];
 const PAGE_AFTER_FAILURE = { response_length: "short" };
 
 type Work = (refId: string, perform: Perform, opened?: StepResult) => Promise<void>;
@@ -21,7 +22,7 @@ export interface TabHost {
   hold(at: { refId?: string; browser?: string; url?: string; ownTab?: boolean }, work: Work, signal: AbortSignal): Promise<void>;
   close(refId: string): Promise<unknown>;
 }
-export interface Start { workflow: Workflow; given: Record<string, unknown>; refId?: string; browser?: string; until?: string; allowSubmits: boolean; saveTo?: string; ownTab?: boolean }
+export interface Start { workflow: Workflow; given: Record<string, unknown>; refId?: string; browser?: string; until?: string; allowSubmits: boolean; saveTo?: string; ownTab?: boolean; args?: string[]; cwd?: string; env?: Record<string, string> }
 type State = "running" | "paused" | "failed" | "done";
 
 const TOOL_WORDS: Words = {
@@ -53,6 +54,11 @@ function valuesFor(workflow: Workflow, given: Record<string, unknown>): Map<stri
   }
   if (missing.length > 0) throw new Error(`${workflow.name} needs ${missing.join(", ")} in inputs.`);
   return values;
+}
+
+function lineOf(until: string): number {
+  if (!/^[1-9]\d*$/.test(until)) throw new Error("For a script, until is the number of a line to stop before.");
+  return Number(until);
 }
 
 export function triedIn(steps: Step[], before: Step[], tried: Set<number>): { tried: Set<number>; unsure: boolean } {
@@ -90,16 +96,24 @@ class Run {
     this.go();
   }
 
-  private prepare(workflow: Workflow): Step[] {
-    const { refId, browser } = this.start;
-    const steps = refId !== undefined && workflow.steps[0] && isOpening(workflow.steps[0]) ? [{ ...workflow.steps[0], action: "navigate" }, ...workflow.steps.slice(1)] : workflow.steps;
+  private prepare(workflow: Workflow, { refId, browser, args, cwd, env, until } = this.start): Step[] {
+    const written = workflow.steps.map((step) => step?.action !== "script" ? step : {
+      ...step,
+      ...(typeof step.file === "string" ? { file: resolve(workflow.file ? dirname(workflow.file) : cwd ?? process.cwd(), step.file) } : {}),
+      submits: step.submits ?? workflow.file !== undefined,
+      ...(workflow.script ? { ...(args ? { args } : {}), ...(until === undefined ? {} : { until_line: lineOf(until) }) } : {}),
+    });
+    const steps = refId !== undefined && written[0] && isOpening(written[0]) ? [{ ...written[0], action: "navigate" }, ...written.slice(1)] : written;
     const prepared = prepareSteps(steps, refId !== undefined, this.host.checkerFor(refId, browser), { max: MAX_STEPS, inputs: workflow.inputs.map(({ name }) => name), types: this.types });
-    for (const { as } of prepared) if (as) this.named.add(as);
+    for (const { as, action, fields } of prepared) {
+      if (as) this.named.add(as);
+      if (action === "script") Object.assign(fields, { cwd, env });
+    }
     return prepared;
   }
 
   private untilIndex(steps = this.steps, until = this.start.until): number {
-    if (until === undefined) return steps.length;
+    if (until === undefined || this.start.workflow.script) return steps.length;
     const index = /^\d+$/.test(until) ? Number(until) - 1 : steps.findIndex(({ as }) => as === until);
     if (index < 0 || index >= steps.length) throw new Error(`until is the number of a step, 1 to ${steps.length}, or the name a step has in "as".`);
     return index;
@@ -129,7 +143,7 @@ class Run {
         }
         return true;
       };
-      this.next = await runSteps(this.steps, perform, runs, { continueOnError: false, signal, opened, values: this.values, types: this.types, from: this.next, pauseBefore });
+      this.next = await runSteps(this.steps, perform, runs, { continueOnError: false, signal, opened: opens ? opened : undefined, values: this.values, types: this.types, from: this.next, pauseBefore });
       const failed = runs.at(-1)?.failed === true;
       this.note(...runs);
       if (this.next >= this.steps.length) this.state = "done";
@@ -156,7 +170,7 @@ class Run {
     if (opens && this.steps[0].submits) this.tried.add(0);
     this.finished = (async () => {
       const url = opens ? String(fillStep(this.steps[0].fields, this.values, this.types).url) : undefined;
-      await this.host.hold(opens ? { browser: this.start.browser, url, ownTab: this.start.ownTab } : { refId: this.refId }, work, signal);
+      await this.host.hold(opens || this.refId === undefined ? { browser: this.start.browser, url, ownTab: this.start.ownTab } : { refId: this.refId }, work, signal);
       if (this.state === "running") {
         this.state = "paused";
         this.why = `before step ${this.next + 1}, as asked`;
@@ -219,7 +233,7 @@ class Run {
     const before = this.start;
     const { file } = before.workflow;
     const start = { ...before, ...(file ? { workflow: loadWorkflow(file) } : {}), until: options.until, allowSubmits: options.allowSubmits ?? before.allowSubmits };
-    const steps = file ? this.prepare(start.workflow) : this.steps;
+    const steps = file ? this.prepare(start.workflow, start) : this.steps;
     const same = (step: Step, other?: Step) => isDeepStrictEqual(step, other);
     const from = options.from === undefined ? this.next : options.from - 1;
     if (from < 0 || from >= steps.length) throw new Error(`from is the number of a step, 1 to ${steps.length}.`);
@@ -244,6 +258,7 @@ class Run {
 
   private describe(step: Step): string {
     const element = describeElement(step.fields);
+    if (step.action === "script") return `script ${basename(String(step.fields.file))}`;
     return element ? `${step.action} ${this.hidden(element)}` : step.action;
   }
 

@@ -71,7 +71,7 @@ export const COMMANDS: Record<string, CommandSpec> = {
 
   wait: { usage: `wait <ms|@ref|selector> | --text <text> | --url <part or pattern> | --load <state> | --fn <javascript> [--timeout <ms>]`, about: "Wait for a time, an element, text, an address or a condition", group: WAIT, max: 1, flags: { "--url": "value", "--load": "value", "--fn": "value", "--text": "value", "--timeout": "value" }, short: { "-u": "--url", "-l": "--load", "-f": "--fn", "-t": "--text" }, more: "All but a time fail after 30 seconds, or sooner with --timeout.\nStates for --load: load, domcontentloaded, networkidle" },
 
-  run: { usage: "run <name|file.json> [--<input> <value>...] [--until <step>] [--allow-submits]", about: "Run a saved workflow, and stop at the first step that fails", group: FLOWS, max: 1, more: `A workflow is a file in the project's .agent-hands/workflows, such as sign-in.json:
+  run: { usage: "run <name|file.json|script> [--<input> <value>...] [--until <step>] [--allow-submits] [-- <script arguments>]", about: "Run a saved workflow, or a Playwright script or test, in the open page", group: FLOWS, max: 1, more: `A workflow is a file in the project's .agent-hands/workflows, such as sign-in.json:
   {"name": "sign-in", "inputs": ["email", {"name": "password", "secret": true}], "steps": [
     {"action": "open", "url": "http://localhost:3000/login"},
     {"action": "type", "label": "Email", "text": "%{email}"},
@@ -81,7 +81,7 @@ export const COMMANDS: Record<string, CommandSpec> = {
     {"action": "text", "selector": "#name", "as": "who"}
   ]}
 The agent-hands browser tool saves and runs the same files, and its steps are that tool's actions.
-Actions: open, navigate, click, type, press_key, select, hover, drag, upload, scroll, wait, dialog, text, find, evaluate, screenshot, resize.
+Actions: open, navigate, click, type, press_key, select, hover, drag, upload, scroll, wait, dialog, text, find, evaluate, screenshot, resize, script.
 Name an element with role and name, label, test_id or selector. "as" keeps a result for %{who} in later steps.
 
 --<input> <value>    a value for the workflow; --input <name>=<value> when the name is also an option here
@@ -93,6 +93,15 @@ run --from <step>    go on from this step
 run --stop           stop the run after its current step
 run                  wait for the run and show what happened since
 --run <id>           another run than the session's last
+
+A script is a .mjs, .js, .ts or .py file, or one of the project's own Playwright tests:
+  z-agent-browser run check.mjs -- --size 390
+  z-agent-browser run tests/checkout.spec.ts --until 24
+It gets page, context, browser and request from this session, logins included. A script that launches
+its own browser gets this session instead, so it runs unchanged and the page stays open afterwards.
+--until <line> stops before that line. Start the app first: a server started by the test's config ends with it.
+As a workflow step: {"action": "script", "file": "check.mjs", "args": ["%{size}"], "as": "found"}, with
+the file relative to the workflow. It counts as submitting unless the step says "submits": false.
 
 A run goes on if this command is ended. It exits with 0 when the workflow is done or stopped where asked, and 1 otherwise.` },
   workflows: { usage: "workflows", about: "List the project's saved workflows and their inputs", group: FLOWS },

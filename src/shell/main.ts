@@ -26,9 +26,11 @@ async function run({ session, launch, command }: Request): Promise<Answer> {
 
 function withFiles(command: Command): Command {
   const { workflow, cases } = command as { workflow?: string; cases?: string };
+  const loaded = workflow === undefined ? undefined : loadWorkflow(workflow);
+  if (command.args !== undefined && !loaded?.script) throw new Error("Only a script takes arguments after --. Give a workflow its inputs as --<input> <value>.");
   return {
     ...command,
-    ...(workflow !== undefined ? { workflow: loadWorkflow(workflow).file } : {}),
+    ...(loaded ? { workflow: loaded.file, cwd: process.cwd(), ...(loaded.steps.some(({ action }) => action === "script") ? { env: process.env } : {}) } : {}),
     ...(cases !== undefined ? { cases: casesIn(cases) } : {}),
   };
 }
