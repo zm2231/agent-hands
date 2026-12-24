@@ -58,11 +58,10 @@ export class FrontApp {
     this.restoring = true;
     try {
       for (let check = 0; check < RAISE_CHECKS; check++) {
-        const last = this.last;
-        if (!last || Date.now() - last.at > LEFT_WITHIN_MS) return;
+        if (!this.last || Date.now() - this.last.at > LEFT_WITHIN_MS) return;
         const chromeInFront = await this.see(os);
         if (Date.now() >= this.lookUntil) return;
-        if (chromeInFront) return await os.activate(last.app).catch(() => {});
+        if (chromeInFront) return await os.activate(this.last.app).catch(() => {});
         await pause(CHECK_EVERY_MS, undefined, { ref: false });
       }
     } finally {
