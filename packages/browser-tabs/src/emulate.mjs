@@ -48,9 +48,11 @@ export async function actAs(session, device) {
 }
 
 export async function actAsItself(session) {
-  await session.send('Emulation.setUserAgentOverride', { userAgent: '' });
-  await session.send('Emulation.setTouchEmulationEnabled', { enabled: false });
-  await session.send('Emulation.clearDeviceMetricsOverride');
+  await Promise.all([
+    session.send('Emulation.setUserAgentOverride', { userAgent: '' }),
+    session.send('Emulation.setTouchEmulationEnabled', { enabled: false }),
+    session.send('Emulation.clearDeviceMetricsOverride'),
+  ]);
 }
 
 // Chrome turns a tap into a click after the tap is answered, up to 300 ms later on a page with no viewport tag.

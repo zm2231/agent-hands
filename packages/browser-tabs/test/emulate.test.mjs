@@ -45,6 +45,9 @@ test('a tab acts as a phone, on a slow network and processor, and as itself agai
   await run(`document.body.insertAdjacentHTML('beforeend', '<div style="width: 100px; height: 60px; overflow: hidden"><button id=wide style="width: 900px; height: 50px" onclick="seen.push(this.id)">Wide</button></div>') ?? 0`);
   await tabs.act({ ...at, kind: 'click', selector: '#wide' });
   assert.equal(await run('seen.at(-1)'), 'wide');
+  await run(`document.body.insertAdjacentHTML('beforeend', '<div style="position: relative; width: 300px; height: 200px"><button id=thin style="width: 300px; height: 200px" onclick="seen.push(this.id)">Thin</button><i style="position: absolute; inset: 0 0 103px 0; background: red"></i><i style="position: absolute; inset: 103px 0 0 0; background: red"></i></div>') ?? 0`);
+  await tabs.act({ ...at, kind: 'click', selector: '#thin' });
+  assert.equal(await run('seen.at(-1)'), 'thin');
   const big = await tabs.screenshot(at);
   assert.deepEqual([big.width, big.height, (await run(FACTS)).ratio], [1179, 1977, 3]);
   const { opened } = await tabs.act({ ...at, kind: 'click', selector: '#pop' });
@@ -78,4 +81,36 @@ test('a tab acts as a phone, on a slow network and processor, and as itself agai
   await assert.rejects(tabs.emulate({ ...at, device: 'iPhone 99' }), /no device called "iPhone 99".*iPhone 17/s);
   await assert.rejects(tabs.emulate({ ...at, network: '5g' }), /slow 4g/);
   await assert.rejects(tabs.emulate(at), /give a device/);
+});
+
+test('a reset that fails in part still ends the rest, and can be tried again', async () => {
+  const sent = [];
+  let broken = true;
+  const session = { send: async (method, params) => {
+    sent.push([method, params]);
+    if (broken && method === 'Emulation.setTouchEmulationEnabled') throw new Error('not now');
+  } };
+  const tabs = new Tabs({ chrome: {}, output: {} });
+  const tab = { session, page: { viewportSize: () => null }, emulated: { device: { name: 'iPhone 15' }, altered: true, size: null } };
+  const none = { device: null, network: null, cpu: 1 };
+  await assert.rejects(tabs.pretend(tab, none), /not now/);
+  const names = () => sent.map(([method]) => method);
+  for (const method of ['Emulation.clearDeviceMetricsOverride', 'Network.emulateNetworkConditions', 'Emulation.setCPUThrottlingRate']) assert.ok(names().includes(method), method);
+  sent.length = 0;
+  broken = false;
+  await tabs.pretend(tab, none);
+  assert.ok(names().includes('Emulation.setTouchEmulationEnabled'));
+  assert.equal(tab.emulated.altered, false);
+});
+
+test('a pop-up that did not take the settings gets them again before its first action', async () => {
+  const tabs = new Tabs({ chrome: {}, output: {} });
+  const sent = [];
+  const tab = { session: { send: async method => { sent.push(method); } }, page: { viewportSize: () => null }, emulated: { cpu: 4 }, following: Promise.reject(new Error('too early')) };
+  await tabs.followed(tab);
+  assert.deepEqual(sent, ['Emulation.setCPUThrottlingRate']);
+  assert.equal(tab.following, null);
+  Object.assign(tab, { session: { send: async () => { throw new Error('still broken'); } }, following: Promise.reject(new Error('too early')) });
+  await assert.rejects(tabs.followed(tab), /still broken/);
+  await assert.rejects(tabs.followed(tab), /still broken/);
 });

@@ -202,20 +202,27 @@ function isFunctionText(source) {
 // An expression as a function Playwright can run, calling it when it is itself
 // a function. Null when the source is a script of several statements.
 function reachable(element) {
+  const goal = element.closest('button, a, [role=button], [role=link]') ?? element;
   const box = element.getBoundingClientRect();
-  const within = [0.5, 0.25, 0.75, 0.1, 0.9];
-  const view = { left: Math.max(box.left, 0), top: Math.max(box.top, 0), right: Math.min(box.right, innerWidth), bottom: Math.min(box.bottom, innerHeight) };
-  const root = element.getRootNode();
-  for (const down of within) {
-    for (const across of within) {
-      for (const area of [box, view]) {
-        const [x, y] = [area.left + (area.right - area.left) * across, area.top + (area.bottom - area.top) * down];
-        const hit = root.elementFromPoint(x, y);
-        if (hit && (hit === element || element.contains(hit))) return { x: (x - box.left) / box.width, y: (y - box.top) / box.height };
+  const shown = ({ left, top, right, bottom }) => ({ left: Math.max(left, 0), top: Math.max(top, 0), right: Math.min(right, innerWidth), bottom: Math.min(bottom, innerHeight) });
+  const areas = [...element.getClientRects()].map(shown).filter(({ left, top, right, bottom }) => right > left && bottom > top);
+  const hits = (x, y) => {
+    let hit = document.elementFromPoint(x, y);
+    while (hit?.shadowRoot?.elementFromPoint(x, y) && hit.shadowRoot.elementFromPoint(x, y) !== hit) hit = hit.shadowRoot.elementFromPoint(x, y);
+    while (hit && hit !== goal) hit = hit.assignedSlot ?? hit.parentNode ?? hit.host;
+    return hit === goal;
+  };
+  for (const steps of [2, 4, 16, 64]) {
+    for (const { left, top, right, bottom } of areas) {
+      for (let down = 1; down < steps; down++) {
+        for (let across = 1; across < steps; across++) {
+          const [x, y] = [left + (right - left) * across / steps, top + (bottom - top) * down / steps];
+          if (hits(x, y)) return { x: (x - box.left) / box.width, y: (y - box.top) / box.height };
+        }
       }
     }
   }
-  return { x: 0.5, y: 0.5 };
+  return null;
 }
 
 const plainNone = value => value === null || String(value).toLowerCase() === 'none';
@@ -302,7 +309,7 @@ export class Tabs {
     this.drop(tab);
     tab.requests.stop();
     tab.downloads.stop();
-    if (tab.emulated) await within(this.pretend(tab, { device: null, network: null, cpu: 1 }), BLOCKED_MS, 'still resetting').catch(() => {});
+    if (tab.emulated) await within(this.pretend(tab, { device: null, network: null, cpu: 1 }), BLOCKED_MS, 'the page did not answer');
   }
 
   adopt(owner, page, attaching) {
@@ -336,7 +343,7 @@ export class Tabs {
       const opened = this.adopt(owner, popup, page.context().newCDPSession(popup));
       tab.opened.push(opened);
       if (!tab.emulated) return;
-      opened.following = opened.attached.then(() => this.pretend(opened, tab.emulated)).finally(() => { opened.following = null; });
+      opened.following = opened.attached.then(() => this.pretend(opened, tab.emulated)).then(() => { opened.following = null; });
       opened.following.catch(() => {});
     });
     this.tabs.set(tab.id, tab);
@@ -530,7 +537,7 @@ export class Tabs {
     let opened;
     const dialog = new Promise(resolve => { opened = () => { if (tab.dialog) resolve(); }; });
     tab.page.on('dialog', opened);
-    const work = tab.following ? tab.following.then(run) : run();
+    const work = tab.following ? this.followed(tab).then(run) : run();
     try {
       await Promise.race([within(work, ms, 'the page did not respond in time; it may still be loading. Wait, or navigate somewhere else'), dialog]);
     } finally {
@@ -1150,7 +1157,7 @@ export class Tabs {
     await where.click({ ...left(), trial: true });
     const part = await where.evaluate(reachable, undefined, left());
     const box = await where.boundingBox(left());
-    if (!box) throw failure('action_failed', 'the element is not visible, so it cannot be tapped');
+    if (!box || !part) throw failure('action_failed', 'no part of the element can be tapped: it is hidden, or something covers it');
     await tap(tab.session, { x: box.x + box.width * part.x, y: box.y + box.height * part.y });
   }
 
@@ -1258,6 +1265,11 @@ export class Tabs {
     return { ...await this.describe(tab), ...(device ? { device: device.name, viewport: device.viewport } : {}), ...(network ? { network: network.name } : {}), ...(cpu > 1 ? { cpu } : {}) };
   }
 
+  async followed(tab) {
+    await tab.following.catch(() => this.pretend(tab, tab.emulated));
+    tab.following = null;
+  }
+
   async pretend(tab, { device, network, cpu }) {
     const had = tab.emulated ?? { size: tab.page.viewportSize() };
     tab.emulated = { ...had, ...(device === undefined ? {} : { device }), ...(network === undefined ? {} : { network }), ...(cpu === undefined ? {} : { cpu }) };
@@ -1265,13 +1277,20 @@ export class Tabs {
       tab.emulated.altered = true;
       if (had.size) await tab.page.setViewportSize(device.viewport);
       await actAs(tab.session, device);
-    } else if (device === null && had.altered) {
-      await actAsItself(tab.session);
-      if (had.size) await tab.page.setViewportSize(had.size);
-      tab.emulated.altered = false;
     }
-    if (network !== undefined) await slowNetwork(tab.session, network);
-    if (cpu !== undefined) await slowCpu(tab.session, cpu);
+    const others = await Promise.allSettled([
+      device === null && had.altered && this.asItself(tab, had.size),
+      network !== undefined && slowNetwork(tab.session, network),
+      cpu !== undefined && slowCpu(tab.session, cpu),
+    ]);
+    const failed = others.find(({ status }) => status === 'rejected');
+    if (failed) throw failed.reason;
+  }
+
+  async asItself(tab, size) {
+    await actAsItself(tab.session);
+    if (size) await tab.page.setViewportSize(size);
+    tab.emulated.altered = false;
   }
 
   async list({ owner }) {
