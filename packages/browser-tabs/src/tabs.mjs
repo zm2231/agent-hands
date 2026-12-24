@@ -751,19 +751,21 @@ export class Tabs {
   async evaluate(params) {
     const tab = this.tab(params);
     const limit = this.limit(params);
-    const { expression, ref } = params;
+    const { expression, ref, selector } = params;
     if (typeof expression !== 'string' || !expression.trim()) throw failure('invalid', 'expression is required: JavaScript to run in the page');
     if (tab.dialog) throw failure('dialog_open', 'a dialog is open; answer it with the dialog action first');
     const timeout = Math.min(Math.max(Number(params.timeoutMs) || MAX_WAIT_MS, 1), MAX_WAIT_MS);
     const call = asFunction(expression);
-    if (ref && !call) throw failure('invalid', 'with a ref, give one function or expression, such as element => element.value');
+    if ((ref || selector) && !call) throw failure('invalid', 'with an element, give one function or expression, such as element => element.value');
     let body;
     let work;
     try {
       await this.guarded(tab, async () => {
         await this.present(tab, ref);
         await this.stoppable(tab);
-        work = ref ? this.locate(tab, ref).evaluate(call) : call ? tab.page.evaluate(call) : this.script(tab, expression);
+        const element = this.root(tab, params);
+        await element?.waitFor({ state: 'attached', timeout: Math.min(timeout, ACTION_TIMEOUT_MS) });
+        work = element ? element.evaluate(call) : call ? tab.page.evaluate(call) : this.script(tab, expression);
         body = (params.json ? json : shown)(await within(work, timeout, `the expression did not finish within ${timeout} ms; what it started may still be running in the page`));
       }, timeout + RESPOND_MS);
     } catch (error) {
@@ -795,23 +797,23 @@ export class Tabs {
 
   async scroll(params) {
     const tab = this.tab(params);
-    const { to, ref } = params;
+    const { to, ref, selector } = params;
     const by = params.by ?? undefined;
     if (to !== undefined && to !== null && to !== '' && to !== 'top' && to !== 'bottom') throw failure('invalid', 'to must be top or bottom');
     const target = to || by !== undefined;
     if (to && by !== undefined) throw failure('invalid', 'give to or by, not both');
     if (by !== undefined && !(Number.isFinite(by) && by !== 0)) throw failure('invalid', 'by must be a non-zero number of CSS pixels, negative for up');
-    if (!target && !ref) throw failure('invalid', 'scroll needs to (top or bottom), by (pixels, negative for up) or a ref to bring into view');
+    if (!target && !ref && !selector) throw failure('invalid', 'scroll needs to (top or bottom), by (pixels, negative for up) or an element to bring into view');
     if (tab.dialog) throw failure('dialog_open', 'a dialog is open; answer it with the dialog action first');
     let result;
     try {
       await this.guarded(tab, async () => {
         await this.present(tab, ref);
+        const element = this.root(tab, params);
         if (target) {
-          result = await (ref ? this.locate(tab, ref) : tab.page.locator('html')).evaluate(scrollIn, { to: to || undefined, by, self: Boolean(ref) });
+          result = await (element ?? tab.page.locator('html')).evaluate(scrollIn, { to: to || undefined, by, self: Boolean(element) }, { timeout: ACTION_TIMEOUT_MS });
           return;
         }
-        const element = this.locate(tab, ref);
         const before = await element.boundingBox({ timeout: ACTION_TIMEOUT_MS });
         await element.scrollIntoViewIfNeeded({ timeout: ACTION_TIMEOUT_MS });
         const after = await element.boundingBox({ timeout: ACTION_TIMEOUT_MS });
@@ -1023,7 +1025,8 @@ export class Tabs {
         const [sought, value] = ['text', 'ref', 'selector', 'expression', 'url'].map(name => [name, params[name]]).find(([, given]) => given) ?? ['network', 'idle'];
         const same = { text: () => tab.page.getByText(value), selector: () => tab.page.locator(value), ref: () => this.locate(tab, value) }[sought];
         const hidden = same && !tab.gone && !tab.dialog && await within(same().count(), RESPOND_MS, 'busy').then(count => count > 0, () => false);
-        throw failure('timeout', `waited ${timeout} ms for ${sought} ${clipText(JSON.stringify(value), MESSAGE_BYTES)}, ${hidden ? 'which is on the page but hidden' : 'which did not come'}`);
+        const what = String(value).startsWith('internal:') ? String(same()) : `${sought} ${JSON.stringify(value)}`;
+        throw failure('timeout', `waited ${timeout} ms for ${clipText(what, MESSAGE_BYTES)}, ${hidden ? 'which is on the page but hidden' : 'which did not come'}`);
       }
       throw this.explain(tab, error);
     } finally {

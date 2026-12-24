@@ -169,8 +169,8 @@ export class PageActions {
     return this.landed(outcome, done);
   }
 
-  private async evaluated(at: { owner: string; tab: string }, expression: string, ref?: string, timeoutMs?: number): Promise<{ state: TabState; value: string }> {
-    const { result, ...state } = await this.tabs.evaluate({ ...at, limit: WHOLE_RESULT_BYTES, expression, ref, timeoutMs });
+  private async evaluated(at: { owner: string; tab: string }, expression: string, part: { ref?: string; selector?: string } = {}, timeoutMs?: number): Promise<{ state: TabState; value: string }> {
+    const { result, ...state } = await this.tabs.evaluate({ ...at, limit: WHOLE_RESULT_BYTES, expression, ...part, timeoutMs });
     if (result === undefined) throw blockedBy(state, "the script did not finish");
     return { state, value: result };
   }
@@ -207,7 +207,7 @@ export class PageActions {
       case "upload":
         return this.act({ tab, kind: "upload", ...part, files: fields.files as string[] }, `Set files on ${named(fields)}`);
       case "scroll": {
-        const { tab: _, url, title, dialog, ...result } = await this.tabs.scroll({ ...at, ref: part.ref, to: fields.to as "top" | "bottom" | undefined, by: fields.by as number | undefined });
+        const { tab: _, url, title, dialog, ...result } = await this.tabs.scroll({ ...at, ...part, to: fields.to as "top" | "bottom" | undefined, by: fields.by as number | undefined });
         return this.answer({ tab, url, title, dialog }, result);
       }
       case "navigate": {
@@ -255,7 +255,7 @@ export class PageActions {
         return this.answer(state, { entries, ...(dropped ? { dropped } : {}), ...await storedResult("console", body) });
       }
       case "evaluate": {
-        const { value } = await this.evaluated(at, String(fields.expression ?? ""), part.ref, fields.timeout_ms as number | undefined);
+        const { value } = await this.evaluated(at, String(fields.expression ?? ""), part, fields.timeout_ms as number | undefined);
         return { ref_id: refId, ...await storedResult("value", value) };
       }
       case "html": {
@@ -264,11 +264,11 @@ export class PageActions {
             const element = page.locator(part.selector!).first();
             return await element.count() === 0 ? "" : await element.evaluate((found) => found.outerHTML);
           });
-          if (value === "") throw new Error(`nothing on the page matches ${named(fields)}`);
+          if (value === "") throw new Error(`nothing on the page matches ${fields.selector ? JSON.stringify(named(fields)) : named(fields)}`);
           if (value === undefined) throw blockedBy(state as TabState, "the page cannot be read");
           return { ref_id: refId, ...await storedResult("html", value) };
         }
-        const { value } = await this.evaluated(at, part.ref ? "element => element.outerHTML" : "document.documentElement.outerHTML", part.ref);
+        const { value } = await this.evaluated(at, part.ref ? "element => element.outerHTML" : "document.documentElement.outerHTML", part);
         return { ref_id: refId, ...await storedResult("html", value) };
       }
       case "network": {

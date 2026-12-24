@@ -14,7 +14,7 @@ import { sanitizeError } from "../kernel/sanitize.js";
 import { validateArgs } from "../kernel/validate.js";
 import { checkName, HEADLESS_HINT, HeadlessBrowsers, parseHeadlessRef } from "./headless.js";
 import { helpAction } from "./help.js";
-import { checkNaming, NAMING } from "./naming.js";
+import { checkNaming, checkWait, NAMING } from "./naming.js";
 import { parseKey } from "./keys.js";
 import { UserChrome } from "./user-chrome.js";
 
@@ -35,13 +35,13 @@ const TAB_FIELDS: Record<string, Set<string>> = {
   select: new Set(["ref_id", ...ELEMENT, "values", "observe"]),
   drag: new Set(["ref_id", ...ELEMENT, "target", "observe"]),
   upload: new Set(["ref_id", ...ELEMENT, "files", "observe"]),
-  scroll: new Set(["ref_id", "ref", "to", "by"]),
+  scroll: new Set(["ref_id", ...ELEMENT, "to", "by"]),
   wait: new Set(["ref_id", ...ELEMENT, "text", "url", "expression", "ms", "timeout_ms"]),
   dialog: new Set(["ref_id", "accept", "text", "observe"]),
   resize: new Set(["ref_id", "width", "height"]),
   screenshot: new Set(["ref_id", ...ELEMENT, "full_page"]),
   navigate: new Set(["ref_id", "url", "observe"]),
-  evaluate: new Set(["ref_id", "ref", "expression", "timeout_ms"]),
+  evaluate: new Set(["ref_id", ...ELEMENT, "expression", "timeout_ms"]),
   console: new Set(["ref_id", "errors", "clear"]),
   network: new Set(["ref_id"]),
   load_all: new Set(["ref_id", "selector", ...NAMING, "interval_ms", "observe"]),
@@ -219,6 +219,7 @@ function validateAction(args: Record<string, unknown>, inHeadless: boolean): { a
     throw new Error(`unknown ${action} field(s): ${unknown.join(", ")}. ${instead}${action} takes ${taken.join(", ") || "no fields"}.`);
   }
   checkNaming(fields);
+  if (action === "wait") checkWait(fields);
   return { action, fields };
 }
 

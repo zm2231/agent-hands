@@ -184,6 +184,11 @@ describe.each(["headless", "extension", "debug port"])("the same actions in a %s
     await act("drag", { selector: "#from", target: "#to" });
     expect(await out()).toBe("dropped");
     for (const found of [act("html", { role: "button", name: "greet", exact: true }), act("click", { role: "button", name: "Nope" })]) await expect(found).rejects.toThrow(/button (?:"greet"|.*Nope)|'button'.*Nope/);
+    expect((await json("evaluate", { role: "button", name: "Greet", expression: "button => button.id" })).value).toBe("greet");
+    await act("evaluate", { expression: "document.querySelector('#to').scrollIntoView(); scrollBy(0, 2000)" });
+    expect(await json("scroll", { role: "button", name: "Greet" })).toMatchObject({ moved: true, inView: true });
+    await expect(act("wait", { role: "button", name: "Nope", timeout_ms: 200 })).rejects.toThrow(/for getByRole\('button'.*Nope/);
+    await expect(act("wait", { role: "button", name: "Greet", text: "Shop" })).rejects.toThrow("one thing at a time, not role and text");
     await expect(act("click", { ref: "e1", label: "Name" })).rejects.toThrow("one way, not by ref and label");
     await expect(act("click", { name: "Greet" })).rejects.toThrow("name goes with role");
   });

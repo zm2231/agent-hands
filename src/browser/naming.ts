@@ -2,14 +2,20 @@ type Fields = Record<string, unknown>;
 
 export const NAMING = ["role", "name", "label", "test_id", "exact"];
 
+const WAYS = ["ref", "selector", "role", "label", "test_id"];
 const REF = /^(?:f\d+)?e\d+$/;
 const quoted = (value: unknown) => JSON.stringify(String(value));
 
 export function checkNaming(fields: Fields): void {
-  const ways = ["ref", "selector", "role", "label", "test_id"].filter((way) => fields[way] !== undefined);
+  const ways = WAYS.filter((way) => fields[way] !== undefined);
   if (ways.length > 1) throw new Error(`Name the element one way, not by ${ways.join(" and ")}.`);
   if (fields.name !== undefined && fields.role === undefined) throw new Error('name goes with role, such as "role":"button","name":"Save".');
   if (fields.exact !== undefined && fields.name === undefined && fields.label === undefined) throw new Error("exact goes with name or label.");
+}
+
+export function checkWait(fields: Fields): void {
+  const given = [...WAYS, "text", "url", "expression", "ms"].filter((way) => fields[way] !== undefined);
+  if (given.length > 1) throw new Error(`Wait for one thing at a time, not ${given.join(" and ")}. Use one wait after another.`);
 }
 
 /** Turns role, label or test_id into the selector Playwright's getByRole, getByLabel and getByTestId build. */
