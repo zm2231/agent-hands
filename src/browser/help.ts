@@ -32,6 +32,7 @@ export function helpAction(): Record<string, unknown> {
       read_result: { handle: "uuid", offset: "int?" },
       discard_result: { handle: "uuid" },
       close: { ref_id: "string" },
+      workflows: {},
       stop: { ref_id: "string? to let go of one tab, which stays open" },
     },
     elements: "A line with [ref=e12] is an element; pass ref \"e12\", or a selector (CSS or Playwright's, such as text=Buy), or name it as the page does: role with name, label or test_id, such as \"role\":\"button\",\"name\":\"Save\". Refs last until the page changes; the other ways work again in the next run. Actions wait for the page to settle; settled false means it was still changing after 2 seconds, and opened lists tabs the page opened.",
@@ -57,6 +58,13 @@ export function helpAction(): Record<string, unknown> {
           { action: "screenshot" },
         ],
       },
+    },
+    workflows: {
+      use: "browser_batch saves steps that worked and runs them again on other values. Files are in the project's .agent-hands/workflows; the workflows action lists them. The shell runs the same ones with z-agent-browser run <name>.",
+      save: "Add save_as, inputs (values for %{name}) and secret (names to keep out of answers). Name elements by role and name, label, test_id or selector.",
+      run: { workflow: "sign-in", browser: "qa", inputs: { email: "a@b.c" }, until: "string? a step's number or as name to stop after", cases: "object[]? to run once per set of inputs" },
+      submits: "Mark a step that sends, buys, posts or deletes with \"submits\": true. The run pauses there unless allow_submits is true.",
+      go_on: "After a pause, a failure or 90 seconds the answer has a run id: {\"run\":\"...\"} waits, add \"continue\": true to go on, \"from\": n to go on from a step, or \"stop\": true.",
     },
     continuation: "Use next_lineno/next_offset for pagination. response_length: short (60 lines), medium (140), long (300).",
   };

@@ -48,8 +48,8 @@ export const COMMANDS: Record<string, CommandSpec> = {
   "mouse down": { usage: "mouse down [left|right|middle]", about: "Press a mouse button", group: ACT, max: 1 },
   "mouse up": { usage: "mouse up [left|right|middle]", about: "Release a mouse button", group: ACT, max: 1 },
   "mouse wheel": { usage: "mouse wheel [dy] [dx]", about: "Turn the wheel", group: ACT, max: 2 },
-  "dialog accept": { usage: "dialog accept [text]", about: "Accept the dialogs that open from now on", group: ACT, max: 1, more: "Until you say otherwise, dialogs are dismissed as they open. Each one is reported on the command that opened it." },
-  "dialog dismiss": { usage: "dialog dismiss", about: "Dismiss the dialogs that open from now on", group: ACT },
+  "dialog accept": { usage: "dialog accept [text]", about: "Accept the open dialog, or those that open from now on", group: ACT, max: 1, more: "Until you say otherwise, dialogs are dismissed as they open. Each one is reported on the command that opened it. Only a workflow leaves one open." },
+  "dialog dismiss": { usage: "dialog dismiss", about: "Dismiss the open dialog, or those that open from now on", group: ACT },
 
   snapshot: { usage: "snapshot [-i] [-c] [-d <levels>] [-s <@ref|selector>]", about: "Show the page as text, with a ref for each element", group: READ, flags: { "--interactive": "switch", "--compact": "switch", "--depth": "value", "--selector": "value" }, short: { "-i": "--interactive", "-c": "--compact", "-d": "--depth", "-s": "--selector" }, more: "-i, --interactive   only elements you can act on\n-c, --compact       leave out containers that have no name\n-d, --depth <n>     at most n levels\n-s, --selector      only this part of the page\n\nUse a ref as @e5: z-agent-browser click @e5. Take a new snapshot after the page changes." },
   eval: { usage: "eval <javascript>", about: "Run JavaScript in the page and print the result as JSON", group: READ, min: 1, max: MANY, more: "await works. A script may take 30 seconds." },

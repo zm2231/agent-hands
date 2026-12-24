@@ -192,6 +192,11 @@ describe.concurrent("the z-agent-browser command", { timeout: 60_000 }, () => {
     expect(await ok("run", "ask", "--until", "2")).toContain("paused after step 2");
     await ok("dialog", "accept");
     expect(await ok("get", "text", "#out")).toBe("true");
+    expect((await run("click", "text=Ask")).err).toContain("dismissed");
+    await ok("tab", "new", `${base}/form`);
+    await ok("run", "--continue");
+    expect(await ok("get", "url")).toBe(`${base}/`);
+    await ok("tab", "close", "1");
 
     write("size", { inputs: ["width"], steps: [{ action: "open", url: base }, { action: "resize", width: "%{width}", height: 700 }, { action: "evaluate", expression: "String(innerWidth)", as: "seen" }] });
     writeFileSync(join(home, "sizes.json"), JSON.stringify([{ width: 390 }, { width: "x" }, { width: 800 }]));

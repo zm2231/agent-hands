@@ -173,7 +173,7 @@ export class Sessions {
     const { owner } = session;
     if (known !== undefined && !(await tabs.list({ owner })).tabs.some(({ tab }) => tab === known)) throw new Error("The tab of this run is closed. Start the workflow again.");
     const tab = known ?? (ownTab ? (await this.openTab(session)).tab : current);
-    if (!ownTab && !known) session.tab = tab;
+    if (!ownTab) session.tab = tab;
     const pages = session.pages ??= new PageActions(tabs, owner, (id) => `${session.name}/${id}`);
     session.inWorkflow = true;
     try {
@@ -551,8 +551,10 @@ export class Sessions {
       case "workflow": return this.inWorkflow(session, tab, command as unknown as Workflow);
       case "dialog accept": case "dialog dismiss": {
         const answer = { accept: command.name === "dialog accept", text: command.text as string | undefined };
-        session.answer = answer;
-        await tabs.dialog({ ...at, ...answer }).catch((error) => { if (error.code !== "no_dialog") throw error; });
+        await tabs.dialog({ ...at, ...answer }).catch((error) => {
+          if (error.code !== "no_dialog") throw error;
+          session.answer = answer;
+        });
         return { done: true };
       }
 

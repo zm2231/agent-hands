@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { discardResult, readStored, storedResult } from "./artifacts.js";
 import { fillStep, prepareSteps, renderRuns, runSteps, type Fields, type FieldTypes, type Perform, type Step, type StepResult, type StepRun } from "./batch.js";
 import { describeElement } from "./naming.js";
@@ -162,7 +163,7 @@ class Run {
   }
 
   private mustAsk(index: number, allowed?: number): boolean {
-    return this.steps[index].submits === true && index !== allowed && (!this.start.allowSubmits || this.tried.has(index));
+    return index !== allowed && (this.tried.has(index) || this.steps[index].submits === true && !this.start.allowSubmits);
   }
 
   private askingFor(index: number): string {
@@ -210,7 +211,7 @@ class Run {
     const { file } = before.workflow;
     const start = { ...before, ...(file ? { workflow: loadWorkflow(file) } : {}), until: options.until, allowSubmits: options.allowSubmits ?? before.allowSubmits };
     const steps = file ? this.prepare(start.workflow) : this.steps;
-    const same = (step: Step, other?: Step) => JSON.stringify(step) === JSON.stringify(other);
+    const same = (step: Step, other?: Step) => isDeepStrictEqual(step, other);
     const from = options.from === undefined ? this.next : options.from - 1;
     if (from < 0 || from >= steps.length) throw new Error(`from is the number of a step, 1 to ${steps.length}.`);
     if (options.from === undefined && this.steps.slice(0, this.next).some((step, index) => !same(step, steps[index]))) throw new Error("The steps that already ran have changed in the file. Say which step to go on with in from.");
@@ -219,7 +220,7 @@ class Run {
     this.untilIndex(steps, start.until);
     if (steps.length !== this.steps.length || steps.some((step, index) => !same(step, this.steps[index]))) {
       const submitted = [...this.tried].map((index) => this.steps[index]);
-      this.tried = new Set(steps.flatMap((step, index) => step.submits && (this.tried.has(index) || submitted.some((old) => same(step, old))) ? [index] : []));
+      this.tried = new Set(steps.flatMap((step, index) => step.submits && this.tried.has(index) || submitted.some((old) => same({ ...step, submits: old.submits }, old)) ? [index] : []));
     }
     this.steps = steps;
     this.start = start;
