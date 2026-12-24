@@ -1157,14 +1157,18 @@ export class Tabs {
   }
 
   // On Linux, Chrome can leave a screenshot of a tab that is not in front waiting for a frame it never draws.
-  // Asking for another makes it draw one. That one has no clip: a clip also moves the picture being taken.
+  // A tiny screencast makes it draw. Another screenshot would too, but it moves the picture being taken, and
+  // where later clicks land on a phone page.
   async drawn(tab, shoot) {
     const shared = Boolean(tab.emulated?.device);
     let session = shared ? Promise.resolve(tab.session) : undefined;
-    const nudge = setInterval(async () => {
+    const seen = ({ sessionId }) => session.then(open => open.send('Page.screencastFrameAck', { sessionId })).catch(() => {});
+    const nudge = setTimeout(async () => {
       try {
         session ??= tab.page.context().newCDPSession(tab.page);
-        await (await session).send('Page.captureScreenshot', { format: 'jpeg', quality: 1 });
+        const open = await session;
+        open.on('Page.screencastFrame', seen);
+        await open.send('Page.startScreencast', { format: 'jpeg', quality: 1, maxWidth: 16, maxHeight: 16 });
       } catch {}
     }, REDRAW_MS);
     try {
@@ -1174,7 +1178,8 @@ export class Tabs {
       tab.picturing = done;
       return await within(shot, ACTION_TIMEOUT_MS + REDRAW_MS, 'Chrome did not finish the picture in time. Try again');
     } finally {
-      clearInterval(nudge);
+      clearTimeout(nudge);
+      if (session) session.then(async open => { open.off('Page.screencastFrame', seen); await open.send('Page.stopScreencast'); }).catch(() => {});
       if (!shared) session?.then(open => open.detach()).catch(() => {});
     }
   }
