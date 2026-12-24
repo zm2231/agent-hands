@@ -26,13 +26,19 @@ function upFrom(file, names) {
   }
 }
 
+const loading = (env, given) => ({ ...env, BROWSER_TABS_SCRIPT: JSON.stringify(given), NODE_OPTIONS: `${env.NODE_OPTIONS ?? ''} --disable-warning=DEP0205 --import=${pathToFileURL(NODE)}`.trim() });
+
+// Listing the tests loads the file, so the line stops that too. Then no test is reached
+// before the line, and the run itself stops there while it loads.
 async function testAt({ cli, named, file, line, args, cwd, env }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'script-tests-'));
   const list = path.join(dir, 'tests.json');
+  const reached = path.join(dir, 'reached');
   try {
     const said = await new Promise(resolve => {
-      execFile(process.execPath, [cli, 'test', named, '--list', '--reporter=json', ...args], { cwd, env: { ...env, PLAYWRIGHT_JSON_OUTPUT_NAME: list }, timeout: LIST_MS, maxBuffer: KEPT_CHARS * 16 }, (_, out, err) => resolve(out + err));
+      execFile(process.execPath, [cli, 'test', named, '--list', '--reporter=json', ...args], { cwd, env: { ...loading(env, { file, line, test: true, reached }), PLAYWRIGHT_JSON_OUTPUT_NAME: list }, timeout: LIST_MS, maxBuffer: KEPT_CHARS * 16 }, (_, out, err) => resolve(out + err));
     });
+    if (fs.existsSync(reached)) return undefined;
     if (!fs.existsSync(list)) throw refused(`Playwright could not list the tests in ${path.basename(file)}: ${said.trim().slice(-2000)}`);
     const { suites = [], errors = [], config } = JSON.parse(fs.readFileSync(list, 'utf8'));
     const lines = [];
@@ -115,7 +121,7 @@ export async function runScript({ page, address, file: named, args = [], untilLi
     file, args, line: untilLine, test, targetId: targetInfo.targetId, control: `http://127.0.0.1:${door.port}`,
     ...(served ? { endpoint: served.endpoint } : { relay: `ws://127.0.0.1:${door.port}` }),
   };
-  const env = { ...base, BROWSER_TABS_SCRIPT: JSON.stringify(given), ...(test ? { NODE_OPTIONS: `${base.NODE_OPTIONS ?? ''} --disable-warning=DEP0205 --import=${pathToFileURL(NODE)}`.trim() } : {}) };
+  const env = test ? loading(base, given) : { ...base, BROWSER_TABS_SCRIPT: JSON.stringify(given) };
   let output = '';
   let dropped = 0;
   const timer = setTimeout(() => end('timeout'), timeoutMs);

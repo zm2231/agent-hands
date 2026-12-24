@@ -248,6 +248,26 @@ test('a script with an enum is still checked before it runs', async () => {
   await assert.rejects(run(file, { untilLine: 4 }), /inside a comment/);
 });
 
+test('code after an enum can be stopped at', async () => {
+  write('package.json', JSON.stringify({ type: 'commonjs' }));
+  const file = write('enum2.spec.ts', "import { test } from '@playwright/test';\nenum Size { S }\ntest('a', async () => {\n  console.log('ran');\n});\n");
+  const ran = await run(file, { untilLine: 4 });
+  assert.equal(ran.ended, 'stopped');
+  assert.doesNotMatch(ran.output, /^ran$/m);
+});
+
+test('nothing after the line runs, even code outside the tests', async () => {
+  const mark = path.join(path.dirname(write('mark.txt', '')), 'sent.txt');
+  const file = write('top.spec.mjs', `import { test } from '@playwright/test';
+import { appendFileSync } from 'node:fs';
+const target = '${mark}';
+appendFileSync(target, 'sent');
+test('a', async () => {});
+`);
+  assert.equal((await run(file, { untilLine: 4 })).ended, 'stopped');
+  assert.equal(fs.existsSync(mark), false);
+});
+
 test('output over the limit says that some was dropped', async () => {
   const { output } = await run(write('plain/long.mjs', "console.log('first'); console.log('x'.repeat(1 << 20)); console.log('last');"));
   assert.match(output, /^\[the first \d+ characters were dropped[^]*last$/);

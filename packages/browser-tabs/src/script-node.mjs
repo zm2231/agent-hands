@@ -1,10 +1,10 @@
 import { createHook } from 'node:async_hooks';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import module, { createRequire, register } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { initialize, stopAt } from './script-line.mjs';
 
-const { file, args, line, control, relay, endpoint, targetId, test } = JSON.parse(process.env.BROWSER_TABS_SCRIPT);
+const { file, args, line, control, relay, endpoint, targetId, test, reached } = JSON.parse(process.env.BROWSER_TABS_SCRIPT);
 const PLAYWRIGHTS = ['@playwright/test', 'playwright', 'playwright-core'];
 const APPLIED = new Set(['viewport', 'screen', 'baseURL', 'storageState', 'extraHTTPHeaders', 'geolocation', 'permissions', 'offline', 'colorScheme', 'reducedMotion', 'acceptDownloads']);
 const USUAL = { deviceScaleFactor: 1, javaScriptEnabled: true, serviceWorkers: 'allow', locale: 'en-US' };
@@ -135,9 +135,13 @@ function redirect({ chromium }) {
   type.launchPersistentContext = function () { return start(this, ({ context }) => context); };
 }
 
-for (const copy of [...found, mine]) redirect(copy);
+if (!reached) for (const copy of [...found, mine]) redirect(copy);
 
 globalThis.__stopHere = () => {
+  if (reached) {
+    writeFileSync(reached, '');
+    process.exit();
+  }
   setInterval(() => {}, 60_000);
   fetch(`${control}/stopped`).catch(() => {});
   return new Promise(() => {});
