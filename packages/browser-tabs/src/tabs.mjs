@@ -1,5 +1,6 @@
 import { runScript } from './script.mjs';
 import { headerLines, MAX_BODY, readBody, requestLine, Requests } from './requests.mjs';
+import { DownloadLimits } from './download-limits.mjs';
 import { Downloads, facts } from './downloads.mjs';
 import { actAs, actAsItself, deviceNamed, networkNamed, sizeAs, slowCpu, slowNetwork, tap } from './emulate.mjs';
 import { randomBytes } from 'node:crypto';
@@ -119,7 +120,7 @@ function jsonOf() {
 
 class TabError extends Error {
   constructor(code, message) {
-    super(message);
+    super(clipText(message, 4 * MESSAGE_BYTES));
     this.code = code;
   }
 }
@@ -149,13 +150,13 @@ function actionFailure(error) {
   }
   if (first.includes('strict mode violation')) {
     const several = log.filter(line => /^\s+\d+\) /.test(line)).slice(0, SEVERAL_NAMED).map(line => clipText(line.trim(), MESSAGE_BYTES));
-    return failure('action_failed', [first.replace('strict mode violation: ', ''), ...several].join('\n'));
+    return failure('action_failed', [clipText(first.replace('strict mode violation: ', ''), MESSAGE_BYTES), ...several].join('\n'));
   }
   const reason = log.filter(line => BLOCKED.test(line)).pop();
-  if (!reason) return failure('action_failed', first);
+  if (!reason) return failure('action_failed', clipText(first, MESSAGE_BYTES));
   const why = reason.replace(/^[\s-]+/, '');
   const cover = /^(.+?)(?: from .+ subtree)? intercepts pointer events/.exec(why)?.[1];
-  return failure('action_failed', `${first} ${cover ? `${clipText(cover, MESSAGE_BYTES)} covers it: close that, or act on it first` : clipText(why, MESSAGE_BYTES)}`);
+  return failure('action_failed', `${clipText(first, MESSAGE_BYTES)} ${cover ? `${clipText(cover, MESSAGE_BYTES)} covers it: close that, or act on it first` : clipText(why, MESSAGE_BYTES)}`);
 }
 
 function within(work, ms, message) {
@@ -269,7 +270,8 @@ function json(value) {
 }
 
 export class Tabs {
-  constructor({ browser, output, context, prepare, answer }) {
+  constructor({ browser, output, context, prepare, answer, downloads }) {
+    this.downloadLimits = downloads;
     this.answer = answer;
     this.contextOptions = context;
     this.prepare = prepare;
@@ -280,6 +282,7 @@ export class Tabs {
     this.ending = new Map();
     this.tabs = new Map();
     this.scripted = new Set();
+    this.limits = new WeakMap();
   }
 
   async open({ owner, url }) {
@@ -307,6 +310,7 @@ export class Tabs {
     }
     const tab = this.adopt(owner, page, Promise.resolve(session));
     await tab.attached;
+    if (this.downloadLimits) await this.limited(tab);
     return url ? this.reached(tab, await this.goto(tab, url)) : this.describe(tab);
   }
 
@@ -332,7 +336,7 @@ export class Tabs {
   adopt(owner, page, attaching) {
     const known = [...this.tabs.values()].find(tab => tab.page === page);
     if (known) return known;
-    const tab = { id: `t${randomBytes(6).toString('hex')}`, owner, page, session: null, dialog: null, dialogs: 0, console: [], dropped: 0, requests: new Requests(page), downloads: new Downloads(page, () => tab.gone === 'closed' ? undefined : this.output.downloads(owner)), downloaded: 0, opened: [] };
+    const tab = { id: `t${randomBytes(6).toString('hex')}`, owner, page, session: null, dialog: null, dialogs: 0, console: [], dropped: 0, requests: new Requests(page), downloads: new Downloads(page, () => tab.gone === 'closed' ? undefined : this.output.downloads(owner), () => this.downloadLimits && this.limits.get(page.context())), downloaded: 0, opened: [] };
     page.on('dialog', dialog => {
       const reply = this.scripted.has(owner) ? undefined : this.answer?.(owner, { type: dialog.type(), message: dialog.message() });
       if (reply) (reply.accept ? dialog.accept(reply.text) : dialog.dismiss()).catch(() => {});
@@ -385,7 +389,7 @@ export class Tabs {
     };
     const pending = this.launch().then(() => {
       if (pending.closed) throw closedWhileOpening();
-      pending.creating = this.browser.browser.newContext({ viewport: { width: 1280, height: 720 }, ...this.contextOptions?.(owner) });
+      pending.creating = this.browser.browser.newContext({ viewport: { width: 1280, height: 720 }, ...this.contextOptions?.(owner), ...(this.downloadLimits === false ? { acceptDownloads: false } : {}) });
       return within(pending.creating, RESPOND_MS, 'the browser did not start a session in time; try again').catch(error => {
         this.end(owner, pending.creating);
         throw error;
@@ -856,7 +860,8 @@ export class Tabs {
         if (before.has(page) || page.isClosed() || [...this.tabs.values()].some(known => known.page === page)) continue;
         tab.opened.push(this.adopt(owner, page, context.newCDPSession(page)));
       }
-      if (this.browser.downloads) await this.keepDownloads(tab);
+      if (this.downloadLimits) await this.limits.get(context)?.apply();
+      else if (this.browser.downloads && this.downloadLimits !== false) await this.keepDownloads(tab);
       return { ...await this.outcome(tab), ran };
     } finally {
       this.scripted.delete(owner);
@@ -870,6 +875,24 @@ export class Tabs {
     const { browser } = this.browser;
     if (this.downloading?.browser !== browser) this.downloading = { browser, session: browser.newBrowserCDPSession() };
     await (await this.downloading.session).send('Browser.setDownloadBehavior', { behavior: 'allowAndName', browserContextId: targetInfo.browserContextId, downloadPath: this.browser.downloads, eventsEnabled: true });
+  }
+
+  async limited(tab) {
+    const context = tab.page.context();
+    let limits = this.limits.get(context);
+    if (!limits) {
+      limits = new DownloadLimits(this.downloadLimits, this.output.downloads(tab.owner));
+      this.limits.set(context, limits);
+      limits.ready = (async () => limits.watch(context.browser(), (await tab.session.send('Target.getTargetInfo')).targetInfo.browserContextId))();
+      context.once('close', () => limits.session?.detach().catch(() => {}));
+    }
+    try {
+      await within(limits.ready, RESPOND_MS, 'the browser did not set the download limits in time; try again');
+    } catch (error) {
+      await this.close({ owner: tab.owner, tab: tab.id }).catch(() => {});
+      this.limits.delete(context);
+      throw error;
+    }
   }
 
   async evaluate(params) {

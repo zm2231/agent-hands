@@ -69,3 +69,102 @@ test('a download that starts once its tab is being closed is not kept', () => {
   page.emit('download', { suggestedFilename: () => 'a.txt', url: () => 'http://x/a.txt' });
   assert.equal(downloads.count, 0);
 });
+
+const files = dir => fs.existsSync(dir) ? fs.readdirSync(dir, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile()).map(({ name }) => name) : [];
+const attachment = (bytes, headers) => (_, response) => { response.writeHead(200, { 'content-disposition': 'attachment; filename="data.bin"', 'content-type': 'application/octet-stream', ...headers }); response.end(Buffer.alloc(bytes, 7)); };
+
+test('a host limits what downloads may take, per file and per owner', { timeout: 60_000 }, async t => {
+  const MB = 1 << 20;
+  const closed = [];
+  const { run, another, host, url } = await open(t, {
+    '/': '<a href=/two>two</a><a href=/two target=_blank>blank</a><a href=/five>five</a><a href=/endless>endless</a>',
+    '/two': attachment(2 * MB, { 'content-length': 2 * MB }),
+    '/five': attachment(5 * MB, { 'content-length': 5 * MB }),
+    '/quick': attachment(5 * MB),
+    '/endless': (_, response) => {
+      response.writeHead(200, { 'content-disposition': 'attachment; filename="endless.bin"', 'content-type': 'application/octet-stream' });
+      const more = setInterval(() => response.write(Buffer.alloc(200 << 10)), 40);
+      response.on('close', () => { clearInterval(more); closed.push('endless'); });
+    },
+  }, { downloads: { fileBytes: 4 * MB, ownerBytes: 5 * MB } });
+  const kept = () => files(path.join(host.dir, 'out'));
+  const { snapshot } = await run('snapshot');
+  const click = async name => {
+    const { downloads } = await run('act', { kind: 'click', ref: ref(snapshot, `"${name}"`) });
+    assert.equal(downloads?.length, 1);
+    return downloads[0].state === 'running' ? (await run('downloads', { id: downloads[0].id })).downloads[0] : downloads[0];
+  };
+
+  for (const over of [await click('five'), await click('endless'), (await run('navigate', { url: `${url}/quick` })).downloads[0]]) {
+    assert.deepEqual([over.state, over.limit, over.file], ['failed', 'file', undefined]);
+    assert.match(over.error, /at most 4 MB each/);
+  }
+  assert.deepEqual(closed, ['endless']);
+  assert.deepEqual(kept(), []);
+
+  const first = await click('two');
+  assert.deepEqual([first.state, first.bytes, fs.statSync(first.file).size], ['done', 2 * MB, 2 * MB]);
+  assert.deepEqual(await click('blank').then(({ state, error }) => [state, error]), ['done', undefined]);
+  const third = await click('two');
+  assert.deepEqual([third.state, third.limit], ['failed', 'owner']);
+  assert.deepEqual(kept(), ['data.bin', 'data.bin']);
+
+  const other = await another('/', 'session-b');
+  assert.equal((await other('navigate', { url: `${url}/two` })).downloads[0].state, 'done');
+
+  fs.rmSync(first.file);
+  assert.deepEqual(await click('two').then(({ state, error }) => [state, error]), ['done', undefined]);
+  await host.tabs.closeOwner({ owner: 'session-a' });
+  assert.deepEqual(kept(), ['data.bin']);
+});
+
+test('two downloads at once stay under the owner limit together', { timeout: 30_000 }, async t => {
+  const slowly = (_, response) => {
+    response.writeHead(200, { 'content-disposition': 'attachment; filename="part.bin"', 'content-type': 'application/octet-stream' });
+    let sent = 0;
+    const more = setInterval(() => { response.write(Buffer.alloc(100 << 10)); if (++sent === 60) { clearInterval(more); response.end(); } }, 100);
+    response.on('close', () => clearInterval(more));
+  };
+  const { run, host } = await open(t, { '/': '<a href=/a>a</a><a href=/b>b</a>', '/a': slowly, '/b': slowly }, { downloads: { ownerBytes: 8 << 20 } });
+  for (const name of ['a', 'b']) await run('act', { kind: 'click', selector: `[href="/${name}"]` });
+  const { downloads } = await run('downloads');
+  const ended = [];
+  for (const { id } of downloads) ended.push((await run('downloads', { id })).downloads[0]);
+  assert.deepEqual(ended.map(({ state }) => state).sort(), ['done', 'failed']);
+  assert.equal(ended.find(({ state }) => state === 'failed').limit, 'owner');
+  assert.deepEqual(files(path.join(host.dir, 'out')), ['part.bin']);
+});
+
+test('two owners who download the same address at once each get their own file', { timeout: 30_000 }, async t => {
+  const { run, another, host } = await open(t, { '/': '<a href=/file>file</a>', '/file': (_, response) => { response.writeHead(200, { 'content-disposition': 'attachment; filename="same.bin"' }); response.write(Buffer.alloc(9000)); setTimeout(() => response.end(), 700); } }, { downloads: { fileBytes: 1 << 20, ownerBytes: 20_000 } });
+  const other = await another('/', 'session-b');
+  const both = await Promise.all([run, other].map(tab => tab('act', { kind: 'click', selector: 'a' })));
+  for (const [index, owner] of ['session-a', 'session-b'].entries()) {
+    const [{ state, file, bytes }] = both[index].downloads;
+    assert.deepEqual([state, bytes, file?.startsWith(host.tabs.output.downloads(owner))], ['done', 9000, true]);
+  }
+});
+
+test('a host can turn downloads off', async t => {
+  const { run, host, url } = await open(t, { '/': '<a href=/file>file</a>', '/file': attachment(9) }, { downloads: false });
+  const { snapshot } = await run('snapshot');
+  for (const { downloads: [refused] } of [await run('act', { kind: 'click', ref: ref(snapshot, '"file"') }), await run('navigate', { url: `${url}/file` })]) {
+    assert.deepEqual([refused.state, refused.limit], ['failed', 'off']);
+  }
+  assert.deepEqual(files(host.dir), []);
+});
+
+test('a browser that dies takes unfinished and finished downloads with it', async t => {
+  const { run, host } = await open(t, {
+    '/': '<a href=/file>file</a><a href=/slow>slow</a>',
+    '/file': attachment(9),
+    '/slow': (_, response) => { response.writeHead(200, { 'content-disposition': 'attachment; filename="slow.bin"' }); response.write(Buffer.alloc(100_000)); },
+  }, { downloads: { fileBytes: 1 << 20 } });
+  const { snapshot } = await run('snapshot');
+  await run('act', { kind: 'click', ref: ref(snapshot, '"file"') });
+  await run('act', { kind: 'click', ref: ref(snapshot, '"slow"') });
+  assert.equal(files(path.join(host.dir, 'out')).length, 2);
+  await host.crash();
+  await new Promise(resolve => setTimeout(resolve, 1000));
+  assert.deepEqual(files(path.join(host.dir, 'out')), []);
+});

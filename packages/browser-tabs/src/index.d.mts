@@ -27,7 +27,9 @@ export interface Paged {
 /** `settled` is present and false when the page was still changing or loading after two seconds. `opened` lists the first ten tabs the page opened, and `openedMore` counts the rest. */
 export type Landed = TabState & { settled?: false; opened?: Array<{ tab: string; url: string }>; openedMore?: number; downloads?: Download[] };
 /** `file` and `bytes` are present once `state` is done, and `error` when it failed. */
-export type Download = { id: string; name: string; url: string; state: 'running' | 'done' | 'failed'; file?: string; bytes?: number; error?: string };
+export type Download = { id: string; name: string; url: string; state: 'running' | 'done' | 'failed'; file?: string; bytes?: number; error?: string; limit?: 'file' | 'owner' | 'off' };
+/** The most one file and all of an owner's kept files may take, in bytes. */
+export type DownloadLimits = { fileBytes?: number; ownerBytes?: number };
 /** `status` is present when the server answered the page with an HTTP error, 400 or above. */
 export type Reached = Landed & { status?: number };
 export type Outcome = (Landed & { closed?: undefined }) | { tab: string; closed: true };
@@ -75,8 +77,8 @@ export class Chrome implements BrowserSource {
 export function connect(url: string): Promise<{ browser: PlaywrightBrowser; context: BrowserContext; source: BrowserSource }>;
 
 export class Tabs {
-  /** `context` gives the Playwright options for an owner's context, and `prepare` runs on it before its first tab opens. A dialog `answer` returns a reply for is answered at once instead of staying open. */
-  constructor(options: { browser: BrowserSource; output: Output; context?: (owner: string) => BrowserContextOptions; prepare?: (owner: string, context: BrowserContext) => void | Promise<void>; answer?: (owner: string, dialog: { type: string; message: string }) => { accept: boolean; text?: string } | undefined });
+  /** `context` gives the Playwright options for an owner's context, and `prepare` runs on it before its first tab opens. A dialog `answer` returns a reply for is answered at once instead of staying open. `downloads` limits what tabs opened here may save: one that goes over is cancelled, its file deleted, and `limit` says which it hit. False turns downloads off. Claimed tabs and scripts from `runFile` that open their own context are not limited. */
+  constructor(options: { browser: BrowserSource; output: Output; context?: (owner: string) => BrowserContextOptions; prepare?: (owner: string, context: BrowserContext) => void | Promise<void>; answer?: (owner: string, dialog: { type: string; message: string }) => { accept: boolean; text?: string } | undefined; downloads?: DownloadLimits | false });
   open(params: { owner: string; url?: string }): Promise<Reached>;
   /** Takes over a page that is already open, such as one of the user's own. */
   claim(params: { owner: string; page: Page }): Promise<TabState>;

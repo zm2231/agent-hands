@@ -83,6 +83,18 @@ test('a failed action says whether nothing matches, several do, or the page is s
   assert.equal((await tabs.navigate({ ...at, url: 'about:blank' })).url, 'about:blank');
 });
 
+test('an error never repeats a long selector, address or name in full', { timeout: 60_000 }, async t => {
+  const { tabs, at } = await open(t);
+  const long = 'q'.repeat(20_000);
+  for (const run of [
+    () => tabs.act({ ...at, kind: 'click', selector: `:is(button, ${long})` }),
+    () => tabs.act({ ...at, kind: 'click', selector: `button[${long}` }),
+    () => tabs.act({ ...at, kind: 'click', ref: `e${'9'.repeat(20_000)}` }),
+    () => tabs.navigate({ ...at, url: `http://127.0.0.1:1/${long}` }),
+    () => tabs.emulate({ ...at, device: long }),
+  ]) await assert.rejects(run(), error => Buffer.byteLength(error.message) <= 4 << 10);
+});
+
 test('a page that Chrome will not free says to close the tab, at once and every time', { timeout: 60_000 }, async t => {
   const { tabs, at } = await open(t);
   const { session } = tabs.tabs.get(at.tab);
