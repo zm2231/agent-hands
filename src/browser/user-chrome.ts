@@ -170,7 +170,7 @@ export class UserChrome {
     if (!/No tab with/.test(error.message)) return error;
     const tabs = await Promise.race([this.list().catch(() => undefined), pause(LIST_MS, undefined, { ref: false })]);
     if (!tabs) return new Error(`Tab ${tabId} is not open. Call tabs to see open tabs.`, { cause: error });
-    const named = tabs.slice(0, TABS_NAMED).map(({ tabId: id, title }) => `${id} ${JSON.stringify(cut(title, TITLE_CHARS))}`);
+    const named = tabs.slice(0, TABS_NAMED).map(({ tabId: id, title }) => `${id} "${cut(title.replace(/["\\\s]+/g, " "), TITLE_CHARS)}"`);
     const more = tabs.length > named.length ? `\n${tabs.length - named.length} more: call tabs, with query to search.` : "";
     return new Error(`Tab ${tabId} is not open. ${named.length ? `Open tabs:\n${named.join("\n")}${more}` : "No web page is open in the user's Chrome."}`, { cause: error });
   }

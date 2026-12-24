@@ -136,6 +136,9 @@ describe.each(["headless", "extension", "debug port"])("the same actions in a %s
     const part = await json("screenshot", { selector: "#greet" });
     expect(Math.abs(part.width - button.width) + Math.abs(part.height - button.height)).toBeLessThan(3);
     await act("raw", { method: "Emulation.clearDeviceMetricsOverride" });
+    await act("evaluate", { expression: "{ const edge = document.createElement('div'); edge.id = 'edge'; edge.textContent = 'x'; edge.style = 'position:absolute;left:-30px;top:5px;width:80px;height:20px'; document.body.append(edge); }" });
+    expect(await json("screenshot", { selector: "#edge" })).toMatchObject({ width: 50, height: 20 });
+    await act("evaluate", { expression: "document.querySelector('#edge').remove()" });
   });
 
   it("keeps console output and requests, and sends raw commands that last", async () => {

@@ -126,6 +126,12 @@ const BLOCKED = /intercepts pointer events|element is not (?:visible|enabled|sta
 
 const plainLines = error => stripVTControlCharacters(error.message).replace(/^\w+\.\w+: (?:Error: )?/, '').split('\n');
 
+function inside(box, page) {
+  const x = Math.max(0, box.x);
+  const y = Math.max(0, box.y);
+  return { x, y, width: Math.min(page.width, box.x + box.width) - x, height: Math.min(page.height, box.y + box.height) - y };
+}
+
 function actionFailure(error) {
   if (error instanceof TabError) return error;
   const [first, ...log] = plainLines(error);
@@ -890,7 +896,8 @@ export class Tabs {
       const { result } = await session.send('Runtime.evaluate', { expression: '({ x: scrollX, y: scrollY, width: innerWidth, height: innerHeight, ratio: devicePixelRatio })', returnByValue: true });
       const { ratio, ...view } = result.value;
       const { cssContentSize } = await session.send('Page.getLayoutMetrics');
-      const area = box ? { ...box, x: box.x + view.x, y: box.y + view.y } : fullPage ? { x: 0, y: 0, width: cssContentSize.width, height: cssContentSize.height } : view;
+      const area = box ? inside({ ...box, x: box.x + view.x, y: box.y + view.y }, cssContentSize) : fullPage ? { x: 0, y: 0, width: cssContentSize.width, height: cssContentSize.height } : view;
+      if (area.width <= 0 || area.height <= 0) throw failure('action_failed', 'the element is outside the page, so there is nothing to capture');
       const capture = async scale => Buffer.from((await session.send('Page.captureScreenshot', { format: 'png', clip: { ...area, scale }, captureBeyondViewport: Boolean(box || fullPage) })).data, 'base64');
       const image = await capture(1 / ratio);
       // Chrome can draw at another ratio than the page reports, when a raw command and Playwright each set one.
