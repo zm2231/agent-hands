@@ -105,11 +105,12 @@ describe("the layout check", { timeout: 60_000 }, () => {
   });
 
   it("looks inside web components, and counts a dialog's cover once", async () => {
-    const layout = await open(`${CLEAN}<my-card></my-card><div id=shade style="position: fixed; inset: 0"></div><script>document.querySelector("my-card").attachShadow({ mode: "open" }).innerHTML = "<div style='width: 60px'>Donaudampfschifffahrtsgesellschaft</div>"</script>`);
+    const layout = await open(`${CLEAN}<my-card></my-card><div id=shade style="position: fixed; inset: 0"></div><script>document.querySelector("my-card").attachShadow({ mode: "open" }).innerHTML = "<div>Fine</div><div style='width: 60px'>Donaudampfschifffahrtsgesellschaft</div>"</script>`);
     const { problems } = await layout();
     expect(problems.map(({ problem }) => problem)).toEqual(["text runs out of its box", "covered, so it cannot be clicked"]);
     expect((await layout({ selector: "my-card" })).problems).toMatchObject([{ problem: "text runs out of its box" }, { problem: "covered" }]);
     expect((await layout({ selector: problems[0].selector })).element).toContain("Donau");
+    expect(problems[0].selector).toBe("body > my-card div:nth-of-type(2)");
     expect(problems[1].detail).toMatch(/^by div, #shade, as are 2\d more$/);
   });
 });

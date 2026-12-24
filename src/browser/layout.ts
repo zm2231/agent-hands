@@ -43,7 +43,7 @@ function inspect(target?: Element): Layout {
         parts.unshift(`#${CSS.escape(at.id)}`);
         break;
       }
-      const same = at.parentElement ? [...at.parentElement.children].filter((other) => other.tagName === at!.tagName) : [];
+      const same = [...(at.parentNode as ParentNode | null)?.children ?? []].filter((other) => other.tagName === at!.tagName);
       parts.unshift(same.length > 1 ? `${tag}:nth-of-type(${same.indexOf(at) + 1})` : tag);
     }
     return `${host ? `${selectorOf(host)} ` : ""}${parts.join(" > ")}`;
