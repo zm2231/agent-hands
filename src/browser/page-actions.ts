@@ -1,4 +1,5 @@
 import { comparedWith, earlierScreenshot } from "./compare-images.js";
+import { checkedLayout, layoutScript } from "./layout.js";
 import { bySelector, describeElement } from "./naming.js";
 import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
@@ -259,6 +260,11 @@ export class PageActions {
       case "evaluate": {
         const { value } = await this.evaluated(at, String(fields.expression ?? ""), part, fields.timeout_ms as number | undefined);
         return { ref_id: refId, ...await storedResult("value", value) };
+      }
+      case "layout": {
+        const { result, ...state } = await this.tabs.evaluate({ ...at, ...part, limit: WHOLE_RESULT_BYTES, expression: layoutScript, json: true });
+        if (result === undefined) throw blockedBy(state, "the layout cannot be read");
+        return { ref_id: refId, ...checkedLayout(JSON.parse(result), fields.strict === true) };
       }
       case "script": {
         const file = String(fields.file);

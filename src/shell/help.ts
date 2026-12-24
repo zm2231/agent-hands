@@ -54,6 +54,7 @@ export const COMMANDS: Record<string, CommandSpec> = {
   snapshot: { usage: "snapshot [-i] [-c] [-d <levels>] [-s <@ref|selector>]", about: "Show the page as text, with a ref for each element", group: READ, flags: { "--interactive": "switch", "--compact": "switch", "--depth": "value", "--selector": "value" }, short: { "-i": "--interactive", "-c": "--compact", "-d": "--depth", "-s": "--selector" }, more: "-i, --interactive   only elements you can act on\n-c, --compact       leave out containers that have no name\n-d, --depth <n>     at most n levels\n-s, --selector      only this part of the page\n\nUse a ref as @e5: z-agent-browser click @e5. Take a new snapshot after the page changes." },
   eval: { usage: "eval <javascript>", about: "Run JavaScript in the page and print the result as JSON", group: READ, min: 1, max: MANY, more: "await works. A script may take 30 seconds." },
   screenshot: { usage: "screenshot [@ref|selector] [path] [--full] [--compare <earlier.png>]", about: "Save a picture of the page (.png or .jpg)", group: READ, max: 2, flags: { "--compare": "value", "--max-changed": "value" }, more: "-f, --full            the whole page, not only the part in view\n--compare <file>      say how much changed since that .png screenshot, and where, with a marked picture\n--max-changed <n>     with --compare: fail when more than n percent changed\n\nWithout a path the file goes to the temporary folder and its path is printed." },
+  layout: { usage: "layout [@ref|selector] [--strict]", about: "Find what is cut off, covered or too wide", group: READ, max: 1, flags: { "--strict": "switch" }, more: "Without an element it checks the whole page. With one it also prints its size and main styles.\n--strict   fail when there is a problem" },
   pdf: { usage: "pdf <path>", about: "Save the page as a PDF", group: READ, min: 1 },
   "get text": { ...on("get text", "Print an element's text", READ) },
   "get html": { ...on("get html", "Print the HTML inside an element", READ) },
@@ -81,7 +82,7 @@ export const COMMANDS: Record<string, CommandSpec> = {
     {"action": "text", "selector": "#name", "as": "who"}
   ]}
 The agent-hands browser tool saves and runs the same files, and its steps are that tool's actions.
-Actions: open, navigate, click, type, press_key, select, hover, drag, upload, scroll, wait, pause, dialog, text, find, evaluate, screenshot, resize, script.
+Actions: open, navigate, click, type, press_key, select, hover, drag, upload, scroll, wait, pause, dialog, text, find, evaluate, screenshot, layout, resize, script.
 Name an element with role and name, label, test_id or selector. "as" keeps a result for %{who} in later steps.
 
 --<input> <value>    a value for the workflow; --input <name>=<value> when the name is also an option here

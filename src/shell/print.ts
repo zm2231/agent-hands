@@ -27,6 +27,13 @@ export function print(command: Command, data: Data, session: string): string {
       ...(data.areas ?? []).map((area: Data) => `  ${area.width}x${area.height} at ${area.x},${area.y}`),
       ...(data.more_areas ? [`  and ${data.more_areas} smaller areas`] : []),
     ].join("\n");
+    case "layout": return data.done ? "✓ Done" : [
+      ...(data.element ? [`${data.element}, ${data.box}`, ...Object.entries(data.styles).map(([name, value]) => `  ${name}: ${value}`)] : []),
+      ...(data.problems.length === 0 ? ["✓ No layout problems"] : data.problems.map(({ problem, element, selector, box, detail }: Data) => `✗ ${problem}${element ? `: ${element}, ${box}\n  ${selector}` : ""}${detail ? `\n  ${detail}` : ""}`)),
+      ...(data.shortened ? [`Shortened with … on purpose: ${data.shortened.join(", ")}`] : []),
+      ...(data.more_problems ? [`and ${data.more_problems} more`] : []),
+      ...(data.frames_not_checked ? [`${data.frames_not_checked} embedded pages were not checked`] : []),
+    ].join("\n");
     case "pdf": return `✓ PDF saved to ${data.path}`;
     case "state save": return `✓ State saved to ${data.path}`;
     case "get text": return data.text;

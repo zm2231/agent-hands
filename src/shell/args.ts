@@ -245,6 +245,7 @@ function commandOf(words: string[], given: { full: boolean; literal: boolean; he
       ...(flags.has("--selector") ? { target: targetOf(flag("--selector")!) } : {}),
     };
     case "eval": return { name, script: plain.join(" ") };
+    case "layout": return { name, strict: flags.has("--strict"), ...(first === undefined ? {} : target()) };
     case "find": return findOf(plain, flag("--name"), flags.has("--exact"), usage);
     case "close": return { name, all: flags.has("--all") };
     case "console": case "errors": return { name, clear: flags.has("--clear") };
