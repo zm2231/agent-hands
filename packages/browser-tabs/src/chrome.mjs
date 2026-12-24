@@ -98,6 +98,7 @@ export class Chrome {
     const guarded = await guard(this.dir, files, temp);
     starting.release = guarded.release;
     let browser;
+    let address;
     try {
       fs.mkdirSync(files, { recursive: true, mode: 0o700 });
       fs.mkdirSync(temp, { mode: 0o700 });
@@ -115,7 +116,7 @@ export class Chrome {
       guarded.sockets(await fs.promises.readlink(path.join(temp, 'profile', 'SingletonSocket')).catch(() => ''));
       // Closing its only window can end a visible Chrome.
       if (this.headless) await own.pages()[0]?.close();
-      const address = this.scripts && await addressOf(path.join(temp, 'profile', 'DevToolsActivePort'), () => !starting.closed && browser.isConnected());
+      if (this.scripts) address = await addressOf(path.join(temp, 'profile', 'DevToolsActivePort'), () => !starting.closed && browser.isConnected());
       if (starting.closed) throw new Error('Chrome was closed while it was starting');
       if (!browser.isConnected()) throw new Error('Chrome stopped while it was starting');
     } catch (error) {
