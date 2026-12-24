@@ -60,6 +60,17 @@ export class Bridge {
     return (await this.attach(tabId)).info.targetId;
   }
 
+  tabIdOf(targetId: string): number | undefined {
+    return [...this.tabs.values()].find(({ info }) => info.targetId === targetId)?.tabId;
+  }
+
+  async release(tabId: number): Promise<void> {
+    const tab = this.tabs.get(tabId);
+    if (!tab) return;
+    this.forget(tab);
+    await this.ask({ kind: "control", op: "detach", sessionId: tab.sessionId });
+  }
+
   async list(): Promise<Array<{ tabId: number; title: string; url: string }>> {
     const { tabs } = await this.ask({ kind: "control", op: "listTabs" });
     return tabs as Array<{ tabId: number; title: string; url: string }>;

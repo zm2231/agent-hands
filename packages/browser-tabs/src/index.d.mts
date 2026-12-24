@@ -69,10 +69,18 @@ export class Chrome implements BrowserSource {
   close(): Promise<void>;
 }
 
+/** Joins a running browser at its DevTools address. Every owner shares its one context. */
+export function connect(url: string): Promise<{ browser: PlaywrightBrowser; context: BrowserContext; source: BrowserSource }>;
+
 export class Tabs {
   /** `context` gives the Playwright options for an owner's context, and `prepare` runs on it before its first tab opens. A dialog `answer` returns a reply for is answered at once instead of staying open. */
   constructor(options: { browser: BrowserSource; output: Output; context?: (owner: string) => BrowserContextOptions; prepare?: (owner: string, context: BrowserContext) => void | Promise<void>; answer?: (owner: string, dialog: { type: string; message: string }) => { accept: boolean; text?: string } | undefined });
   open(params: { owner: string; url?: string }): Promise<Reached>;
+  /** Takes over a page that is already open, such as one of the user's own. */
+  claim(params: { owner: string; page: Page }): Promise<TabState>;
+  page(params: OwnedTab): Page;
+  /** Drops a tab and leaves its page open. */
+  release(params: OwnedTab): void;
   navigate(params: OwnedTab & { url: string }): Promise<Reached>;
   snapshot(params: Limited & Part & { depth?: number; interactive?: boolean }): Promise<TabState & Paged & { snapshot?: string }>;
   text(params: Limited & Part & { scroll?: boolean }): Promise<TabState & Paged & { text?: string; loaded?: { complete: boolean; idle: boolean; scrollHeight: number } }>;

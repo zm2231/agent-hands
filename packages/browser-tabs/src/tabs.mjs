@@ -249,6 +249,21 @@ export class Tabs {
     return url ? this.reached(tab, await this.goto(tab, url)) : this.describe(tab);
   }
 
+  async claim({ owner, page }) {
+    const known = [...this.tabs.values()].find(tab => tab.owner === owner && tab.page === page);
+    const tab = known ?? this.adopt(owner, page, page.context().newCDPSession(page));
+    await tab.attached;
+    return this.describe(tab);
+  }
+
+  page(params) {
+    return this.tab(params).page;
+  }
+
+  release(params) {
+    this.drop(this.tab(params));
+  }
+
   adopt(owner, page, attaching) {
     const tab = { id: `t${randomBytes(6).toString('hex')}`, owner, page, session: null, dialog: null, dialogs: 0, console: [], dropped: 0, opened: [] };
     page.on('dialog', dialog => {

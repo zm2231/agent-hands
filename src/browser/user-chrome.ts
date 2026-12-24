@@ -1,0 +1,176 @@
+import { randomUUID } from "node:crypto";
+import { rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { connect, Output, Tabs, type Landed } from "@zmerchant/browser-tabs";
+import type { Bridge } from "./cdp/bridge.js";
+import { KeyedQueue } from "./keyed-queue.js";
+import { PageActions, type Fields, type Result } from "./page-actions.js";
+
+const OWNER = "user";
+const IDLE_MS = 20 * 60_000;
+const APPEAR_MS = 10_000;
+const APPEAR_POLL_MS = 20;
+
+type Context = Awaited<ReturnType<typeof connect>>["context"];
+type Page = ReturnType<Context["pages"]>[number];
+type Claimed = { tab: string; timer?: ReturnType<typeof setTimeout> };
+
+export class UserChrome {
+  readonly actions: PageActions;
+  private readonly claimed = new Map<number, Claimed>();
+  private readonly numbers = new Map<string, number>();
+  private readonly targets = new WeakMap<Page, Promise<string>>();
+  private readonly queue = new KeyedQueue();
+
+  private constructor(private readonly bridge: Bridge, private readonly context: Context, private readonly tabs: Tabs, private readonly dir: string, private readonly idleMs: number) {
+    this.actions = new PageActions(tabs, OWNER, (tab) => this.refOf(tab));
+  }
+
+  static async connect(bridge: Bridge, options: { idleMs?: number; disconnected?: () => void } = {}): Promise<UserChrome> {
+    const { browser, context, source } = await connect(bridge.url).catch(async (error) => {
+      await bridge.close();
+      throw error;
+    });
+    const dir = join(tmpdir(), `agent-hands-chrome-${randomUUID()}`);
+    const chrome = new UserChrome(bridge, context, new Tabs({ browser: source, output: new Output(join(dir, "out")) }), dir, options.idleMs ?? IDLE_MS);
+    browser.once("disconnected", () => {
+      chrome.ended();
+      options.disconnected?.();
+    });
+    return chrome;
+  }
+
+  get claims(): number {
+    return this.claimed.size;
+  }
+
+  list(): ReturnType<Bridge["list"]> {
+    return this.bridge.list();
+  }
+
+  run(tabId: number, action: string, fields: Fields, signal?: AbortSignal): Promise<Result> {
+    return this.hold(tabId, (tab) => {
+      signal?.throwIfAborted();
+      return this.actions.perform(tab, action, fields);
+    });
+  }
+
+  hold<T>(tabId: number, work: (tab: string) => Promise<T>): Promise<T> {
+    return this.queue.run(String(tabId), async () => {
+      const claimed = await this.claim(tabId);
+      clearTimeout(claimed.timer);
+      try {
+        return await work(claimed.tab);
+      } finally {
+        if (this.isOpen(claimed)) this.rest(tabId, claimed);
+        else if (this.claimed.get(tabId) === claimed) this.drop(tabId, claimed);
+      }
+    });
+  }
+
+  async open<T>(url: string, signal: AbortSignal | undefined, work: (tabId: number, tab: string, landed: Landed) => Promise<T>): Promise<T> {
+    signal?.throwIfAborted();
+    const { tab } = await this.tabs.open({ owner: OWNER });
+    let handedOver = false;
+    try {
+      const tabId = Number(await this.refOf(tab));
+      return await this.hold(tabId, async () => {
+        const landed = await this.tabs.navigate({ owner: OWNER, tab, url });
+        signal?.throwIfAborted();
+        handedOver = true;
+        return work(tabId, tab, landed);
+      });
+    } catch (error) {
+      if (!handedOver) await this.tabs.close({ owner: OWNER, tab }).catch(() => {});
+      throw error;
+    }
+  }
+
+  async release(tabId: number): Promise<void> {
+    const claimed = this.claimed.get(tabId);
+    if (!claimed) return;
+    this.drop(tabId, claimed);
+    if (this.isOpen(claimed)) this.tabs.release({ owner: OWNER, tab: claimed.tab });
+    await this.bridge.release(tabId);
+  }
+
+  async close(): Promise<void> {
+    this.ended();
+    await this.bridge.close();
+  }
+
+  private ended(): void {
+    for (const [tabId, claimed] of this.claimed) this.drop(tabId, claimed);
+    this.tabs.forget();
+    rmSync(this.dir, { recursive: true, force: true });
+  }
+
+  private async claim(tabId: number): Promise<Claimed> {
+    const known = this.claimed.get(tabId);
+    if (known && this.isOpen(known)) return known;
+    if (known) this.drop(tabId, known);
+    const targetId = await this.bridge.claim(tabId);
+    const { tab } = await this.tabs.claim({ owner: OWNER, page: await this.pageOf(targetId) });
+    return this.keep(tabId, tab);
+  }
+
+  private keep(tabId: number, tab: string): Claimed {
+    const claimed = { tab };
+    this.claimed.set(tabId, claimed);
+    this.numbers.set(tab, tabId);
+    return claimed;
+  }
+
+  private drop(tabId: number, claimed: Claimed): void {
+    clearTimeout(claimed.timer);
+    this.claimed.delete(tabId);
+    this.numbers.delete(claimed.tab);
+  }
+
+  private isOpen({ tab }: Claimed): boolean {
+    try {
+      return !this.tabs.page({ owner: OWNER, tab }).isClosed();
+    } catch {
+      return false;
+    }
+  }
+
+  private async refOf(tab: string): Promise<string> {
+    const known = this.numbers.get(tab);
+    if (known !== undefined) return String(known);
+    const targetId = await this.targetOf(this.tabs.page({ owner: OWNER, tab }));
+    const tabId = this.bridge.tabIdOf(targetId);
+    if (tabId === undefined) throw new Error("The tab was closed.");
+    this.rest(tabId, this.keep(tabId, tab));
+    return String(tabId);
+  }
+
+  private targetOf(page: Page): Promise<string> {
+    const known = this.targets.get(page);
+    if (known) return known;
+    const found = this.context.newCDPSession(page).then(async (session) => {
+      const { targetInfo } = await session.send("Target.getTargetInfo");
+      await session.detach();
+      return targetInfo.targetId;
+    });
+    this.targets.set(page, found);
+    return found;
+  }
+
+  private async pageOf(targetId: string): Promise<Page> {
+    const deadline = Date.now() + APPEAR_MS;
+    while (Date.now() < deadline) {
+      for (const page of this.context.pages()) if (await this.targetOf(page).catch(() => "") === targetId) return page;
+      await new Promise((resolve) => setTimeout(resolve, APPEAR_POLL_MS));
+    }
+    throw new Error("Chrome did not hand over the tab in time. Try again.");
+  }
+
+  private rest(tabId: number, claimed: Claimed): void {
+    clearTimeout(claimed.timer);
+    if (this.claimed.get(tabId) !== claimed) return;
+    claimed.timer = setTimeout(() => void this.release(tabId).catch(() => {}), this.idleMs);
+    claimed.timer.unref();
+  }
+}

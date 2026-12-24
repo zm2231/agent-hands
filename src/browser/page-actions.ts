@@ -40,7 +40,7 @@ function named(fields: Fields): string {
 export class PageActions {
   private readonly histories = new Map<string, PageHistory>();
 
-  constructor(private readonly tabs: Tabs, private readonly owner: string, private readonly refOf: (tab: string) => string) {}
+  constructor(private readonly tabs: Tabs, private readonly owner: string, private readonly refOf: (tab: string) => string | Promise<string>) {}
 
   private history(refId: string): PageHistory {
     const known = this.histories.get(refId);
@@ -68,19 +68,19 @@ export class PageActions {
       if (!landed) throw blockedBy(state, "the page cannot be read");
       return this.landed({ ...landed, ...state }, "A dialog is open, so the page cannot be read. Answer it with the dialog action.");
     }
-    const refId = this.refOf(tab);
+    const refId = await this.refOf(tab);
     return renderSnapshot(showPage(refId, page, {
       history: this.history(refId),
       since: fields.since as string | undefined,
       pattern,
       lineno: fields.lineno as number | undefined,
       responseLength: fields.response_length as string | undefined,
-      landed: this.arrival(landed),
+      landed: await this.arrival(landed),
     }));
   }
 
   private async observed(tab: string, action: string, fields: Fields): Promise<Result> {
-    const refId = this.refOf(tab);
+    const refId = await this.refOf(tab);
     const history = this.history(refId);
     if (!history.latest) {
       const { page } = await this.read(tab);
@@ -99,27 +99,27 @@ export class PageActions {
     }
   }
 
-  private answer(state: TabState, more: Record<string, unknown>): Record<string, unknown> {
+  private async answer(state: TabState, more: Record<string, unknown>): Promise<Record<string, unknown>> {
     const { tab, url, title, dialog } = state;
-    return { ref_id: this.refOf(tab), ...more, url, title, ...(dialog ? { dialog } : {}) };
+    return { ref_id: await this.refOf(tab), ...more, url, title, ...(dialog ? { dialog } : {}) };
   }
 
-  private arrival(state?: Reached): Arrival {
+  private async arrival(state?: Reached): Promise<Arrival> {
     return {
       ...(state?.status ? { status: state.status } : {}),
       ...(state?.settled === false ? { settled: false as const } : {}),
-      ...(state?.opened ? { opened: state.opened.map(({ tab, url }) => ({ ref_id: this.refOf(tab), url })) } : {}),
+      ...(state?.opened ? { opened: await Promise.all(state.opened.map(async ({ tab, url }) => ({ ref_id: await this.refOf(tab), url }))) } : {}),
       ...(state?.openedMore ? { opened_more: state.openedMore } : {}),
     };
   }
 
-  landed(state: Reached, result: string): Record<string, unknown> {
-    return this.answer(state, { result, ...this.arrival(state) });
+  async landed(state: Reached, result: string): Promise<Record<string, unknown>> {
+    return this.answer(state, { result, ...await this.arrival(state) });
   }
 
   private async act(action: Omit<Action, "owner">, done: string): Promise<Result> {
     const outcome = await this.tabs.act({ owner: this.owner, ...action });
-    if (outcome.closed) return { ref_id: this.refOf(outcome.tab), result: `${done}. The page closed its own tab.`, closed: true };
+    if (outcome.closed) return { ref_id: await this.refOf(outcome.tab), result: `${done}. The page closed its own tab.`, closed: true };
     return this.landed(outcome, done);
   }
 
@@ -138,7 +138,7 @@ export class PageActions {
     const part = { ref: fields.ref as string | undefined, selector: fields.selector as string | undefined };
     const point = { x: fields.x as number | undefined, y: fields.y as number | undefined };
     const text = fields.text as string | undefined;
-    const refId = this.refOf(tab);
+    const refId = await this.refOf(tab);
     switch (action) {
       case "open":
         return this.page(tab, fields);
