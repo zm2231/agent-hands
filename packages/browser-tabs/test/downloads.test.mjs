@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
+import { DownloadLimits } from '../src/download-limits.mjs';
 import { open, ref } from './support.mjs';
 
 const BIG = 100 << 20;
@@ -135,6 +136,25 @@ test('two downloads at once stay under the owner limit together', { timeout: 30_
   assert.deepEqual(files(path.join(host.dir, 'out')), ['part.bin']);
 });
 
+test('two tabs that download the same address at once each get their own answer', { timeout: 30_000 }, async t => {
+  const names = ['first', 'second'];
+  const waiting = [];
+  const { run, another } = await open(t, { '/': '<a href=/file>file</a>', '/file': (_, response) => {
+    response.writeHead(200, { 'content-disposition': 'attachment; filename="same.txt"' });
+    response.write(names[waiting.length].padEnd(4096));
+    waiting.push(response);
+  } }, { downloads: { fileBytes: 1 << 20 } });
+  const other = await another('/');
+  const tabs = [run, other];
+  const ids = [];
+  for (const tab of tabs) ids.push((await tab('act', { kind: 'click', selector: 'a' })).downloads[0].id);
+  for (const response of waiting) response.end();
+  for (const [index, tab] of tabs.entries()) {
+    const { downloads: [done] } = await tab('downloads', { id: ids[index] });
+    assert.equal(fs.readFileSync(done.file, 'utf8').trim(), names[index]);
+  }
+});
+
 test('two owners who download the same address at once each get their own file', { timeout: 30_000 }, async t => {
   const { run, another, host } = await open(t, { '/': '<a href=/file>file</a>', '/file': (_, response) => { response.writeHead(200, { 'content-disposition': 'attachment; filename="same.bin"' }); response.write(Buffer.alloc(9000)); setTimeout(() => response.end(), 700); } }, { downloads: { fileBytes: 1 << 20, ownerBytes: 20_000 } });
   const other = await another('/', 'session-b');
@@ -167,4 +187,27 @@ test('a browser that dies takes unfinished and finished downloads with it', asyn
   await host.crash();
   await new Promise(resolve => setTimeout(resolve, 1000));
   assert.deepEqual(files(path.join(host.dir, 'out')), []);
+});
+
+test('limits end with their context, and a cancel that Chrome never answers still gives a failure', { timeout: 10_000 }, async t => {
+  const awake = setInterval(() => {}, 1000);
+  t.after(() => clearInterval(awake));
+  const folder = fs.mkdtempSync(path.join(process.env.TMPDIR ?? '/tmp', 'limits-'));
+  t.after(() => fs.rmSync(folder, { recursive: true, force: true }));
+  const calls = [];
+  const session = Object.assign(new EventEmitter(), { send: method => { calls.push(method); return method === 'Browser.cancelDownload' ? new Promise(() => {}) : Promise.resolve(); }, detach: async () => { calls.push('detach'); } });
+
+  const late = new DownloadLimits({ fileBytes: 10 }, folder);
+  const watching = late.watch({ newBrowserCDPSession: async () => session }, 'c');
+  late.close();
+  await watching;
+  assert.deepEqual(calls, ['detach']);
+
+  const limits = new DownloadLimits({ fileBytes: 10 }, folder);
+  await limits.watch({ newBrowserCDPSession: async () => session }, 'c');
+  session.emit('Browser.downloadWillBegin', { guid: 'g', url: 'u', suggestedFilename: 'n' });
+  session.emit('Browser.downloadProgress', { guid: 'g', state: 'inProgress', receivedBytes: 11, totalBytes: 0 });
+  const entry = { id: 'd', name: 'n', state: 'running' };
+  await limits.save(entry, { url: () => 'u', suggestedFilename: () => 'n', failure: async () => 'canceled' });
+  assert.deepEqual([entry.state, entry.error], ['failed', 'canceled']);
 });

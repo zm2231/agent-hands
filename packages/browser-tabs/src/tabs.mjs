@@ -884,7 +884,7 @@ export class Tabs {
       limits = new DownloadLimits(this.downloadLimits, this.output.downloads(tab.owner));
       this.limits.set(context, limits);
       limits.ready = (async () => limits.watch(context.browser(), (await tab.session.send('Target.getTargetInfo')).targetInfo.browserContextId))();
-      context.once('close', () => limits.session?.detach().catch(() => {}));
+      context.once('close', () => limits.close());
     }
     try {
       await within(limits.ready, RESPOND_MS, 'the browser did not set the download limits in time; try again');

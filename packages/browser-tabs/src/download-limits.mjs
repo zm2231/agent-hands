@@ -2,9 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
 
-const MATCH_MS = 2_000;
+const ANSWER_MS = 2_000;
 const POLL_MS = 20;
-const RECENT = 200;
 
 const size = bytes => bytes >= 1 << 20 ? `${Math.floor(bytes / (1 << 20))} MB` : `${bytes} bytes`;
 
@@ -30,23 +29,19 @@ export class DownloadLimits {
     this.fileBytes = fileBytes;
     this.ownerBytes = ownerBytes;
     this.folder = folder;
-    this.begun = [];
-    this.cancelled = new Map();
+    this.running = new Map();
+    this.refused = new Map();
   }
 
   async watch(browser, browserContextId) {
     this.browserContextId = browserContextId;
     this.session = await browser.newBrowserCDPSession();
-    this.session.on('Browser.downloadWillBegin', event => {
-      this.begun.push(event);
-      if (this.begun.length > RECENT) this.cancelled.delete(this.begun.shift().guid);
-    });
+    if (this.closed) return this.close();
+    this.session.on('Browser.downloadWillBegin', ({ guid, url, suggestedFilename }) => this.running.set(guid, { url, name: suggestedFilename }));
     this.session.on('Browser.downloadProgress', ({ guid, state, receivedBytes, totalBytes }) => {
-      if (state !== 'inProgress' || this.cancelled.has(guid)) return;
-      const limit = this.over(guid, Math.max(receivedBytes, totalBytes));
-      if (!limit) return;
-      const cancelling = this.session.send('Browser.cancelDownload', { guid, browserContextId: this.browserContextId }).then(() => limit, () => null);
-      this.cancelled.set(guid, cancelling);
+      if (state === 'inProgress') return this.check(guid, Math.max(receivedBytes, totalBytes));
+      if (state === 'completed') this.finish(guid);
+      this.running.delete(guid);
     });
     await this.apply();
   }
@@ -56,57 +51,71 @@ export class DownloadLimits {
     await this.session.send('Browser.setDownloadBehavior', { behavior: 'allowAndName', browserContextId: this.browserContextId, downloadPath: this.folder, eventsEnabled: true });
   }
 
+  close() {
+    this.closed = true;
+    this.session?.detach().catch(() => {});
+  }
+
   over(guid, bytes) {
     if (bytes > this.fileBytes) return 'file';
     const others = names(this.folder).filter(name => !name.startsWith(guid)).reduce((sum, name) => sum + onDisk(path.join(this.folder, name)), 0);
     return others + bytes > this.ownerBytes ? 'owner' : null;
   }
 
-  // Playwright does not give a download's id. Two alike in one folder are the same file.
-  async find(download, ours) {
-    const deadline = Date.now() + MATCH_MS;
-    do {
-      for (const event of this.begun) {
-        if (event.url !== download.url() || event.suggestedFilename !== download.suggestedFilename()) continue;
-        const found = await ours(event.guid);
-        if (!found || !this.begun.includes(event)) continue;
-        this.begun.splice(this.begun.indexOf(event), 1);
-        return { guid: event.guid, found };
-      }
-      await pause(POLL_MS);
-    } while (Date.now() < deadline);
-    return null;
+  check(guid, bytes) {
+    if (this.refused.has(guid)) return;
+    const limit = this.over(guid, bytes);
+    if (!limit) return;
+    const refusal = { ...this.running.get(guid), limit, sure: false };
+    this.refused.set(guid, refusal);
+    this.session.send('Browser.cancelDownload', { guid, browserContextId: this.browserContextId }).then(() => { refusal.sure = true; }, () => {
+      if (!refusal.sure) this.refused.delete(guid);
+    });
   }
 
-  refuse(entry, limit) {
-    const error = limit === 'file' ? `cancelled: files here may be at most ${size(this.fileBytes)} each`
-      : `cancelled: your downloads may take at most ${size(this.ownerBytes)} in all; delete files you no longer need`;
-    Object.assign(entry, { state: 'failed', limit, error });
+  // A small file can be complete before Chrome reports its size.
+  finish(guid) {
+    const file = path.join(this.folder, guid);
+    const stat = fs.statSync(file, { throwIfNoEntry: false });
+    const limit = stat && this.over(guid, stat.size);
+    if (!limit) return;
+    fs.rmSync(file, { force: true });
+    this.refused.set(guid, { ...this.running.get(guid), limit, sure: true });
+  }
+
+  // Playwright names a download only once it is complete. One that failed is known by its address and name.
+  async refusal(download) {
+    const deadline = Date.now() + ANSWER_MS;
+    while (Date.now() < deadline) {
+      const alike = [...this.refused].filter(([, { url, name }]) => url === download.url() && name === download.suggestedFilename());
+      const sure = alike.find(([, refusal]) => refusal.sure);
+      if (sure || alike.length === 0) return sure;
+      await pause(POLL_MS);
+    }
   }
 
   async save(entry, download) {
     const failed = await download.failure().catch(error => error.message);
-    if (failed) {
-      const refused = this.cancelled.size > 0 && await this.find(download, guid => this.cancelled.get(guid));
-      if (!refused) return void Object.assign(entry, { state: 'failed', error: failed });
-      this.cancelled.delete(refused.guid);
-      return this.refuse(entry, refused.found);
+    let guid;
+    let limit;
+    if (failed) [guid, { limit } = {}] = await this.refusal(download) ?? [];
+    else {
+      guid = path.basename(await download.path().catch(() => ''));
+      if (guid) this.finish(guid);
+      limit = this.refused.get(guid)?.limit;
     }
-    const saved = await this.find(download, guid => fs.existsSync(path.join(this.folder, guid)));
-    if (!saved) return void Object.assign(entry, { state: 'failed', error: 'the file was gone before it could be kept' });
-    const partial = path.join(this.folder, saved.guid);
-    const file = path.join(this.folder, entry.id, entry.name);
+    this.refused.delete(guid);
+    if (limit) {
+      const error = limit === 'file' ? `cancelled: files here may be at most ${size(this.fileBytes)} each`
+        : `cancelled: your downloads may take at most ${size(this.ownerBytes)} in all; delete files you no longer need`;
+      return void Object.assign(entry, { state: 'failed', limit, error });
+    }
+    if (failed) return void Object.assign(entry, { state: 'failed', error: failed });
     try {
-      const { size: bytes } = fs.statSync(partial);
-      // A small file can be complete before Chrome reports its size.
-      const limit = this.over(saved.guid, bytes);
-      if (limit) {
-        fs.rmSync(partial, { force: true });
-        return this.refuse(entry, limit);
-      }
+      const file = path.join(this.folder, entry.id, entry.name);
       fs.mkdirSync(path.dirname(file), { mode: 0o700 });
-      fs.renameSync(partial, file);
-      Object.assign(entry, { bytes, file, state: 'done' });
+      fs.renameSync(path.join(this.folder, guid), file);
+      Object.assign(entry, { bytes: fs.statSync(file).size, file, state: 'done' });
     } catch (error) {
       Object.assign(entry, { state: 'failed', error: error.message });
     }
