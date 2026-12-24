@@ -118,6 +118,7 @@ async function loadBackground(existingAlarms = new Map<string, unknown>()): Prom
       onFocusChanged: { addListener: (_l: Listener) => {} },
     },
     webNavigation: { onCreatedNavigationTarget: { addListener: (_l: Listener) => {} }, onCommitted: { addListener: (_l: Listener) => {} } },
+    notifications: { getAll: async () => ({}), onClicked: { addListener: (_l: Listener) => {} } },
     downloads: { onCreated: { addListener: (_l: Listener) => {} }, onChanged: { addListener: (_l: Listener) => {} } },
   };
 

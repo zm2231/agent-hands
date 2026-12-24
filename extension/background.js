@@ -7,6 +7,7 @@ const recentTabs = new Map();
 const popupWindows = new Set();
 const downloads = new Map();
 const unshownTabs = new Map();
+const notices = new Set();
 let expectedDownloads = [];
 let newDownloads = [];
 let downloadsSeen = 0;
@@ -16,6 +17,8 @@ const RECENT_FOCUS = 10;
 const POPUP_FOCUS_MS = 1000;
 const DOWNLOAD_MATCH_MS = 10_000;
 const DOWNLOAD_REPORT_MS = 1000;
+const NOTICE = "agent-hands-";
+const NOTICE_ICON = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
 let recentFocus = [];
 let nativePort;
 let nativeTimer;
@@ -107,7 +110,13 @@ function inTurn(tabId, run) {
   return turn;
 }
 
+function clearNotice(tabId) {
+  if (!notices.delete(tabId)) return;
+  void chrome.notifications.clear(`${NOTICE}${tabId}`).catch(() => {});
+}
+
 function release(tabId) {
+  clearNotice(tabId);
   tabOwners.delete(tabId);
   forgetFrames(tabId);
   return inTurn(tabId, () => chrome.debugger.detach({ tabId }).catch(() => {}));
@@ -235,6 +244,17 @@ async function handle(message) {
       send({ id: message.id, kind: "control", op: "closeTab", controllerId, ok: true, result: {} });
       return;
     }
+    if (message.kind === "control" && message.op === "notify") {
+      const tabId = Number(message.tabId);
+      if (tabOwners.get(tabId)?.controllerId !== controllerId) throw new Error("Only the controller that claimed a tab can ask for the user there.");
+      if (message.need === undefined) clearNotice(tabId);
+      else {
+        notices.add(tabId);
+        await chrome.notifications.create(`${NOTICE}${tabId}`, { type: "basic", iconUrl: NOTICE_ICON, title: "An agent needs you", message: String(message.need), contextMessage: "Click to open the tab", requireInteraction: true });
+      }
+      send({ id: message.id, kind: "control", op: "notify", controllerId, ok: true, result: {} });
+      return;
+    }
     if (message.kind === "control" && message.op === "detach") {
       const session = sessions.get(message.sessionId);
       if (session?.controllerId !== controllerId) throw new Error("Unknown or detached browser session.");
@@ -273,6 +293,14 @@ chrome.runtime.onConnect.addListener((port) => {
   void restored.then(connectNative);
 });
 
+chrome.notifications.onClicked.addListener((id) => {
+  if (!id.startsWith(NOTICE)) return;
+  const tabId = Number(id.slice(NOTICE.length));
+  notices.delete(tabId);
+  void chrome.notifications.clear(id);
+  void chrome.tabs.update(tabId, { active: true }).then(({ windowId }) => chrome.windows.update(windowId, { focused: true })).catch(() => {});
+});
+
 chrome.downloads.onCreated.addListener(({ id, url, finalUrl }) => {
   newDownloads.push({ id, url, finalUrl, order: ++downloadsSeen, at: Date.now() });
   matchDownloads();
@@ -300,6 +328,7 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
 chrome.tabs.onActivated.addListener(({ tabId, windowId }) => noteActive(tabId, windowId));
 chrome.tabs.onRemoved.addListener((tabId) => {
   tabOwners.delete(tabId);
+  clearNotice(tabId);
   const unshown = unshownTabs.get(tabId);
   // Chrome closes a tab that was opened only to download, before it shows a page.
   if (unshown) expectDownload(unshown.sourceTabId, unshown.url, unshown.after);
@@ -335,11 +364,13 @@ chrome.debugger.onDetach.addListener((source, reason) => {
       sessions.delete(sessionId);
       tabOwners.delete(session.tabId);
       forgetFrames(session.tabId);
+      clearNotice(session.tabId);
       send({ kind: "detached", controllerId: session.controllerId, sessionId, tabId: session.tabId, params: { reason } });
     }
   }
 });
 
+void chrome.notifications.getAll().then((shown) => Object.keys(shown).filter((id) => id.startsWith(NOTICE)).forEach((id) => chrome.notifications.clear(id)));
 void chrome.tabs.query({ active: true }).then((tabs) => tabs.forEach((tab) => noteActive(tab.id, tab.windowId)));
 void chrome.windows.getAll().then((windows) => { recentFocus = [windows.find(({ focused }) => focused)?.id ?? NO_WINDOW, ...recentFocus]; });
 

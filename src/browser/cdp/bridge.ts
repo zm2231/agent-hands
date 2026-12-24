@@ -77,6 +77,10 @@ export class Bridge {
     await this.ask({ kind: "control", op: "detach", sessionId: tab.sessionId });
   }
 
+  async notify(tabId: number, need?: string): Promise<void> {
+    await this.ask({ kind: "control", op: "notify", tabId, ...(need === undefined ? {} : { need }) });
+  }
+
   async list(): Promise<Array<{ tabId: number; title: string; url: string }>> {
     const { tabs } = await this.ask({ kind: "control", op: "listTabs" });
     return tabs as Array<{ tabId: number; title: string; url: string }>;

@@ -65,6 +65,11 @@ export class UserChrome {
     return this.bridge.list();
   }
 
+  async tellUser(tabId: number, need: string): Promise<() => void> {
+    await this.bridge.notify(tabId, need);
+    return () => void this.bridge.notify(tabId).catch(() => {});
+  }
+
   run(tabId: number, action: string, fields: Fields, signal?: AbortSignal): Promise<Result> {
     return this.hold(tabId, (tab) => {
       signal?.throwIfAborted();

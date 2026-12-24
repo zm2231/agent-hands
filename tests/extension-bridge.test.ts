@@ -12,7 +12,7 @@ function event() {
 
 const settle = async () => { for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve)); };
 
-async function load() {
+async function load(shown: Message = {}) {
   const tabs = new Map<number, Message>([[1, { id: 1, windowId: 10, active: true }], [2, { id: 2, windowId: 10, active: false }]]);
   const windows: Message[] = [{ id: 10, focused: true }];
   const did: string[] = [];
@@ -35,12 +35,13 @@ async function load() {
       query: async ({ active }: Message) => [...tabs.values()].filter((tab) => !active || tab.active),
       get: async (id: number) => tabs.get(id),
       create: async (options: Message) => { did.push(`create ${JSON.stringify(options)}`); return { id: 5 }; },
-      update: async (id: number) => { did.push(`activate ${id}`); },
+      update: async (id: number) => { did.push(`activate ${id}`); return tabs.get(id); },
       remove: async (id: number) => { did.push(`remove ${id}`); },
       onActivated: event(), onRemoved: event(),
     },
     windows: { getAll: async () => windows, update: async (id: number, { focused }: Message) => { did.push(`focus ${id} ${focused}`); }, onRemoved: event(), onFocusChanged: event() },
     webNavigation: { onCreatedNavigationTarget: event(), onCommitted: event() },
+    notifications: { getAll: async () => shown, create: async (id: string, { message }: Message) => { did.push(`notice ${id}: ${message}`); }, clear: async (id: string) => { did.push(`clear ${id}`); }, onClicked: event() },
     downloads: { search: async ({ id }: Message) => files.filter((file) => file.id === id), onCreated: event(), onChanged: event() },
   };
   let uuid = 0;
@@ -127,6 +128,31 @@ describe("the extension's bridge messages", () => {
     await settle();
     vi.restoreAllMocks();
     expect(posted.slice(before).filter(({ kind }) => kind === "download")).toEqual([]);
+  });
+
+  it("asks for the user in its own tab only, and opens the tab when they click", async () => {
+    const { chrome, ask, did } = page;
+    await ask("a", { kind: "control", op: "attach", tabId: 2, frames: true });
+    expect(await ask("b", { kind: "control", op: "notify", tabId: 2, need: "Sign in" })).toMatchObject({ ok: false });
+    expect(await ask("a", { kind: "control", op: "notify", tabId: 2, need: "Sign in" })).toMatchObject({ ok: true });
+    expect(did.at(-1)).toBe("notice agent-hands-2: Sign in");
+    expect(did.filter((entry) => /^(activate|focus)/.test(entry))).toEqual([]);
+    chrome.notifications.onClicked.fire("agent-hands-2");
+    await settle();
+    expect(did.slice(-3)).toEqual(["clear agent-hands-2", "activate 2", "focus 10 true"]);
+    await ask("a", { kind: "control", op: "notify", tabId: 2, need: "Sign in" });
+    await ask("a", { kind: "control", op: "notify", tabId: 2 });
+    expect(did.at(-1)).toBe("clear agent-hands-2");
+    await ask("a", { kind: "control", op: "notify", tabId: 2, need: "Sign in" });
+    page.port.onMessage.fire({ kind: "control", op: "disconnect", controllerId: "a" });
+    await settle();
+    expect(did.slice(did.lastIndexOf("notice agent-hands-2: Sign in"))).toContain("clear agent-hands-2");
+  });
+
+  it("clears notices from before it restarted, and none of another kind", async () => {
+    const { did } = await load({ "agent-hands-9": true, other: true });
+    await settle();
+    expect(did.filter((entry) => entry.startsWith("clear"))).toEqual(["clear agent-hands-9"]);
   });
 
   it("does not take a download of the user's for that of a page opened in a new tab", async () => {
