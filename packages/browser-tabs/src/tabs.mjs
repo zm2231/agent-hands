@@ -764,7 +764,7 @@ export class Tabs {
         await this.present(tab, ref);
         await this.stoppable(tab);
         const element = this.root(tab, params);
-        await element?.waitFor({ state: 'attached', timeout: Math.min(timeout, ACTION_TIMEOUT_MS) });
+        await element?.waitFor({ state: 'attached', timeout });
         work = element ? element.evaluate(call) : call ? tab.page.evaluate(call) : this.script(tab, expression);
         body = (params.json ? json : shown)(await within(work, timeout, `the expression did not finish within ${timeout} ms; what it started may still be running in the page`));
       }, timeout + RESPOND_MS);
@@ -1025,7 +1025,7 @@ export class Tabs {
         const [sought, value] = ['text', 'ref', 'selector', 'expression', 'url'].map(name => [name, params[name]]).find(([, given]) => given) ?? ['network', 'idle'];
         const same = { text: () => tab.page.getByText(value), selector: () => tab.page.locator(value), ref: () => this.locate(tab, value) }[sought];
         const hidden = same && !tab.gone && !tab.dialog && await within(same().count(), RESPOND_MS, 'busy').then(count => count > 0, () => false);
-        const what = String(value).startsWith('internal:') ? String(same()) : `${sought} ${JSON.stringify(value)}`;
+        const what = sought === 'selector' && value.startsWith('internal:') ? String(same()) : `${sought} ${JSON.stringify(value)}`;
         throw failure('timeout', `waited ${timeout} ms for ${clipText(what, MESSAGE_BYTES)}, ${hidden ? 'which is on the page but hidden' : 'which did not come'}`);
       }
       throw this.explain(tab, error);

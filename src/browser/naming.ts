@@ -18,7 +18,6 @@ export function checkWait(fields: Fields): void {
   if (given.length > 1) throw new Error(`Wait for one thing at a time, not ${given.join(" and ")}. Use one wait after another.`);
 }
 
-/** Turns role, label or test_id into the selector Playwright's getByRole, getByLabel and getByTestId build. */
 export function bySelector(fields: Fields): Fields {
   const { role, name, label, test_id: testId, exact, ...rest } = fields;
   const match = exact === true ? "s" : "i";
