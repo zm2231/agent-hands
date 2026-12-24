@@ -107,6 +107,19 @@ describe.each(["headless", "extension", "debug port"])("the same actions in a %s
     expect(await act("open")).toMatch(/4242/);
   });
 
+  it("runs a script file in the tab", async () => {
+    const file = join(tmpdir(), `same-${process.pid}.mjs`);
+    await writeFile(file, `await page.getByLabel('Name').fill(process.argv[2] ?? 'none');\nawait page.getByRole('button', { name: 'Greet' }).click();\nconsole.log(await page.title());\n`);
+    cleanups.push(() => import("node:fs/promises").then(({ rm }) => rm(file, { force: true })));
+    const batch = async (args: Record<string, unknown>) => ((await surface.handle("browser_batch", { ref_id: ref, ...args }, {} as never)).content[0] as { text: string }).text;
+    const text = await batch({ steps: [{ action: "script", file, args: ["Di"], as: "title" }, { action: "type", selector: "#name", text: "%{title}" }] });
+    expect(text).toMatch(/state: done, 2 steps[^]*"output":"Shop"/);
+    expect(await out()).toBe("hi Di");
+    expect(await json("evaluate", { expression: "document.querySelector('#name').value" })).toMatchObject({ value: "Shop" });
+    expect(await batch({ workflow: file, until: "2" })).toContain("before line 2");
+    await expect(act("script", { file })).rejects.toThrow("browser_batch");
+  });
+
   it("reports a dialog and answers it", async () => {
     expect(await json("click", { selector: "#ask" })).toMatchObject({ dialog: { type: "confirm", message: "Sure?" } });
     await expect(act("click", { selector: "#greet" })).rejects.toThrow("dialog");

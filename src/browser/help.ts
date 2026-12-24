@@ -63,6 +63,7 @@ export function helpAction(): Record<string, unknown> {
       use: "browser_batch saves steps that worked and runs them again on other values. Files are in the project's .agent-hands/workflows; the workflows action lists them. The shell runs the same ones with z-agent-browser run <name>.",
       save: "Add save_as, inputs (values for %{name}) and secret (names to keep out of answers). Name elements by role and name, label, test_id or selector.",
       run: { workflow: "sign-in", browser: "qa", inputs: { email: "a@b.c" }, until: "string? a step's number or as name to stop after", cases: "object[]? to run once per set of inputs" },
+      script: "{\"action\":\"script\",\"file\":\"check.mjs\"} runs a .mjs, .js, .ts or .py file, or a project's own Playwright test, in the tab. It gets page, context and request; what it prints is output. args are its arguments, until_line stops before a line and leaves the tab as it is, timeout_ms is 5 minutes unless given. In a saved workflow the file is relative to the workflow, and the step counts as submitting unless it has \"submits\": false. For one script alone: {\"browser\":\"qa\",\"workflow\":\"check.mjs\"}.",
       submits: "Mark a step that sends, buys, posts or deletes with \"submits\": true. The run pauses there unless allow_submits is true.",
       go_on: "After a pause, a failure or 90 seconds the answer has a run id: {\"run\":\"...\"} waits, add \"continue\": true to go on, \"from\": n to go on from a step, or \"stop\": true.",
     },

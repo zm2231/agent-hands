@@ -13,7 +13,7 @@ type Ran = { code: number; out: string; err: string };
 
 function shell(home = mkdtempSync(join(tmpdir(), "zab-"))) {
   const inherited = Object.entries(process.env).filter(([name]) => !name.startsWith("AGENT_BROWSER_"));
-  const env = { ...Object.fromEntries(inherited), HOME: home, AGENT_HANDS_BROWSER_DIR: join(home, "run") };
+  const env: NodeJS.ProcessEnv = { ...Object.fromEntries(inherited), HOME: home, AGENT_HANDS_BROWSER_DIR: join(home, "run") };
   const run = (...args: string[]) => new Promise<Ran>((done) => {
     execFile(process.execPath, [main, ...args], { env, cwd: home }, (error, out, err) => done({ code: error ? Number(error.code) : 0, out: out.trim(), err: err.trim() }));
   });
@@ -157,6 +157,37 @@ describe.concurrent("the z-agent-browser command", { timeout: 60_000 }, () => {
     expect(await run("eval", api.replace("/api", "/broken"))).toMatchObject({ code: 1, err: expect.stringContaining("500") });
     expect(JSON.parse(await ok("eval", "[opened.textContent, email.value, document.querySelector('[type=file]').files[0].name, innerWidth]"))).toEqual(["in Folder", "a@b.c", "data.csv", 390]);
     await end();
+  });
+
+  it("runs a script in the open page, stops at a line and leaves the page there", async () => {
+    const { env, home, ok, run } = shell();
+    const write = (name: string, text: string) => writeFileSync(join(home, name), text);
+    write("buy.mjs", `import { chromium } from 'playwright';
+const browser = await chromium.launch();
+const page = await browser.newPage();
+await page.goto('${base}');
+await page.getByLabel('Name').fill(process.argv[2] ?? 'none');
+await page.getByRole('button', { name: 'Buy' }).click();
+console.log(await page.locator('#out').innerText(), process.env.SHOP);
+await browser.close();
+`);
+    expect(await ok("run", "buy.mjs", "--", "nothing")).toContain("Bought nothing undefined");
+    env.SHOP = "corner";
+    const done = await ok("run", "buy.mjs", "--", "tea");
+    expect(done).toContain("state: done, 1 step");
+    expect(done).toContain("Bought tea corner");
+    expect(await ok("get", "text", "#out")).toBe("Bought tea");
+    expect(await ok("run", "buy.mjs", "--until", "6", "--", "jam")).toContain("before line 6");
+    expect(await ok("get", "value", "input")).toBe("jam");
+    await ok("click", "text=Buy");
+    expect(await ok("get", "text", "#out")).toBe("Bought jam");
+
+    write("bad.mjs", "console.log('so far');\nthrow new Error('no stock');");
+    const failed = await run("run", "bad.mjs");
+    expect(failed.code).toBe(1);
+    expect(failed.out + failed.err).toMatch(/bad\.mjs failed[^]*so far[^]*no stock/);
+    expect((await run("run", "gone.mjs")).err).toContain("There is no script at");
+    expect((await run("run", "buy.mjs", "tea")).err).toContain("go after --");
   });
 
   it("runs a saved workflow, leaves the page open where it stops, and goes on", async () => {

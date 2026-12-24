@@ -15,6 +15,7 @@ import { chromium } from 'playwright-core';
 // which it puts in the system's temporary folder whatever TMPDIR says.
 const OWNED = '--browser-tabs-files';
 const CLOSE_MS = 10_000;
+const ADDRESS_MS = 10_000;
 const GUARD = `keep=
 sockets=
 while IFS= read -r line; do
@@ -50,9 +51,23 @@ async function guard(dir, files, temp) {
   };
 }
 
+// Chrome can answer over its pipe before it has written this file.
+async function addressOf(file, running) {
+  const deadline = Date.now() + ADDRESS_MS;
+  while (running() && Date.now() < deadline) {
+    const [, port, route] = /^(\d+)\n(\/devtools\/browser\/[\w-]{36})/.exec(await fs.promises.readFile(file, 'utf8').catch(() => '')) ?? [];
+    if (port) return `ws://127.0.0.1:${port}${route}`;
+    await pause(20);
+  }
+  if (running()) throw new Error(`Chrome did not give the address scripts need within ${ADDRESS_MS / 1000} seconds; try again`);
+}
+
 export class Chrome {
-  constructor({ dir, executablePath, headless = true, args = [], disconnected }) {
+  constructor({ dir, executablePath, headless = true, args = [], scripts = false, disconnected }) {
     this.dir = dir;
+    this.scripts = scripts;
+    this.address = null;
+    this.downloads = null;
     this.headless = headless;
     this.args = args;
     this.executablePath = executablePath;
@@ -83,13 +98,14 @@ export class Chrome {
     const guarded = await guard(this.dir, files, temp);
     starting.release = guarded.release;
     let browser;
+    let address;
     try {
       fs.mkdirSync(files, { recursive: true, mode: 0o700 });
       fs.mkdirSync(temp, { mode: 0o700 });
       const own = await chromium.launchPersistentContext(path.join(temp, 'profile'), {
         headless: this.headless,
         artifactsDir: files,
-        args: [`${OWNED}=${files}`, ...this.args],
+        args: [`${OWNED}=${files}`, ...(this.scripts ? ['--remote-debugging-port=0'] : []), ...this.args],
         ...(process.platform === 'linux' ? { env: { ...process.env, TMPDIR: temp } } : {}),
         handleSIGINT: false,
         handleSIGTERM: false,
@@ -100,6 +116,7 @@ export class Chrome {
       guarded.sockets(await fs.promises.readlink(path.join(temp, 'profile', 'SingletonSocket')).catch(() => ''));
       // Closing its only window can end a visible Chrome.
       if (this.headless) await own.pages()[0]?.close();
+      if (this.scripts) address = await addressOf(path.join(temp, 'profile', 'DevToolsActivePort'), () => !starting.closed && browser.isConnected());
       if (starting.closed) throw new Error('Chrome was closed while it was starting');
       if (!browser.isConnected()) throw new Error('Chrome stopped while it was starting');
     } catch (error) {
@@ -110,6 +127,8 @@ export class Chrome {
       throw error;
     }
     this.browser = browser;
+    if (address) this.address = address;
+    this.downloads = files;
     this.release = guarded.release;
     browser.on('disconnected', () => {
       fs.rmSync(files, { recursive: true, force: true });

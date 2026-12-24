@@ -137,6 +137,7 @@ export class HeadlessBrowsers {
     const dir = join(tmpdir(), `agent-hands-browsers-${randomUUID()}`);
     const chrome = new Chrome({
       dir,
+      scripts: true,
       executablePath: this.options.executablePath,
       disconnected: () => {
         tabs.forget();

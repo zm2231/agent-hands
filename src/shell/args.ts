@@ -78,6 +78,10 @@ export function parseArgs(argv: string[], env: NodeJS.ProcessEnv, cwd: string): 
     const text = rest.length > 0 && TAKES_TEXT.has(rest[0]);
     if (literal) rest.push(arg);
     else if (arg === "--" && text) literal = true;
+    else if (arg === "--" && rest[0] === "run") {
+      rest.push(arg);
+      literal = true;
+    }
     else if (arg === "--version" || arg === "-V") return { kind: "version" };
     else if (arg === "--help" || arg === "-h") asksHelp = true;
     else if (SWITCHES.has(arg) && !(text && !arg.startsWith("--")) && !(arg === "-f" && rest[0] === "wait")) switches.add(SWITCHES.get(arg)!);
@@ -286,9 +290,13 @@ function runOf(words: string[], pathOf: (path: string) => string): Command {
   const inputs: Record<string, string> = {};
   const command: Command = { name: "run", inputs };
   for (let i = 0; i < words.length; i++) {
+    if (words[i] === "--") {
+      command.args = words.slice(i + 1);
+      break;
+    }
     const [, flag, inline] = /^--([a-z_][\w-]*)(?:=([^]*))?$/i.exec(words[i]) ?? [];
     if (!flag) {
-      if (command.workflow !== undefined) throw new UsageError(`${words[i]} has no name. ${usage}`);
+      if (command.workflow !== undefined) throw new UsageError(`${words[i]} has no name. A script's own arguments go after --. ${usage}`);
       command.workflow = words[i];
       continue;
     }

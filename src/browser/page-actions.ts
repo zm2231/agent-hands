@@ -1,6 +1,7 @@
 import { bySelector, describeElement } from "./naming.js";
 import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
+import { basename } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { cut } from "../kernel/cut.js";
 import type { Action, Landed, Reached, Tabs, TabState } from "@zmerchant/browser-tabs";
@@ -12,6 +13,9 @@ import { renderSnapshot, showPage } from "./snapshot.js";
 const WHOLE_RESULT_BYTES = 64 << 20;
 const LINE_CHARS = 2_000;
 const ECHO_CHARS = 300;
+const SCRIPT_MS = 5 * 60_000;
+const MAX_SCRIPT_MS = 60 * 60_000;
+const SCRIPT_ERROR_CHARS = 6_000;
 const LOAD_ALL_MS = 5 * 60_000;
 const RAW_DOMAINS = new Set(["DOM", "CSS", "DOMDebugger", "DOMSnapshot", "Overlay", "Page", "Runtime", "Network", "Emulation", "Input", "Performance", "Accessibility", "Animation"]);
 const NETWORK_EXPRESSION = `JSON.stringify(performance.getEntriesByType("resource").map(e=>({name:e.name.slice(0,120),type:e.initiatorType,duration:Math.round(e.duration),size:e.transferSize})))`;
@@ -257,6 +261,25 @@ export class PageActions {
       case "evaluate": {
         const { value } = await this.evaluated(at, String(fields.expression ?? ""), part, fields.timeout_ms as number | undefined);
         return { ref_id: refId, ...await storedResult("value", value) };
+      }
+      case "script": {
+        const file = String(fields.file);
+        const line = fields.until_line as number | undefined;
+        const timeoutMs = Math.min(Math.max(fields.timeout_ms as number | undefined ?? SCRIPT_MS, 1), MAX_SCRIPT_MS);
+        const { ran: { output, code, ended }, ...state } = await this.tabs.runFile({
+          ...at, file, timeoutMs, signal, untilLine: line, args: fields.args as string[] | undefined,
+          cwd: fields.cwd as string | undefined, env: fields.env as Record<string, string> | undefined,
+        });
+        const name = basename(file);
+        if (ended === "timeout" || ended === "aborted" || !ended && code !== 0) {
+          const why = ended === "timeout" ? `did not finish in ${timeoutMs / 1000} s and was ended` : ended === "aborted" ? "was stopped" : "failed";
+          const wrongBrowser = /This session is Chrome, not [^\n]*/.exec(output)?.[0];
+          throw new Error(`${name} ${why}.${wrongBrowser ? ` ${wrongBrowser}` : ""}${output ? `\n${output.length > SCRIPT_ERROR_CHARS ? "…" : ""}${output.slice(-SCRIPT_ERROR_CHARS)}` : ""}`);
+        }
+        const done = ended === "stopped" ? `Stopped ${name} before line ${line}. The tab is as the script left it.` : `Ran ${name}${line === undefined ? "" : `, which never reached line ${line}`}`;
+        const printed = await storedResult("output", output);
+        if (state.closed) return { ref_id: refId, result: `${done}. The page closed its own tab.`, closed: true, ...printed };
+        return { ...await this.landed(state, done), ...printed };
       }
       case "html": {
         if (part.selector) {

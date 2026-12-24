@@ -21,6 +21,7 @@ import { UserChrome } from "./user-chrome.js";
 import { checkSavable, listWorkflows, loadWorkflow, parseWorkflow } from "./workflow-file.js";
 
 const OUTPUT_BUDGET_BYTES = 38_000;
+const BLANK = "about:blank";
 const HANDLE_RE = /^[a-f0-9-]{36}$/;
 
 const ELEMENT = ["ref", "selector", ...NAMING];
@@ -49,6 +50,7 @@ const TAB_FIELDS: Record<string, Set<string>> = {
   load_all: new Set(["ref_id", "selector", ...NAMING, "interval_ms", "observe"]),
   raw: new Set(["ref_id", "method", "params"]),
   close: new Set(["ref_id"]),
+  script: new Set(["ref_id", "file", "args", "until_line", "timeout_ms"]),
 };
 
 const USER_FIELDS: Record<string, Set<string>> = {
@@ -273,6 +275,7 @@ async function handleSingleAction(
 ): Promise<Record<string, unknown> | string> {
   const inHeadless = args.browser !== undefined || parseHeadlessRef(args.ref_id) !== null;
   const { action, fields } = validateAction(args, inHeadless);
+  if (action === "script") throw new Error('script works as a step of browser_batch: {"browser":"qa","steps":[{"action":"script","file":"check.mjs"}]}, or {"browser":"qa","workflow":"check.mjs"}.');
   if (action === "help") return helpAction();
   if (action === "workflows") return listWorkflows() as unknown as Record<string, unknown>;
   if (inHeadless) return handleHeadless(action, fields, signal);
@@ -371,9 +374,10 @@ function runsFor(schema: Record<string, unknown>): Runs {
       if (inHeadless) checkName(browser ?? headlessRef!.name);
       return (step) => checkStep(step, schema, inHeadless);
     },
-    hold({ refId, browser, url }, work, signal) {
-      if (browser !== undefined || parseHeadlessRef(refId)) return headless.batch(refId !== undefined ? { refId } : { name: browser!, fields: { url } }, work, signal);
-      return holdUserTab(refId, String(url), signal, work);
+    async hold({ refId, browser, url, ownTab }, work, signal) {
+      if (browser !== undefined && url === undefined && !ownTab && headless.list().includes(browser)) refId = (await headless.tabs(browser)).at(-1)?.ref_id as string | undefined;
+      if (browser !== undefined || parseHeadlessRef(refId)) return headless.batch(refId !== undefined ? { refId } : { name: browser!, fields: { url: url ?? BLANK } }, work, signal);
+      return holdUserTab(refId, url ?? BLANK, signal, work);
     },
     close: (refId) => parseHeadlessRef(refId) ? headless.run("close", refId, {}) : ensureUserChrome().then((chrome) => chrome.run(tabNumber(refId), "close", {})),
   }, browserFields().types);
@@ -418,7 +422,7 @@ async function finished(answer: Promise<Answer>): Promise<{ text: string; failed
 }
 
 async function handleBatch(args: Record<string, unknown>, schema: Record<string, unknown>, signal?: AbortSignal): Promise<{ text: string; failed: boolean }> {
-  if (RUN_FIELDS.some((field) => args[field] !== undefined) || (args.steps as Fields[] | undefined)?.some?.((step) => step?.submits !== undefined)) return handleRun(args, schema, signal);
+  if (RUN_FIELDS.some((field) => args[field] !== undefined) || (args.steps as Fields[] | undefined)?.some?.((step) => step?.submits !== undefined || step?.action === "script")) return handleRun(args, schema, signal);
   if (args.steps === undefined) throw new Error("Missing required argument: steps, or workflow with the name of a saved one.");
   const { browser, ref_id: refId, continue_on_error: continueOnError } = args as { browser?: string; ref_id?: string; continue_on_error?: boolean };
   if (browser !== undefined && refId !== undefined) throw new Error("Give browser or ref_id, not both: a ref_id already says which browser it is in.");
@@ -507,6 +511,9 @@ export function createBrowserSurface(): SurfaceDescriptor {
         interval_ms: { type: "integer" },
         values: { type: "array", items: { type: "string" } },
         files: { type: "array", items: { type: "string" } },
+        file: { type: "string", description: "With script: a .mjs, .js, .ts or .py file, or a Playwright test." },
+        args: { type: "array", items: { type: "string" }, description: "With script: its arguments." },
+        until_line: { type: "integer", description: "With script: stop before this line and leave the tab as it is." },
         target: { type: "string" },
         to: { type: "string", enum: ["top", "bottom"] },
         by: { type: "number" },
@@ -545,10 +552,10 @@ export function createBrowserSurface(): SurfaceDescriptor {
       properties: {
         ref_id: { type: "string", description: "The open tab to work in." },
         browser: { type: "string", description: "Name of a private headless browser, when the first step opens a url. Leave out for the user's Chrome." },
-        workflow: { type: "string", description: "Name of a saved workflow, or the path of its .json file, instead of steps." },
+        workflow: { type: "string", description: "Instead of steps: the name of a saved workflow, the path of its .json file, or a script file to run in the tab." },
         inputs: { type: "object", description: "Values for %{name} in the steps." },
         cases: { type: "array", items: { type: "object" }, description: "Run once for each of these sets of inputs, such as [{\"width\":390},{\"width\":1280}], each in its own tab." },
-        until: { type: "string", description: "Stop after this step, given by number or its \"as\" name, and leave the tab open." },
+        until: { type: "string", description: "Stop after this step, given by number or its \"as\" name, and leave the tab open. For a script file: stop before this line." },
         allow_submits: { type: "boolean", description: "Let steps marked \"submits\": true run. Without it the run pauses before each." },
         save_as: { type: "string", description: "When every step has worked, save them under this name in the project's .agent-hands/workflows, with inputs by name only." },
         description: { type: "string", description: "With save_as: what the workflow does." },

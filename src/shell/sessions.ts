@@ -42,7 +42,7 @@ const RUN_WORDS: Words = {
   gone: "Runs are kept until the last session closes.",
 };
 
-type Workflow = { url?: string; tab?: string; ownTab?: boolean; work: (refId: string, perform: Perform, opened?: StepResult) => Promise<void> };
+type Workflow = { url?: string; tab?: string; ownTab?: boolean; signal: AbortSignal; work: (refId: string, perform: Perform, opened?: StepResult) => Promise<void> };
 
 interface Arrival { name: string; closed: boolean }
 
@@ -118,11 +118,11 @@ export class Sessions {
 
   private async runWorkflow(name: string, launch: Launch, command: Command): Promise<{ data: Data; notes: string[] }> {
     const runs = this.runs ??= this.startRuns();
-    const { workflow: file, inputs = {}, cases, until, allowSubmits, from } = command as { workflow?: string; inputs?: Fields; cases?: Fields[]; until?: string; allowSubmits?: boolean; from?: number };
+    const { workflow: file, inputs = {}, cases, until, allowSubmits, from, args, cwd, env } = command as { args?: string[]; cwd?: string; env?: Record<string, string>; workflow?: string; inputs?: Fields; cases?: Fields[]; until?: string; allowSubmits?: boolean; from?: number };
     let answer;
     if (file !== undefined) {
       this.launches.set(name, launch);
-      const start = { workflow: loadWorkflow(file), browser: name, until, allowSubmits: allowSubmits === true };
+      const start = { workflow: loadWorkflow(file), browser: name, until, allowSubmits: allowSubmits === true, args, cwd, env };
       const begun = cases ? runs.beginCases(start, cases, inputs) : runs.begin({ ...start, given: inputs });
       this.lastRun.set(name, begun.id);
       answer = runs.wait(begun);
@@ -148,12 +148,12 @@ export class Sessions {
     };
     return new Runs({
       checkerFor: () => (step) => checkStep(step, schema, true),
-      hold: async ({ refId, browser, url, ownTab }, work) => {
+      hold: async ({ refId, browser, url, ownTab }, work, signal) => {
         const { name, tab } = refId === undefined ? { name: browser!, tab: undefined } : at(refId);
         const arrival: Arrival = { name, closed: false };
         this.arrived.add(arrival);
         try {
-          const { notes } = await this.queue.run(name, () => this.inSession(arrival, this.launches.get(name) ?? {}, { name: "workflow", url, tab, ownTab, work }));
+          const { notes } = await this.queue.run(name, () => this.inSession(arrival, this.launches.get(name) ?? {}, { name: "workflow", url, tab, ownTab, signal, work }));
           if (notes.length > 0) this.runNotes.set(name, [...this.runNotes.get(name) ?? [], ...notes]);
         } finally {
           this.arrived.delete(arrival);
@@ -168,7 +168,7 @@ export class Sessions {
     }, types, { answerMs: Infinity, budget: Infinity, words: RUN_WORDS });
   }
 
-  private async inWorkflow(session: Session, current: string, { url, tab: known, ownTab, work }: Workflow): Promise<Data> {
+  private async inWorkflow(session: Session, current: string, { url, tab: known, ownTab, signal, work }: Workflow): Promise<Data> {
     const { tabs } = session.engine;
     const { owner } = session;
     if (known !== undefined && !(await tabs.list({ owner })).tabs.some(({ tab }) => tab === known)) throw new Error("The tab of this run is closed. Start the workflow again.");
@@ -178,7 +178,7 @@ export class Sessions {
     session.inWorkflow = true;
     try {
       const opened = url === undefined ? undefined : await pages.landed(await tabs.navigate({ owner, tab, url }), `Opened ${url.slice(0, 300)}`);
-      await work(`${session.name}/${tab}`, (action, fields) => pages.perform(tab, action, fields), opened);
+      await work(`${session.name}/${tab}`, (action, fields) => pages.perform(tab, action, fields, signal), opened);
     } finally {
       session.inWorkflow = false;
     }
@@ -218,7 +218,7 @@ export class Sessions {
     unlessClosed();
     let session = this.sessions.get(name);
     const notes: string[] = [];
-    if (!session && !BEFORE_A_PAGE.has(command.name) && !(command.name === "workflow" && command.url)) {
+    if (!session && !BEFORE_A_PAGE.has(command.name) && !(command.name === "workflow" && command.tab === undefined)) {
       throw new Error(`No page is open in session "${name}". Start with: z-agent-browser open <url>. Sessions close after 30 minutes without use.`);
     }
     if (command.name === "start" || command.name === "state load") {
@@ -302,6 +302,7 @@ export class Sessions {
     const byOwner = (owner: string) => [...sessions].find((session) => session.owner === owner)!;
     const chrome = new Chrome({
       dir,
+      scripts: true,
       headless: !launch.headed,
       executablePath: launch.executablePath,
       args: [...(launch.stealth ? ["--disable-blink-features=AutomationControlled"] : []), ...(launch.args ?? [])],
