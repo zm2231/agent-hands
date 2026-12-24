@@ -273,8 +273,7 @@ export class PageActions {
         const name = basename(file);
         if (ended === "timeout" || ended === "aborted" || !ended && code !== 0) {
           const why = ended === "timeout" ? `did not finish in ${timeoutMs / 1000} s and was ended` : ended === "aborted" ? "was stopped" : "failed";
-          const hint = line !== undefined && /SyntaxError|Unexpected|Expected/.test(output) ? ` To stop at line ${line}, that line must begin a statement in async code.` : "";
-          throw new Error(`${name} ${why}.${hint}${output ? `\n${output.length > SCRIPT_ERROR_CHARS ? "…" : ""}${output.slice(-SCRIPT_ERROR_CHARS)}` : ""}`);
+          throw new Error(`${name} ${why}.${output ? `\n${output.length > SCRIPT_ERROR_CHARS ? "…" : ""}${output.slice(-SCRIPT_ERROR_CHARS)}` : ""}`);
         }
         const done = ended === "stopped" ? `Stopped ${name} before line ${line}. The tab is as the script left it.` : `Ran ${name}${line === undefined ? "" : `, which never reached line ${line}`}`;
         const printed = await storedResult("output", output);

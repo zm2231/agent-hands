@@ -190,9 +190,9 @@ z-agent-browser run sign-in --email a@b.c --password "$TEST_PASSWORD"
 
 #### Playwright scripts and tests
 
-`z-agent-browser run check.mjs`, or `{"browser":"qa","workflow":"check.mjs"}` with the tool, runs a `.mjs`, `.js`, `.ts` or `.py` file in the session's open page. The script gets `page`, `context`, `browser` and `request` with the session's logins. One that launches its own browser gets the session's instead, so it runs unchanged, with the Playwright its project has installed, and the page stays open afterwards.
+`z-agent-browser run check.mjs`, or `{"browser":"qa","workflow":"check.mjs"}` with the tool, runs a `.mjs`, `.js`, `.ts` or `.py` file in the session's open page, the latest one if it has several. The script gets `page`, `context`, `browser` and `request` with the session's logins. One that launches its own browser gets the session's instead, so it runs unchanged, with the Playwright its project has installed, and the page stays open afterwards.
 
-- `z-agent-browser run tests/checkout.spec.ts --until 24` runs one of the project's own Playwright tests and stops before line 24, so you can look at the page and go on by hand. Start your app first: a server started by the test's config ends with it.
+- `z-agent-browser run tests/checkout.spec.ts --until 24` runs one of the project's own Playwright tests and stops before line 24, so you can look at the page and go on by hand. Only the test around that line runs. Without `--until` the file's first test gets the open page, and each later one its own, as Playwright does. Start your app first: a server started by the test's config ends with it.
 - A script's own arguments go after `--`, or in `args`. What it prints is the answer. It is ended after 5 minutes unless `timeout_ms` says otherwise.
 - As a workflow step it is `{"action":"script","file":"check.mjs","args":["%{size}"],"as":"found"}`, with the file relative to the workflow. A saved script step counts as submitting unless it has `"submits": false`.
 - In your own Chrome a script gets only the tab it was given, and it must be JavaScript that uses `page`. Playwright tests and Python need a private browser.

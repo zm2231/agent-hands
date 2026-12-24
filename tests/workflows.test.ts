@@ -81,8 +81,12 @@ describe("workflows", { timeout: 30_000 }, () => {
     expect(orders).toBe(2);
   });
 
-  it("ends a script when its run is stopped", async () => {
+  it("runs a script in the named browser's open page, and ends it when the run is stopped", async () => {
     writeFileSync(join(folder, "long.mjs"), "import { writeFileSync } from 'node:fs'; writeFileSync('pid', String(process.pid)); await new Promise(resolve => setTimeout(resolve, 60_000));");
+    writeFileSync(join(folder, "title.mjs"), "await page.evaluate(() => { document.title += '!'; });");
+    await surface.handle("browser", { action: "open", browser: "scripts", url: `${base}/` }, {} as never);
+    await ok({ browser: "scripts", workflow: "title.mjs" });
+    expect(await ok({ browser: "scripts", workflow: "title.mjs" })).toContain('"title":"Shop!!"');
     const cancel = new AbortController();
     const going = surface.handle("browser_batch", { browser: "scripts", workflow: "long.mjs" }, { signal: cancel.signal } as never);
     await vi.waitFor(() => expect(existsSync(join(folder, "pid"))).toBe(true), { timeout: 10_000 });
@@ -144,6 +148,7 @@ describe("workflows", { timeout: 30_000 }, () => {
     expect(failed).toBe(true);
     expect(text).toContain("failed at step 5");
     expect(text).toMatch(/step 5: the page now[^]*button "Place order"/);
+    expect(text).toContain("with from 5 to do it again");
     const run = runOf(text);
     write("order", { inputs: ["email"], steps: order() });
     expect((await batch({ run, continue: true })).text).toContain("may have gone through");

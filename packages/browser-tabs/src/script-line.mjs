@@ -1,11 +1,38 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import module from 'node:module';
 import { fileURLToPath } from 'node:url';
 
 export function stopAt(line, text) {
   const lines = text.split('\n');
   if (lines[line - 1] !== undefined) lines[line - 1] = `await globalThis.__stopHere();${lines[line - 1]}`;
   return lines.join('\n');
+}
+
+function parses(text) {
+  try {
+    module.stripTypeScriptTypes(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// Says why a script cannot stop at a line, before any of it runs. A class may stand
+// where any statement may, but not as the only body of an if or a loop.
+export function whyNot(line, text) {
+  const lines = text.split('\n');
+  if (line > lines.length) return `it has ${lines.length} lines`;
+  if (!module.stripTypeScriptTypes || !parses(text)) return undefined;
+  const having = added => parses(lines.with(line - 1, added + lines[line - 1]).join('\n'));
+  if (having('@@#')) return 'that line is inside a comment or a text';
+  if (!having('class __Stop {} await 0;')) return 'that line must begin a statement in async code, not go on with one';
+  return undefined;
+}
+
+export function testAt(line, text) {
+  const starts = text.split('\n').slice(0, line).map(one => /^\s*\w*(?:[tT]est|\bit)(?:\.(?:only|skip|fixme|fail|slow))?\s*\(/.test(one));
+  return starts.lastIndexOf(true) + 1 || undefined;
 }
 
 // Playwright compiles tests itself, on the main thread or its loader thread, so the

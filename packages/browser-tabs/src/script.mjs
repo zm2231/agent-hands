@@ -5,6 +5,7 @@ import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { relay } from './relay.mjs';
+import { testAt, whyNot } from './script-line.mjs';
 
 const NODE = fileURLToPath(new URL('script-node.mjs', import.meta.url));
 const PYTHON = fileURLToPath(new URL('script-python.py', import.meta.url));
@@ -23,7 +24,7 @@ function upFrom(file, names) {
   }
 }
 
-function commandFor({ file, args, cwd, env, joinable }) {
+function commandFor({ file, args, cwd, env, line, joinable }) {
   if (file.endsWith('.py')) {
     if (!joinable) throw refused("in the user's Chrome a script is JavaScript; Python scripts run in a private browser");
     const python = upFrom(file, ['.venv/bin/python', 'venv/bin/python']) ?? (env.VIRTUAL_ENV ? path.join(env.VIRTUAL_ENV, 'bin/python') : 'python3');
@@ -39,10 +40,11 @@ function commandFor({ file, args, cwd, env, joinable }) {
     throw refused(`@playwright/test is not installed for ${file}`);
   }
   const config = upFrom(file, ['ts', 'js', 'mjs', 'cjs', 'mts', 'cts'].map(kind => `playwright.config.${kind}`));
+  const at = line && testAt(line, fs.readFileSync(file, 'utf8'));
   const named = file.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   return {
     command: process.execPath, test: true, cwd: config ? path.dirname(config) : path.dirname(file),
-    argv: [cli, 'test', `${named}$`, '--workers=1', '--retries=0', '--reporter=line', '--timeout=0', ...args],
+    argv: [cli, 'test', `${named}$${at ? `:${at}` : ''}`, '--workers=1', '--retries=0', '--reporter=line', '--timeout=0', ...args],
   };
 }
 
@@ -67,7 +69,9 @@ async function shared(browser) {
 export async function runScript({ page, address, file: named, args = [], untilLine, timeoutMs, signal, cwd = process.cwd(), env: base = process.env }) {
   if (!fs.existsSync(named)) throw refused(`there is no script at ${named}`);
   const file = fs.realpathSync(named);
-  const { command, argv, test = false, cwd: folder } = commandFor({ file, args, cwd, env: base, joinable: Boolean(address) });
+  const { command, argv, test = false, cwd: folder } = commandFor({ file, args, cwd, env: base, line: untilLine, joinable: Boolean(address) });
+  const problem = untilLine && !file.endsWith('.py') && whyNot(untilLine, fs.readFileSync(file, 'utf8'));
+  if (problem) throw refused(`${path.basename(file)} cannot stop at line ${untilLine}: ${problem}. Nothing was run`);
   const cdp = await page.context().newCDPSession(page);
   const { targetInfo } = await cdp.send('Target.getTargetInfo');
   await cdp.detach();
@@ -85,8 +89,9 @@ export async function runScript({ page, address, file: named, args = [], untilLi
     file, args, line: untilLine, test, targetId: targetInfo.targetId, control: `http://127.0.0.1:${door.port}`,
     ...(served ? { endpoint: served.endpoint } : { relay: `ws://127.0.0.1:${door.port}` }),
   };
-  const env = { ...base, BROWSER_TABS_SCRIPT: JSON.stringify(given), ...(test ? { NODE_OPTIONS: `${base.NODE_OPTIONS ?? ''} --import=${pathToFileURL(NODE)}`.trim() } : {}) };
+  const env = { ...base, BROWSER_TABS_SCRIPT: JSON.stringify(given), ...(test ? { NODE_OPTIONS: `${base.NODE_OPTIONS ?? ''} --disable-warning=DEP0205 --import=${pathToFileURL(NODE)}`.trim() } : {}) };
   let output = '';
+  let dropped = 0;
   const timer = setTimeout(() => end('timeout'), timeoutMs);
   const aborted = () => end('aborted');
   signal?.addEventListener('abort', aborted, { once: true });
@@ -106,7 +111,11 @@ export async function runScript({ page, address, file: named, args = [], untilLi
       };
       for (const stream of [child.stdout, child.stderr]) {
         const decoder = new StringDecoder('utf8');
-        stream.on('data', chunk => { output = (output + decoder.write(chunk)).slice(-KEPT_CHARS); });
+        stream.on('data', chunk => {
+          output += decoder.write(chunk);
+          dropped += Math.max(0, output.length - KEPT_CHARS);
+          output = output.slice(-KEPT_CHARS);
+        });
       }
       child.once('error', reject);
       child.once('exit', () => tell('SIGKILL'));
@@ -116,7 +125,8 @@ export async function runScript({ page, address, file: named, args = [], untilLi
       });
       if (ending.reason || signal?.aborted) end('aborted');
     });
-    return { output: output.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '').trim(), code, ended: ending.reason };
+    const shown = output.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '').trim();
+    return { output: dropped ? `[the first ${dropped} characters were dropped; write long output to a file]\n${shown}` : shown, code, ended: ending.reason };
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener('abort', aborted);

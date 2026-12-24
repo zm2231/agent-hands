@@ -29,4 +29,4 @@ jobs:
       - run: npm run build
       - run: npm test
       - run: python3 -m venv "$RUNNER_TEMP/python" && "$RUNNER_TEMP/python/bin/pip" install --quiet playwright==1.58.0
-      - run: BROWSER_TABS_PYTHON="$RUNNER_TEMP/python/bin/python" npm run test:tabs
+      - run: VIRTUAL_ENV="$RUNNER_TEMP/python" BROWSER_TABS_PYTHON="$RUNNER_TEMP/python/bin/python" npm run test:tabs

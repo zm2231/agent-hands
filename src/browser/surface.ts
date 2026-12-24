@@ -374,7 +374,8 @@ function runsFor(schema: Record<string, unknown>): Runs {
       if (inHeadless) checkName(browser ?? headlessRef!.name);
       return (step) => checkStep(step, schema, inHeadless);
     },
-    hold({ refId, browser, url }, work, signal) {
+    async hold({ refId, browser, url, ownTab }, work, signal) {
+      if (browser !== undefined && url === undefined && !ownTab && headless.list().includes(browser)) refId = (await headless.tabs(browser)).at(-1)?.ref_id as string | undefined;
       if (browser !== undefined || parseHeadlessRef(refId)) return headless.batch(refId !== undefined ? { refId } : { name: browser!, fields: { url: url ?? BLANK } }, work, signal);
       return holdUserTab(refId, url ?? BLANK, signal, work);
     },

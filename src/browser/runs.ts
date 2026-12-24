@@ -284,6 +284,7 @@ class Run {
     const { length } = this.steps;
     if (this.state === "running") return `running step ${Math.max(this.current, this.next) + 1} of ${length}. ${this.words.ask(this.id)}`;
     if (this.state === "done") return `done, ${length} steps${this.why ? `; ${this.why}` : ""}`;
+    if (this.state === "failed" && this.tried.has(this.next)) return `failed ${this.why}. It submits, so it may have gone through. ${this.choices(this.next, length)}`;
     return `${this.state} ${this.why}${this.state === "failed" ? `. Fix the page or the step, then ${this.words.goOn(this.id)}` : `. To go on: ${this.words.goOn(this.id)}`}`;
   }
 

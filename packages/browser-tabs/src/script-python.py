@@ -1,3 +1,4 @@
+import ast
 import contextlib
 import json
 import os
@@ -134,6 +135,8 @@ def run(**names):
 
 
 source = pathlib.Path(file).read_text()
+if line and not any(isinstance(node, ast.stmt) and node.lineno == line for node in ast.walk(ast.parse(source))):
+    sys.exit(f"{os.path.basename(file)} cannot stop at line {line}: no statement begins there. Nothing was run.")
 if "sync_playwright" in source or "async_playwright" in source:
     run()
 else:

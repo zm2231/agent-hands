@@ -1,12 +1,15 @@
+import { createHook } from 'node:async_hooks';
 import { readFileSync } from 'node:fs';
-import { createRequire, register, registerHooks } from 'node:module';
-import { pathToFileURL } from 'node:url';
+import module, { createRequire, register } from 'node:module';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { initialize, stopAt } from './script-line.mjs';
 
 const { file, args, line, control, relay, endpoint, targetId, test } = JSON.parse(process.env.BROWSER_TABS_SCRIPT);
 const PLAYWRIGHTS = ['@playwright/test', 'playwright', 'playwright-core'];
 const APPLIED = new Set(['viewport', 'screen', 'baseURL', 'storageState', 'extraHTTPHeaders', 'geolocation', 'permissions', 'offline', 'colorScheme', 'reducedMotion', 'acceptDownloads']);
 const USUAL = { deviceScaleFactor: 1, javaScriptEnabled: true, serviceWorkers: 'allow', locale: 'en-US' };
+const { registerHooks } = module;
+if (!registerHooks) throw new Error(`Scripts need Node 22.15 or later; this is ${process.version}.`);
 const own = createRequire(import.meta.url);
 const theirs = createRequire(file);
 
@@ -19,12 +22,15 @@ const found = PLAYWRIGHTS.flatMap(name => {
   }
 });
 const mine = relay && found[0] ? found[0] : own('playwright-core');
-const { connect, connectOverCDP } = mine.chromium;
+const launchers = new Set();
+const sessions = new Map();
 
-let session;
-const opened = async () => {
-  if (session && !(await session).browser.isConnected()) session = undefined;
-  return session ??= join();
+// Each copy of Playwright that the script loads joins on its own, since one copy's
+// expect does not know another copy's page.
+const opened = async (chromium = mine.chromium) => {
+  const known = await sessions.get(chromium);
+  if (!known?.browser.isConnected()) sessions.set(chromium, join(chromium));
+  return sessions.get(chromium);
 };
 
 async function targetOf(page) {
@@ -34,8 +40,8 @@ async function targetOf(page) {
   return targetInfo.targetId;
 }
 
-async function join() {
-  const browser = await (relay ? connectOverCDP.call(mine.chromium, relay) : connect.call(mine.chromium, endpoint));
+async function join(chromium) {
+  const browser = await (relay ? chromium.connectOverCDP(relay) : chromium.connect(endpoint));
   let page;
   for (const candidate of browser.contexts().flatMap(context => context.pages())) {
     if (await targetOf(candidate).catch(() => '') === targetId) page = candidate;
@@ -54,14 +60,25 @@ async function join() {
   };
   based(page);
   context.newPage = async () => {
-    if (given || page.isClosed()) return based(await newPage.call(context));
-    given = true;
-    return page;
+    if (launchers.has(chromium) && !given && !page.isClosed()) {
+      given = true;
+      return page;
+    }
+    const made = based(await newPage.call(context));
+    ours.add(made);
+    return made;
   };
   context.close = async () => {};
+  // The user's Chrome is one context, which also holds the tabs of other agents.
+  const ours = new Set([page]);
+  if (endpoint) {
+    const { pages } = context;
+    context.pages = () => pages.call(context).filter(one => ours.has(one));
+    page.on('popup', one => ours.add(one));
+  }
   if (relay) {
     browser.newContext = async (given = {}) => {
-      if (!first) return newContext.call(browser, given);
+      if (!first || !launchers.has(chromium)) return newContext.call(browser, given);
       const options = { ...given };
       await browser._instrumentation?.runBeforeCreateBrowserContext?.(options);
       for (const [name, value] of Object.entries(browser._browserType?._playwright?._defaultContextOptions ?? browser._browserType?._defaultContextOptions ?? {})) options[name] ??= value;
@@ -96,16 +113,21 @@ async function prepare(context, page, options) {
   if (left.length > 0) console.error(`Not applied, because the tab was already open: ${left.join(', ')}.`);
 }
 
-for (const { chromium } of [...found, { chromium: mine.chromium }]) {
+function redirect({ chromium }) {
   const type = Object.getPrototypeOf(chromium);
   const start = async (kind, pick) => {
     if (!relay) throw new Error("In the user's Chrome a script works in the tab it is given: use page, and leave out launch and close.");
     if (kind.name() !== 'chromium') throw new Error(`This session is Chrome, not ${kind.name()}. For a test, pass its Chromium project, such as --project=chromium.`);
-    return pick(await opened());
+    launchers.add(kind);
+    // A copy with no dialog listener would dismiss dialogs before the script's own copy sees them.
+    if (kind !== mine.chromium && sessions.has(mine.chromium)) (await opened()).page.on('dialog', () => {});
+    return pick(await opened(kind));
   };
   type.launch = function () { return start(this, ({ browser }) => browser); };
   type.launchPersistentContext = function () { return start(this, ({ context }) => context); };
 }
+
+for (const copy of [...found, mine]) redirect(copy);
 
 globalThis.__stopHere = () => {
   setInterval(() => {}, 60_000);
@@ -126,11 +148,33 @@ if (line && test) {
   });
 }
 
+// Playwright keeps timers of its own while it is connected, so only the script's count.
+function scriptTimers() {
+  const live = new Map();
+  createHook({
+    init(id, type, _, timer) {
+      if (type !== 'Timeout') return;
+      const caller = new Error().stack.split('\n').slice(2).find(one => !one.includes('node:'));
+      if (!caller || !/\/playwright(-core)?\//.test(caller) && !caller.includes(import.meta.url)) live.set(id, timer);
+    },
+    destroy: id => live.delete(id),
+  }).enable();
+  return () => [...live.values()].some(timer => timer.hasRef());
+}
+
 if (!test) {
+  const waiting = scriptTimers();
+  const copies = new Set();
   registerHooks({
     resolve(name, context, next) {
       try {
-        return next(name, context);
+        const resolved = next(name, context);
+        const [, folder] = /^(file:.*\/(?:@playwright\/test|playwright(?:-core)?)\/)index\.m?js$/.exec(resolved.url) ?? [];
+        if (folder && !copies.has(folder)) {
+          copies.add(folder);
+          redirect(own(fileURLToPath(`${folder}index.js`)));
+        }
+        return resolved;
       } catch (error) {
         if (!PLAYWRIGHTS.slice(1).includes(name)) throw error;
         return next(context.conditions.includes('import') ? import.meta.resolve('playwright-core') : pathToFileURL(own.resolve('playwright-core')).href, context);
@@ -147,7 +191,7 @@ if (!test) {
   }
   // An async main nobody awaits is still running here, and only its calls show it.
   const calls = page._connection?._callbacks;
-  const busy = () => calls?.size > 0 || process.getActiveResourcesInfo().some(kind => /^(Timeout|Immediate|FSReq|Process|TCPConnect|HTTP)/.test(kind));
+  const busy = () => calls?.size > 0 || waiting() || process.getActiveResourcesInfo().some(kind => /^(Immediate|FSReq|Process|TCPConnect|HTTP)/.test(kind));
   for (let quiet = 0; quiet < 3 && browser.isConnected(); quiet = busy() ? 0 : quiet + 1) await new Promise(resolve => setTimeout(resolve, 20));
-  await browser.close();
+  for (const joined of sessions.values()) await (await joined).browser.close();
 }

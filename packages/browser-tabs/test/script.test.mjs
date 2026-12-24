@@ -182,12 +182,84 @@ test('a tab keeps its dialogs, downloads and new pages in order around a script'
     console.log(await page.locator('#out').innerText());`);
   const { opened, dialog, ran } = await tabs.runFile({ ...at, file });
   assert.deepEqual([ran.output, dialog, asked], ['true', undefined, []]);
-  assert.deepEqual(opened.map(({ url }) => url), [`${base}/cookie`]);
+  assert.deepEqual(opened.map(({ url }) => url), ['about:blank', `${base}/cookie`]);
   await tabs.act({ owner: 'a', tab, kind: 'click', selector: 'text=Ask' });
   assert.deepEqual(asked, ['Sure?']);
   const [download] = await Promise.all([mine.waitForEvent('download'), mine.evaluate(`Object.assign(document.createElement('a'), { href: 'data:text/plain,hello', download: 'h.txt' }).click()`)]);
   assert.equal(fs.readFileSync(await download.path(), 'utf8'), 'hello');
   await assert.rejects(tabs.runFile({ ...at, file: '/nope.mjs' }), /no script at/);
+});
+
+test('a script that imports Playwright from elsewhere still gets the open tab, and ends when done', async () => {
+  const elsewhere = createRequire(import.meta.url).resolve('playwright-core').replace(/index\.js$/, 'index.mjs');
+  const file = write('project/elsewhere.mjs', `import { chromium } from '${elsewhere}';
+const browser = await chromium.launch();
+const mine = await browser.newPage();
+await mine.goto('${base}');
+mine.on('dialog', dialog => dialog.accept());
+await mine.getByRole('button', { name: 'Ask' }).click();
+console.log(await mine.locator('#out').innerText(), await (await mine.context().request.get('${base}/cookie')).text());
+await browser.close();
+`);
+  const { output, code, ended } = await run(file);
+  assert.deepEqual([output, code, ended], ['true sid=mine', 0, undefined]);
+  assert.equal(await out(), 'true');
+});
+
+test('work that nobody awaits is finished before the script ends', async () => {
+  const file = write('plain/loose.mjs', `import { setTimeout as pause } from 'node:timers/promises';
+(async () => { await pause(300); await page.fill('#name', 'late'); setTimeout(() => console.log('timer'), 300); })();`);
+  assert.equal((await run(file)).output, 'timer');
+  assert.equal(await page.inputValue('#name'), 'late');
+});
+
+test('a line that cannot be stopped at is refused before anything runs', async () => {
+  const file = write('plain/lines.mjs', "console.log('ran');\nconst text = `a\nb`;\nif (text)\n  console.log(\n    'more');\nfunction plain() {\n  return 1;\n}\nplain();\n");
+  for (const line of [3, 5, 6, 8, 99]) await assert.rejects(run(file, { untilLine: line }), /cannot stop at line/, String(line));
+  const { output, ended } = await run(file, { untilLine: 10 });
+  assert.deepEqual([output, ended], ['ran\nmore', 'stopped']);
+});
+
+test('stopping in a later test runs only that test, in the open page', async () => {
+  const file = write('project/cjs/two.spec.cjs', `const { test } = require('@playwright/test');
+test('one', async ({ page }) => { await page.goto('${base}'); await page.getByLabel('Name').fill('first'); });
+test('two', async ({ page }) => {
+  await page.goto('${base}');
+  await page.getByLabel('Name').fill('second');
+  await page.getByRole('button', { name: 'Greet' }).click();
+});`);
+  const ran = await run(file, { untilLine: 6 });
+  assert.equal(ran.ended, 'stopped', ran.output);
+  assert.equal(await page.getByLabel('Name').inputValue(), 'second');
+  assert.equal(await out(), '');
+});
+
+test('output over the limit says that some was dropped', async () => {
+  const { output } = await run(write('plain/long.mjs', "console.log('first'); console.log('x'.repeat(1 << 20)); console.log('last');"));
+  assert.match(output, /^\[the first \d+ characters were dropped[^]*last$/);
+});
+
+test("in the user's Chrome a script sees only its own tabs", async () => {
+  const second = await page.context().newPage();
+  try {
+    const { output } = await run(write('plain/mine.mjs', "const before = context.pages().length; const extra = await context.newPage(); console.log(before, context.pages().length, extra !== page); await extra.close();"), { bound: true });
+    assert.equal(output, '1 2 true');
+  } finally {
+    await second.close();
+  }
+});
+
+test('Python options reach the open session', { skip: !hasPython }, async () => {
+  const file = write('plain/options.py', `from playwright.sync_api import sync_playwright
+with sync_playwright() as p:
+    browser = p.chromium.launch()
+    context = browser.new_context(base_url="${base}", viewport={"width": 500, "height": 400}, storage_state={"cookies": [{"name": "extra", "value": "1", "url": "${base}"}], "origins": []})
+    page = context.new_page()
+    page.goto("/cookie")
+    print(page.inner_text("body"), page.evaluate("innerWidth"))
+`);
+  const { output } = await run(file);
+  assert.match(output, /extra=1.* 500$/);
 });
 
 test('the other session was never touched', async () => {
