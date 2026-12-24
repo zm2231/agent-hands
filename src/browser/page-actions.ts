@@ -1,0 +1,236 @@
+import { readFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { cut } from "../kernel/cut.js";
+import type { Action, Landed, Reached, Tabs, TabState } from "@zmerchant/browser-tabs";
+import { parseKey } from "./actions/press-key.js";
+import { NETWORK_EXPRESSION, formatNetwork } from "./actions/network.js";
+import { saveScreenshot, storedResult } from "./artifacts.js";
+import { PageHistory, type PageRead } from "./page-history.js";
+import { renderSnapshot, showPage } from "./snapshot.js";
+
+const WHOLE_RESULT_BYTES = 64 << 20;
+const LINE_CHARS = 2_000;
+const ECHO_CHARS = 300;
+
+export type Fields = Record<string, unknown>;
+export type Result = Record<string, unknown> | string;
+type Arrival = { status?: number; settled?: false; opened?: Array<{ ref_id: string; url: string }>; opened_more?: number };
+
+function playwrightKey(key: string): string {
+  const { def, modifiers } = parseKey(key);
+  const held = ["Alt", "Control", "Meta", "Shift"].filter((_, bit) => modifiers & (1 << bit));
+  return [...held, def.key === " " ? "Space" : def.key].join("+");
+}
+
+export function brief(value: unknown): string {
+  const text = String(value);
+  return text.length > ECHO_CHARS ? `${cut(text, ECHO_CHARS)}…` : text;
+}
+
+function blockedBy({ dialog }: TabState, outcome: string): Error {
+  return new Error(`A dialog is open${dialog ? ` (${dialog.type}: ${JSON.stringify(brief(dialog.message))})` : ""}, so ${outcome}. Answer it with the dialog action.`);
+}
+
+function named(fields: Fields): string {
+  if (fields.ref) return brief(fields.ref);
+  if (fields.selector) return brief(fields.selector);
+  return fields.x !== undefined ? `at ${fields.x}, ${fields.y}` : "the focused element";
+}
+
+export class PageActions {
+  private readonly histories = new Map<string, PageHistory>();
+
+  constructor(private readonly tabs: Tabs, private readonly owner: string, private readonly refOf: (tab: string) => string) {}
+
+  private history(refId: string): PageHistory {
+    const known = this.histories.get(refId);
+    if (known) return known;
+    const history = new PageHistory();
+    this.histories.set(refId, history);
+    return history;
+  }
+
+  private async read(tab: string): Promise<{ state: TabState; page?: PageRead }> {
+    const { snapshot, truncated, file, ...state } = await this.tabs.snapshot({ owner: this.owner, tab, limit: WHOLE_RESULT_BYTES });
+    if (snapshot === undefined) return { state };
+    const lines = (truncated ? readFileSync(file!, "utf8") : snapshot).split("\n").filter(Boolean)
+      .map((text) => ({
+        text: text.length > LINE_CHARS ? `${cut(text, LINE_CHARS)}… (cut; use the text action)` : text,
+        // The page itself is marked active only while nothing in it has the focus.
+        compare: text.replace(/^- generic \[active\]/, "- generic"),
+      }));
+    return { state, page: { title: state.title, url: state.url, lines } };
+  }
+
+  async page(tab: string, fields: Fields, pattern?: string, landed?: Landed): Promise<Result> {
+    const { state, page } = await this.read(tab);
+    if (!page) {
+      if (!landed) throw blockedBy(state, "the page cannot be read");
+      return this.landed({ ...landed, ...state }, "A dialog is open, so the page cannot be read. Answer it with the dialog action.");
+    }
+    const refId = this.refOf(tab);
+    return renderSnapshot(showPage(refId, page, {
+      history: this.history(refId),
+      since: fields.since as string | undefined,
+      pattern,
+      lineno: fields.lineno as number | undefined,
+      responseLength: fields.response_length as string | undefined,
+      landed: this.arrival(landed),
+    }));
+  }
+
+  private async observed(tab: string, action: string, fields: Fields): Promise<Result> {
+    const refId = this.refOf(tab);
+    const history = this.history(refId);
+    if (!history.latest) {
+      const { page } = await this.read(tab);
+      if (page) history.add(page.lines);
+    }
+    const since = history.latest;
+    const outcome = await this.carryOut(tab, action, fields) as Record<string, unknown>;
+    if (outcome.closed || outcome.dialog) return outcome;
+    try {
+      const { state, page } = await this.read(tab);
+      if (!page) return { ...outcome, dialog: state.dialog };
+      const { settled, opened, opened_more, result } = outcome as Arrival & { result: string };
+      return renderSnapshot(showPage(refId, page, { history, since, landed: { settled, opened, opened_more, result } }));
+    } catch (error) {
+      return { ...outcome, changes: `The page could not be read afterwards: ${error instanceof Error ? error.message : String(error)}` };
+    }
+  }
+
+  private answer(state: TabState, more: Record<string, unknown>): Record<string, unknown> {
+    const { tab, url, title, dialog } = state;
+    return { ref_id: this.refOf(tab), ...more, url, title, ...(dialog ? { dialog } : {}) };
+  }
+
+  private arrival(state?: Reached): Arrival {
+    return {
+      ...(state?.status ? { status: state.status } : {}),
+      ...(state?.settled === false ? { settled: false as const } : {}),
+      ...(state?.opened ? { opened: state.opened.map(({ tab, url }) => ({ ref_id: this.refOf(tab), url })) } : {}),
+      ...(state?.openedMore ? { opened_more: state.openedMore } : {}),
+    };
+  }
+
+  landed(state: Reached, result: string): Record<string, unknown> {
+    return this.answer(state, { result, ...this.arrival(state) });
+  }
+
+  private async act(action: Omit<Action, "owner">, done: string): Promise<Result> {
+    const outcome = await this.tabs.act({ owner: this.owner, ...action });
+    if (outcome.closed) return { ref_id: this.refOf(outcome.tab), result: `${done}. The page closed its own tab.`, closed: true };
+    return this.landed(outcome, done);
+  }
+
+  private async evaluated(at: { owner: string; tab: string }, expression: string, ref?: string, timeoutMs?: number): Promise<{ state: TabState; value: string }> {
+    const { result, ...state } = await this.tabs.evaluate({ ...at, limit: WHOLE_RESULT_BYTES, expression, ref, timeoutMs });
+    if (result === undefined) throw blockedBy(state, "the script did not finish");
+    return { state, value: result };
+  }
+
+  perform(tab: string, action: string, fields: Fields): Promise<Result> {
+    return fields.observe === true ? this.observed(tab, action, fields) : this.carryOut(tab, action, fields);
+  }
+
+  private async carryOut(tab: string, action: string, fields: Fields): Promise<Result> {
+    const at = { owner: this.owner, tab };
+    const part = { ref: fields.ref as string | undefined, selector: fields.selector as string | undefined };
+    const point = { x: fields.x as number | undefined, y: fields.y as number | undefined };
+    const text = fields.text as string | undefined;
+    const refId = this.refOf(tab);
+    switch (action) {
+      case "open":
+        return this.page(tab, fields);
+      case "find":
+        if (typeof fields.pattern !== "string" || !fields.pattern) throw new Error("find requires a pattern.");
+        return this.page(tab, fields, fields.pattern);
+      case "click":
+        return this.act({ tab, kind: "click", ...part, ...point }, `Clicked ${named(fields)}`);
+      case "hover":
+        return this.act({ tab, kind: "hover", ...part, ...point }, `Pointer over ${named(fields)}`);
+      case "type":
+        if (typeof text !== "string") throw new Error("type requires text.");
+        return this.act({ tab, kind: "type", ...part, text }, `Typed ${text.length} characters into ${named(fields)}`);
+      case "press_key":
+        return this.act({ tab, kind: "press", ...part, key: playwrightKey(String(fields.key ?? "")) }, `Pressed ${brief(fields.key)}`);
+      case "select":
+        return this.act({ tab, kind: "select", ...part, values: fields.values as string[] }, `Selected in ${named(fields)}`);
+      case "drag":
+        return this.act({ tab, kind: "drag", ...part, target: fields.target as string }, `Dragged ${named(fields)} to ${brief(fields.target)}`);
+      case "upload":
+        return this.act({ tab, kind: "upload", ...part, files: fields.files as string[] }, `Set files on ${named(fields)}`);
+      case "scroll": {
+        const { tab: _, url, title, dialog, ...result } = await this.tabs.scroll({ ...at, ref: part.ref, to: fields.to as "top" | "bottom" | undefined, by: fields.by as number | undefined });
+        return this.answer({ tab, url, title, dialog }, result);
+      }
+      case "navigate": {
+        const state = await this.tabs.navigate({ ...at, url: String(fields.url ?? "") });
+        return this.landed(state, `Navigated to ${brief(fields.url)}`);
+      }
+      case "wait": {
+        const state = await this.tabs.wait({
+          ...at, ...part, text,
+          url: fields.url as string | undefined,
+          expression: fields.expression as string | undefined,
+          ms: fields.ms as number | undefined,
+          timeoutMs: fields.timeout_ms as number | undefined,
+        });
+        if (state.dialog) throw blockedBy(state, "the wait ended early");
+        return this.answer(state, { result: "Done waiting." });
+      }
+      case "dialog": {
+        const outcome = await this.tabs.dialog({ ...at, accept: fields.accept === true, text });
+        if (outcome.closed) return { ref_id: refId, result: "Dialog answered. The page closed its own tab.", closed: true };
+        return this.landed(outcome, fields.accept === true ? "Dialog accepted." : "Dialog dismissed.");
+      }
+      case "resize": {
+        const state = await this.tabs.resize({ ...at, width: fields.width as number, height: fields.height as number });
+        return this.answer(state, { result: `Resized to ${fields.width} by ${fields.height}` });
+      }
+      case "screenshot": {
+        const shot = await this.tabs.screenshot({ ...at, ...part, fullPage: fields.full_page === true });
+        if (!shot.file) throw blockedBy(shot, "no screenshot was taken");
+        const file = await saveScreenshot(await readFile(shot.file), refId, undefined, "png");
+        return { ref_id: refId, file, width: shot.width, height: shot.height, dpr: 1, coordinates: "CSS pixels" };
+      }
+      case "text": {
+        const { text: body, ...state } = await this.tabs.text({ ...at, ...part, limit: WHOLE_RESULT_BYTES });
+        if (body === undefined) throw blockedBy(state, "the text cannot be read");
+        return this.answer(state, await storedResult("text", body));
+      }
+      case "links": {
+        const { links, ...state } = await this.tabs.links({ ...at, ...part, limit: WHOLE_RESULT_BYTES });
+        if (links === undefined) throw blockedBy(state, "the links cannot be read");
+        return this.answer(state, await storedResult("links", links));
+      }
+      case "console": {
+        const { console: body, entries, dropped, ...state } = await this.tabs.console({ ...at, limit: WHOLE_RESULT_BYTES, errors: fields.errors === true, clear: fields.clear === true });
+        return this.answer(state, { entries, ...(dropped ? { dropped } : {}), ...await storedResult("console", body) });
+      }
+      case "evaluate": {
+        const { value } = await this.evaluated(at, String(fields.expression ?? ""), part.ref, fields.timeout_ms as number | undefined);
+        return { ref_id: refId, ...await storedResult("value", value) };
+      }
+      case "html": {
+        const { value } = part.ref
+          ? await this.evaluated(at, "element => element.outerHTML", part.ref)
+          : await this.evaluated(at, part.selector
+            ? `document.querySelector(${JSON.stringify(part.selector)})?.outerHTML ?? ""`
+            : "document.documentElement.outerHTML");
+        if (part.selector && value === "") throw new Error(`nothing on the page matches ${JSON.stringify(part.selector)}`);
+        return { ref_id: refId, ...await storedResult("html", value) };
+      }
+      case "network": {
+        const { value } = await this.evaluated(at, NETWORK_EXPRESSION);
+        return { ref_id: refId, ...await storedResult("network", formatNetwork(value)) };
+      }
+      case "close":
+        await this.tabs.close(at);
+        this.histories.delete(refId);
+        return { ref_id: refId, result: "Tab closed." };
+      default:
+        throw new Error(`Unhandled action: ${action}`);
+    }
+  }
+}
