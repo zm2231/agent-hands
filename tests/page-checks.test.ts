@@ -75,6 +75,28 @@ describe("the accessibility and speed checks", { timeout: 60_000 }, () => {
     await expect(check("accessibility", page, { strict: true })).rejects.toThrow("2 accessibility problems");
   });
 
+  it("says which frames it did not look into", async () => {
+    const page = `${CLEAN}<iframe title=one src="about:blank"></iframe><div id=host></div><script>host.attachShadow({ mode: "open" }).innerHTML = '<iframe title=two src="about:blank"></iframe>'</script>`;
+    expect((await check<Accessibility>("accessibility", page)).frames_not_checked).toBe(2);
+    expect((await check<Accessibility>("accessibility", page, { selector: "[title=one]" })).frames_not_checked).toBe(1);
+    expect((await check<Accessibility>("accessibility", page, { selector: "#host" })).frames_not_checked).toBe(1);
+  });
+
+  it("does not set off a page's own axe setter", async () => {
+    const page = `${CLEAN}<script>Object.defineProperty(window, "axe", { configurable: true, get: () => "mine", set: () => { document.body.innerHTML += "<button></button>"; } })</script>`;
+    expect((await check<Accessibility>("accessibility", page)).problems).toEqual([]);
+  });
+
+  it("does not count work long after the load, and says when sizes or requests are missing", async () => {
+    const later = await check<Speed>("speed", `${CLEAN}<script>setTimeout(() => { for (const end = Date.now() + 500; Date.now() < end;); }, 5600)</script>`, {}, 6500);
+    expect(later).toMatchObject({ blocked_ms: 0, problems: [] });
+    expect(later).not.toHaveProperty("more_requests");
+    const many = await check<Speed>("speed", `${CLEAN}<script>for (let i = 0; i < 300; i++) fetch("/x" + i); fetch(location.origin.replace("127.0.0.1", "localhost") + "/far", { mode: "no-cors" })</script>`, {}, 3000);
+    expect(many).toMatchObject({ more_requests: true, requests: 251 });
+    const far = await check<Speed>("speed", `${CLEAN}<script>fetch(location.origin.replace("127.0.0.1", "localhost") + "/far", { mode: "no-cors" })</script>`, {}, 1000);
+    expect(far.sizes_unknown).toBe(1);
+  });
+
   it.each(SLOW)("finds: %s", async (problem, selector, html) => {
     const body = problem.startsWith("nothing") ? `<!doctype html><title>Slow</title>${html}<h1>Shop</h1>` : CLEAN + html;
     const { problems } = await check<Speed>("speed", body, {}, 3000);

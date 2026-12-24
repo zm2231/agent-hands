@@ -41,7 +41,8 @@ export function print(command: Command, data: Data, session: string): string {
     ].join("\n");
     case "speed": return [
       ...[["Server answered", "first_byte_ms"], ["First content", "first_paint_ms"], ["Main content", "main_content_ms"], ["Loaded", "loaded_ms"], ["Blocked by scripts", "blocked_ms"]].flatMap(([label, key]) => data[key] === undefined ? [] : [`${label}: ${(data[key] / 1000).toFixed(2)} s`]),
-      `Layout shift: ${data.layout_shift}`, `Requests: ${data.requests}, ${data.downloaded_kb} kB`,
+      `Layout shift: ${data.layout_shift}`,
+      `Requests: ${data.requests}${data.more_requests ? " or more" : ""}, ${data.downloaded_kb} kB${data.sizes_unknown ? `, without ${data.sizes_unknown} from other sites that do not give their size` : ""}`,
       ...problemLines("speed", data),
       ...(data.not_measured ? [data.not_measured] : []),
     ].join("\n");

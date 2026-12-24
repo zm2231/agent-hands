@@ -5,7 +5,7 @@ import { inPage, type Helpers, type Problem } from "./layout.js";
 export type Accessibility = { problems: Problem[]; more_problems?: number; undecided?: string[]; frames_not_checked?: number };
 export type Speed = {
   first_byte_ms: number; first_paint_ms?: number; main_content_ms?: number; main_content?: string; loaded_ms?: number;
-  layout_shift: number; blocked_ms: number; requests: number; downloaded_kb: number; problems: Problem[]; not_measured?: string;
+  layout_shift: number; blocked_ms: number; requests: number; more_requests?: true; downloaded_kb: number; sizes_unknown?: number; problems: Problem[]; not_measured?: string;
 };
 type AxeNode = { element?: Element; html: string } & Record<"any" | "all" | "none", Array<{ message: string }>>;
 type AxeResult = { help: string; impact?: string; nodes: AxeNode[] };
@@ -30,7 +30,8 @@ async function accessibility({ nameOf, selectorOf, axe }: Helpers & { axe: Axe }
     }));
   });
   more += Math.max(problems.length - MOST, 0);
-  const frames = (target ?? document).querySelectorAll("iframe").length;
+  const framesIn = (root: ParentNode): number => [...root.querySelectorAll("*")].reduce((count, element) => count + (element.shadowRoot ? framesIn(element.shadowRoot) : 0) + (element.matches("iframe, frame") ? 1 : 0), 0);
+  const frames = framesIn(target ?? document) + (target?.shadowRoot ? framesIn(target.shadowRoot) : 0) + (target?.matches("iframe, frame") ? 1 : 0);
   return {
     problems: problems.slice(0, MOST),
     ...(more ? { more_problems: more } : {}),
@@ -55,7 +56,9 @@ async function speed({ nameOf, selectorOf }: Helpers): Promise<Speed> {
   const paint = performance.getEntriesByName("first-contentful-paint")[0]?.startTime;
   const main = largest.at(-1);
   const begun = (page as PerformanceNavigationTiming & { activationStart?: number }).activationStart ?? 0;
-  const ms = (time: number) => Math.round(time - begun);
+  const ms = (time: number) => Math.max(Math.round(time - begun), 0);
+  const FULL = 250;
+  const LOADED_AFTER_MS = 5000;
   const seconds = (time: number) => `${(time / 1000).toFixed(1)} s`;
   const problems: Problem[] = [];
 
@@ -68,11 +71,13 @@ async function speed({ nameOf, selectorOf }: Helpers): Promise<Speed> {
     const sum = run.reduce((total, { value }) => total + value, 0);
     if (sum > shift) [shift, worst] = [sum, run];
   }
-  const blocked = tasks.filter(({ startTime }) => paint === undefined || startTime >= paint).reduce((total, { duration }) => total + Math.max(duration - 50, 0), 0);
+  const loadEnds = (page.loadEventEnd || Infinity) + LOADED_AFTER_MS;
+  const loading = tasks.filter(({ startTime }) => startTime >= (paint ?? 0) && startTime <= loadEnds);
+  const blocked = loading.reduce((total, { duration }) => total + Math.max(duration - 50, 0), 0);
 
   const first = ms(page.responseStart);
   if (first > 800) problems.push({ problem: "the server answered late", detail: `after ${seconds(first)}; aim for under 0.8 s` });
-  const holding = files.filter((file) => (file as PerformanceResourceTiming & { renderBlockingStatus?: string }).renderBlockingStatus === "blocking").sort((a, b) => b.responseEnd - a.responseEnd);
+  const holding = files.filter((file) => (file as PerformanceResourceTiming & { renderBlockingStatus?: string }).renderBlockingStatus === "blocking" && file.responseEnd <= (paint ?? 0)).sort((a, b) => b.responseEnd - a.responseEnd);
   if (paint !== undefined && ms(paint) > 1800) problems.push({ problem: "nothing showed for a long time", detail: `the first text or picture came after ${seconds(ms(paint))}; aim for under 1.8 s${holding.length ? `. It waited for ${holding.slice(0, 3).map(({ name, responseEnd }) => `${name.slice(0, 120)} (until ${seconds(ms(responseEnd))})`).join(", ")}` : ""}` });
   if (main && ms(main.startTime) > 2500) problems.push({ problem: "the main content came late", ...(main.element ? { element: nameOf(main.element), selector: selectorOf(main.element) } : {}), detail: `after ${seconds(ms(main.startTime))}; aim for under 2.5 s${main.url ? `. It is ${main.url.slice(0, 160)}` : ""}` });
   if (shift > 0.1) {
@@ -84,12 +89,13 @@ async function speed({ nameOf, selectorOf }: Helpers): Promise<Speed> {
       }
     }
     const moved = [...by].sort((a, b) => b[1] - a[1]).slice(0, 5);
-    const detail = `the page's shift is ${shift.toFixed(2)}; aim for under 0.1`;
+    const detail = `${seconds(ms(worst[0].startTime))} after the load began. The page's shift is ${shift.toFixed(2)}; aim for under 0.1`;
     if (moved.length === 0) problems.push({ problem: "the page jumped", detail });
-    for (const [element, value] of moved) problems.push({ problem: "it jumped while the page was in use", element: nameOf(element), selector: selectorOf(element), detail: `by ${value.toFixed(2)}; ${detail}` });
+    for (const [element, value] of moved) problems.push({ problem: "it jumped while the page was in use", element: nameOf(element), selector: selectorOf(element), detail: `by ${value.toFixed(2)}, ${detail}` });
   }
-  if (blocked > 200) problems.push({ problem: "scripts blocked the page", detail: `for ${seconds(blocked)} in all, the longest ${seconds(Math.max(...tasks.map(({ duration }) => duration)))}; aim for under 0.2 s` });
+  if (blocked > 200) problems.push({ problem: "scripts blocked the page", detail: `for ${seconds(blocked)} in all, the longest ${seconds(Math.max(...loading.map(({ duration }) => duration)))}; aim for under 0.2 s` });
 
+  const unknown = files.filter(({ transferSize, decodedBodySize, name }) => transferSize === 0 && decodedBodySize === 0 && new URL(name, location.href).origin !== location.origin).length;
   return {
     first_byte_ms: first,
     ...(paint === undefined ? {} : { first_paint_ms: ms(paint) }),
@@ -98,7 +104,9 @@ async function speed({ nameOf, selectorOf }: Helpers): Promise<Speed> {
     layout_shift: Math.round(shift * 1000) / 1000,
     blocked_ms: Math.round(blocked),
     requests: files.length + 1,
+    ...(files.length >= FULL ? { more_requests: true as const } : {}),
     downloaded_kb: Math.round([page, ...files].reduce((total, { transferSize }) => total + transferSize, 0) / 1024),
+    ...(unknown ? { sizes_unknown: unknown } : {}),
     problems,
     ...(paint === undefined || !main ? { not_measured: "Chrome did not record when the content showed, as happens in a tab that was not in front while it loaded, or a page with no content yet" } : {}),
   };
@@ -108,7 +116,7 @@ let axeSource: string | undefined;
 
 export function accessibilityScript(): string {
   axeSource ??= readFileSync(createRequire(import.meta.url).resolve("axe-core/axe.min.js"), "utf8");
-  return inPage(accessibility, `, axe: (() => { const [module, exports, define] = []; const own = Object.getOwnPropertyDescriptor(window, "axe"); try { ${axeSource}\n; return window.axe; } finally { if (own) Object.defineProperty(window, "axe", own); else delete window.axe; } })()`);
+  return inPage(accessibility, `, axe: (() => { const [module, exports, define] = []; const own = Object.getOwnPropertyDescriptor(window, "axe"); try { if (!own || own.configurable) Object.defineProperty(window, "axe", { value: undefined, writable: true, configurable: true }); ${axeSource}\n; return window.axe; } finally { if (own) Object.defineProperty(window, "axe", own); else delete window.axe; } })()`);
 }
 
 export const speedScript = inPage(speed);
