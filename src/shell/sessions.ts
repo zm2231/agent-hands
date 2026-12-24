@@ -11,6 +11,7 @@ import { Runs, type Words } from "../browser/runs.js";
 import { describeDownload } from "../browser/snapshot.js";
 import { browserFields, checkStep } from "../browser/surface.js";
 import { comparedWith, earlierScreenshot } from "../browser/compare-images.js";
+import { checkedLayout, layoutScript } from "../browser/layout.js";
 import { offerWindow } from "../browser/tell-user.js";
 import { UserWindow } from "../browser/user-window.js";
 import { loadWorkflow } from "../browser/workflow-file.js";
@@ -566,6 +567,11 @@ export class Sessions {
       case "eval": {
         const { result } = await tabs.evaluate({ ...at, limit: LIMIT, expression: String(command.script), json: true, timeoutMs: LONG_MS });
         return result === undefined || result === "undefined" ? { done: true } : { result: JSON.parse(result) };
+      }
+      case "layout": {
+        const { result } = await tabs.evaluate({ ...at, ...target, limit: LIMIT, expression: layoutScript, json: true });
+        if (result === undefined) throw new Error("A dialog is open, so the layout cannot be read. Answer it with: dialog accept, or dialog dismiss");
+        return { ...checkedLayout(JSON.parse(result), command.strict === true) };
       }
       case "screenshot": {
         const path = typeof command.path === "string" ? command.path : join(tmpdir(), `z-agent-browser-${session.name}-${Date.now()}.png`);

@@ -161,6 +161,15 @@ describe.each(["headless", "extension", "debug port"])("the same actions in a %s
     await act("evaluate", { expression: "document.querySelector('#edge').remove()" });
   });
 
+  it("finds what is wrong with the layout, and leaves the page where it was", async () => {
+    await act("evaluate", { expression: "scrollTo(0, 0); document.body.insertAdjacentHTML('beforeend', '<div id=cut style=\"width: 40px; white-space: nowrap; overflow: hidden\">Far too long for this</div>')" });
+    const { problems } = await json("layout");
+    expect(problems).toContainEqual(expect.objectContaining({ problem: "text is cut off", selector: "#cut" }));
+    expect((await json("evaluate", { expression: "scrollY" })).value).toBe("0");
+    expect((await json("layout", { selector: "#cut" })).problems).toHaveLength(1);
+    await act("evaluate", { expression: "cut.remove()" });
+  });
+
   it("keeps console output and requests, and sends raw commands that last", async () => {
     await act("evaluate", { expression: "console.error('oops')" });
     expect((await json("console", { errors: true })).console).toContain("oops");

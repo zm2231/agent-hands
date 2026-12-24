@@ -94,6 +94,17 @@ describe.concurrent("the z-agent-browser command", { timeout: 60_000 }, () => {
     }
   });
 
+  it("checks the layout of the page and of one element", async () => {
+    const { ok, run } = shell();
+    await ok("open", base);
+    expect(await ok("layout", "--strict")).toBe("✓ No layout problems");
+    await ok("eval", "document.body.insertAdjacentHTML('beforeend', '<div id=cut style=\"width: 40px; white-space: nowrap; overflow: hidden\">Far too long for this</div>')");
+    expect(await ok("layout")).toMatch(/^✗ text is cut off: div "Far too long for this", 40x\d+ at \d+,\d+\n  #cut\n  \d+px of its width is hidden$/);
+    expect(await ok("layout", "#cut")).toContain("overflow: hidden");
+    expect(await run("layout", "--strict")).toMatchObject({ code: 1, err: expect.stringContaining("1 layout problem. #cut: text is cut off") });
+    await ok("close");
+  });
+
   it("compares screenshots, and never writes over the earlier one", async () => {
     const { home, ok, run } = shell();
     await ok("open", base);
