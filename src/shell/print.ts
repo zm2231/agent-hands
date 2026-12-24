@@ -31,6 +31,7 @@ export function print(command: Command, data: Data, session: string): string {
       ...(data.element ? [`${data.element}, ${data.box}`, ...Object.entries(data.styles).map(([name, value]) => `  ${name}: ${value}`)] : []),
       ...(data.problems.length === 0 ? ["✓ No layout problems"] : data.problems.map(({ problem, element, selector, box, detail }: Data) => `✗ ${problem}${element ? `: ${element}, ${box}\n  ${selector}` : ""}${detail ? `\n  ${detail}` : ""}`)),
       ...(data.shortened ? [`Shortened with … on purpose: ${data.shortened.join(", ")}`] : []),
+      ...(data.hidden ? [`Hidden entirely, as closed menus are: ${data.hidden.join(", ")}`] : []),
       ...(data.more_problems ? [`and ${data.more_problems} more`] : []),
       ...(data.frames_not_checked ? [`${data.frames_not_checked} embedded pages were not checked`] : []),
     ].join("\n");
