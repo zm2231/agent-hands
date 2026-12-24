@@ -123,10 +123,11 @@ const closedWhileOpening = () => failure('not_found', 'your tabs were closed whi
 
 const BLOCKED = /intercepts pointer events|element is not (?:visible|enabled|stable|editable)|element is outside of the viewport/;
 
+const plainLines = error => stripVTControlCharacters(error.message).replace(/^\w+\.\w+: (?:Error: )?/, '').split('\n');
+
 function actionFailure(error) {
   if (error instanceof TabError) return error;
-  const message = stripVTControlCharacters(error.message).replace(/^\w+\.\w+: (?:Error: )?/, '');
-  const [first, ...log] = message.split('\n');
+  const [first, ...log] = plainLines(error);
   if (error.name === 'TimeoutError' && !log.some(line => line.includes('locator resolved to'))) {
     const sought = log.map(line => /^\s*- waiting for ((?:locator|getBy\w+|frameLocator)\(.+)$/.exec(line)?.[1]).find(Boolean);
     if (sought) return failure('action_failed', `nothing on the page matches ${clipText(sought, MESSAGE_BYTES)}`);
@@ -518,7 +519,7 @@ export class Tabs {
       return { settled, status };
     } catch (error) {
       if (tab.gone) throw this.lost(tab);
-      throw failure('navigation_failed', error.message.split('\n')[0]);
+      throw failure('navigation_failed', plainLines(error)[0]);
     }
   }
 

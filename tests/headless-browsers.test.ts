@@ -139,7 +139,7 @@ describe("named headless browsers", () => {
     expect(await fail({ action: "wait", ref_id: "123", ms: 5 })).toContain("works only in a headless browser");
     expect(await fail({ action: "open", browser: "chrome", url: base })).toContain("reserved");
     expect(await fail({ action: "open", browser: "a/b", url: base })).toContain("must be a name");
-    expect(await fail({ action: "open", browser: "qa", url: "http://127.0.0.1:1/" })).toContain("ERR_");
+    expect(await fail({ action: "open", browser: "qa", url: "http://127.0.0.1:1/" })).toMatch(/^(?!.*page\.goto).*ERR_/s);
     expect(await fail({ action: "tabs", browser: "qa" })).toContain("closed");
     expect(await ok({ action: "help" })).toContain("headless");
     await close();
