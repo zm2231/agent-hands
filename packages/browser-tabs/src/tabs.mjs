@@ -281,6 +281,7 @@ export class Tabs {
     const tab = this.tab(params);
     this.drop(tab);
     tab.requests.stop();
+    tab.downloads.stop();
   }
 
   adopt(owner, page, attaching) {
@@ -1215,7 +1216,11 @@ export class Tabs {
 
   async closeOwner({ owner }) {
     const closed = [...this.tabs.values()].filter(tab => tab.owner === owner).map(tab => tab.id);
-    for (const id of closed) this.drop(this.tabs.get(id));
+    for (const id of closed) {
+      const tab = this.tabs.get(id);
+      tab.downloads.stop();
+      this.drop(tab);
+    }
     const pending = this.contexts.get(owner);
     this.contexts.delete(owner);
     if (pending) pending.closed = true;

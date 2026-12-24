@@ -289,12 +289,12 @@ export class PageActions {
         return { ref_id: refId, ...await storedResult("html", value) };
       }
       case "downloads": {
-        const { downloads } = await this.tabs.downloads({ ...at, id: fields.id as string | undefined });
+        const { downloads } = await this.tabs.downloads({ ...at, id: fields.download as string | undefined });
         return { ref_id: refId, downloads };
       }
       case "network": {
-        if (fields.id !== undefined) {
-          const { request, requestFile, body, missing, file, bytes, ...state } = await this.tabs.request({ ...at, limit: WHOLE_RESULT_BYTES, id: String(fields.id), secrets: fields.secrets === true });
+        if (fields.request !== undefined) {
+          const { request, requestFile, body, missing, file, bytes, ...state } = await this.tabs.request({ ...at, limit: WHOLE_RESULT_BYTES, id: String(fields.request), secrets: fields.secrets === true });
           return this.answer(state, { request: requestFile ? `${request}\nAll of it is in ${requestFile}` : request, ...(missing ? { missing } : body === undefined ? { file, bytes } : await storedResult("network", body)) });
         }
         const { requests, entries, dropped, ...state } = await this.tabs.requests({ ...at, limit: WHOLE_RESULT_BYTES, filter: fields.filter as string | undefined, failed: fields.failed === true, clear: fields.clear === true });

@@ -16,11 +16,13 @@ export class Downloads {
   constructor(page, dir) {
     this.entries = [];
     this.count = 0;
-    page.on('download', download => {
+    const started = download => {
       const entry = { id: `d${randomBytes(4).toString('hex')}`, name: fileName(download.suggestedFilename()), url: download.url(), state: 'running' };
       this.add(entry);
       entry.finished = this.save(entry, download, dir());
-    });
+    };
+    page.on('download', started);
+    this.stop = () => page.off('download', started);
   }
 
   since(count) {
@@ -34,6 +36,7 @@ export class Downloads {
       entry.finished = new Promise(resolve => { entry.finish = resolve; });
       this.add(entry);
     }
+    if (entry.state === 'done' || entry.state === 'failed') return;
     Object.assign(entry, news);
     if (entry.state !== 'running') entry.finish();
   }

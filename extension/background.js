@@ -6,13 +6,16 @@ const turns = new Map();
 const recentTabs = new Map();
 const popupWindows = new Set();
 const downloads = new Map();
+const unshownTabs = new Map();
 let expectedDownloads = [];
 let newDownloads = [];
+let downloadsSeen = 0;
 const NO_WINDOW = -1;
 const RECENT_TABS = 20;
 const RECENT_FOCUS = 10;
 const POPUP_FOCUS_MS = 1000;
 const DOWNLOAD_MATCH_MS = 10_000;
+const DOWNLOAD_REPORT_MS = 1000;
 let recentFocus = [];
 let nativePort;
 let nativeTimer;
@@ -168,10 +171,10 @@ async function tellDownload(id) {
 // Chrome names a download's tab and its file in separate events, in either order.
 function matchDownloads() {
   const recent = ({ at }) => Date.now() - at < DOWNLOAD_MATCH_MS;
-  expectedDownloads = expectedDownloads.filter((expected) => expected.popup !== undefined || recent(expected));
+  expectedDownloads = expectedDownloads.filter(recent);
   newDownloads = newDownloads.filter(recent);
   for (const item of newDownloads) {
-    const expected = expectedDownloads.find(({ url }) => url === item.url || url === item.finalUrl);
+    const expected = expectedDownloads.find(({ url, at, after }) => (url === item.url || url === item.finalUrl) && (after === undefined ? Math.abs(at - item.at) < DOWNLOAD_REPORT_MS : item.order > after));
     if (!expected) continue;
     expectedDownloads = expectedDownloads.filter((other) => other !== expected);
     newDownloads = newDownloads.filter((other) => other !== item);
@@ -180,10 +183,10 @@ function matchDownloads() {
   }
 }
 
-function expectDownload(tabId, url, popup) {
+function expectDownload(tabId, url, after) {
   const claim = tabOwners.get(tabId);
   if (!claim?.frames) return;
-  expectedDownloads.push({ tabId, controllerId: claim.controllerId, url, popup, at: Date.now() });
+  expectedDownloads.push({ tabId, controllerId: claim.controllerId, url, after, at: Date.now() });
   matchDownloads();
 }
 
@@ -271,13 +274,17 @@ chrome.runtime.onConnect.addListener((port) => {
 });
 
 chrome.downloads.onCreated.addListener(({ id, url, finalUrl }) => {
-  newDownloads.push({ id, url, finalUrl, at: Date.now() });
+  newDownloads.push({ id, url, finalUrl, order: ++downloadsSeen, at: Date.now() });
   matchDownloads();
 });
 chrome.downloads.onChanged.addListener(({ id, state }) => { if (state) void tellDownload(id); });
 
 chrome.debugger.onEvent.addListener((source, method, params) => {
-  if (method === "Page.downloadWillBegin") expectDownload(source.tabId, params.url);
+  if (method === "Page.downloadWillBegin") {
+    const unshown = unshownTabs.get(source.tabId);
+    expectDownload(unshown?.sourceTabId ?? source.tabId, params.url, unshown?.after);
+    unshownTabs.delete(source.tabId);
+  }
   for (const [sessionId, session] of sessions) {
     if (session.tabId !== source.tabId) continue;
     if (!session.frames) {
@@ -293,7 +300,10 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
 chrome.tabs.onActivated.addListener(({ tabId, windowId }) => noteActive(tabId, windowId));
 chrome.tabs.onRemoved.addListener((tabId) => {
   tabOwners.delete(tabId);
-  for (const expected of expectedDownloads) if (expected.popup === tabId) Object.assign(expected, { popup: undefined, at: Date.now() });
+  const unshown = unshownTabs.get(tabId);
+  // Chrome closes a tab that was opened only to download, before it shows a page.
+  if (unshown) expectDownload(unshown.sourceTabId, unshown.url, unshown.after);
+  unshownTabs.delete(tabId);
   for (const [windowId, recent] of recentTabs) recentTabs.set(windowId, recent.filter((id) => id !== tabId));
 });
 chrome.windows.onRemoved.addListener((windowId) => recentTabs.delete(windowId));
@@ -306,7 +316,7 @@ chrome.windows.onFocusChanged.addListener((windowId) => {
 chrome.webNavigation.onCreatedNavigationTarget.addListener(({ sourceTabId, tabId, url }) => {
   const opener = tabOwners.get(sourceTabId);
   if (!opener?.frames) return;
-  expectDownload(sourceTabId, url, tabId);
+  unshownTabs.set(tabId, { sourceTabId, url, after: downloadsSeen });
   if (!tabOwners.has(tabId)) {
     const { controllerId } = opener;
     tabOwners.set(tabId, { controllerId, frames: true });
@@ -316,7 +326,7 @@ chrome.webNavigation.onCreatedNavigationTarget.addListener(({ sourceTabId, tabId
 });
 
 chrome.webNavigation.onCommitted.addListener(({ tabId, frameId }) => {
-  if (frameId === 0) expectedDownloads = expectedDownloads.filter(({ popup }) => popup !== tabId);
+  if (frameId === 0) unshownTabs.delete(tabId);
 });
 
 chrome.debugger.onDetach.addListener((source, reason) => {

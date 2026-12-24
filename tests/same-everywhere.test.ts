@@ -167,7 +167,7 @@ describe.each(["headless", "extension", "debug port"])("the same actions in a %s
     const { network } = await json("network", { filter: "/" });
     expect(network).toMatch(/^r\d+  200  GET  document  \d+ms  \d+B  http/m);
     const id = /^(r\d+)  200  GET  document/m.exec(network)![1];
-    expect(await json("network", { id })).toMatchObject({ request: expect.stringContaining("Response headers:"), network: expect.stringContaining("<") });
+    expect(await json("network", { request: id })).toMatchObject({ request: expect.stringContaining("Response headers:"), network: expect.stringContaining("<") });
     await act("raw", { method: "Emulation.setEmulatedMedia", params: { media: "print" } });
     expect(await json("evaluate", { expression: "matchMedia('print').matches" })).toMatchObject({ value: "true" });
     await expect(act("raw", { method: "Browser.close" })).rejects.toThrow("raw takes a CDP method in one of");
@@ -182,7 +182,7 @@ describe.each(["headless", "extension", "debug port"])("the same actions in a %s
     expect(await call({ action: "navigate", ref_id: ref, url: `${base}/report` })).toMatch(/report[^"]*csv/);
     const { downloads: [broken] } = await json("click", { selector: "#broken" });
     expect(broken).toMatchObject({ name: "cut.txt" });
-    expect((await json("downloads", { id: broken.id })).downloads).toMatchObject([{ state: "failed" }]);
+    expect((await json("downloads", { download: broken.id })).downloads).toMatchObject([{ state: "failed" }]);
     expect((await json("downloads")).downloads).toHaveLength(4);
     const { opened } = await json("click", { selector: "#pop" });
     await call({ action: "evaluate", ref_id: opened[0].ref_id, expression: "fetch('/pop')" });
