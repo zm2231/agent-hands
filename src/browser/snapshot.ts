@@ -1,5 +1,6 @@
 // Snapshot: structured, bounded page view from the accessibility tree.
 
+import type { Download } from "@zmerchant/browser-tabs";
 import { cut } from "../kernel/cut.js";
 import { changesBetween, PageHistory, type PageLine, type PageRead } from "./page-history.js";
 
@@ -30,6 +31,7 @@ export interface SnapshotResult {
   settled?: false;
   opened?: Array<{ ref_id: string; url: string }>;
   opened_more?: number;
+  downloads?: Download[];
   revision?: string;
   result?: string;
   changes?: string;
@@ -52,12 +54,17 @@ function oneLine(s: string): string {
   return s.replace(/\s*[\r\n\u2028\u2029]\s*/g, " ").replace(/[\u0000-\u001f\u007f]/g, " ");
 }
 
-const RESERVED_LINE = /^\s*(\[\d+\]|(ref_id|title|url|status|revision|result|settled|opened|opened_more|changes|pattern|lines|next_lineno):)/i;
+const RESERVED_LINE = /^\s*(\[\d+\]|(ref_id|title|url|status|revision|result|settled|opened|opened_more|download|changes|pattern|lines|next_lineno):)/i;
 
 // Page text that looks like an element or header line is escaped so a page cannot forge one.
 function escapeLine(raw: string, elementId?: number): string {
   const text = oneLine(raw);
   return elementId == null && RESERVED_LINE.test(text) ? `\\${text.trimStart()}` : text;
+}
+
+export function describeDownload({ id, name, state, file, bytes, error }: Download): string {
+  if (state === "done") return `${name} (${bytes} bytes) is in ${file}`;
+  return state === "failed" ? `${name} failed: ${error}` : `${name} is still downloading as ${id}`;
 }
 
 export function renderSnapshot(result: SnapshotResult): string {
@@ -72,6 +79,7 @@ export function renderSnapshot(result: SnapshotResult): string {
   if (result.settled === false) header.push("settled: false (still loading after 2 seconds; open this ref_id again to see the rest)");
   for (const tab of result.opened ?? []) header.push(`opened: ${tab.ref_id} ${tab.url}`);
   if (result.opened_more) header.push(`opened_more: ${result.opened_more} (use tabs to list them)`);
+  for (const file of result.downloads ?? []) header.push(`download: ${oneLine(describeDownload(file))}`);
   if (result.changes) header.push(`changes: ${result.changes}`);
   if (result.pattern) header.push(`pattern: ${oneLine(result.pattern)}`);
   const last = result.content.at(-1);
@@ -86,7 +94,7 @@ export interface WindowOptions {
   lineno?: number;
   responseLength?: string;
   lead?: (index: number) => string | undefined;
-  landed?: Pick<SnapshotResult, "status" | "settled" | "opened" | "opened_more" | "revision" | "result" | "changes">;
+  landed?: Pick<SnapshotResult, "status" | "settled" | "opened" | "opened_more" | "downloads" | "revision" | "result" | "changes">;
 }
 
 export interface ReadOptions extends WindowOptions {

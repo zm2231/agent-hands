@@ -18,15 +18,30 @@ export class Downloads {
     this.count = 0;
     page.on('download', download => {
       const entry = { id: `d${randomBytes(4).toString('hex')}`, name: fileName(download.suggestedFilename()), url: download.url(), state: 'running' };
-      this.entries.push(entry);
-      this.count++;
-      if (this.entries.length > KEPT) this.entries.shift();
+      this.add(entry);
       entry.finished = this.save(entry, download, dir());
     });
   }
 
   since(count) {
     return count === this.count ? [] : this.entries.slice(count - this.count);
+  }
+
+  report({ id, ...news }) {
+    let entry = this.entries.find(known => known.id === id);
+    if (!entry) {
+      entry = { id };
+      entry.finished = new Promise(resolve => { entry.finish = resolve; });
+      this.add(entry);
+    }
+    Object.assign(entry, news);
+    if (entry.state !== 'running') entry.finish();
+  }
+
+  add(entry) {
+    this.entries.push(entry);
+    this.count++;
+    if (this.entries.length > KEPT) this.entries.shift();
   }
 
   async save(entry, download, dir) {
@@ -44,6 +59,6 @@ export class Downloads {
   }
 }
 
-export function facts({ finished, ...entry }) {
+export function facts({ finished, finish, ...entry }) {
   return entry;
 }

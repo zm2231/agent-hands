@@ -46,6 +46,10 @@ export class UserChrome {
     });
     const dir = join(tmpdir(), `agent-hands-chrome-${randomUUID()}`);
     const chrome = new UserChrome(bridge, context, new Tabs({ browser: source, output: new Output(join(dir, "out")) }), dir, options.idleMs ?? IDLE_MS);
+    bridge.onDownload = (tabId, download) => {
+      const claimed = chrome.claimed.get(tabId);
+      if (claimed && chrome.isOpen(claimed)) chrome.tabs.report({ owner: OWNER, tab: claimed.tab, download });
+    };
     browser.once("disconnected", () => {
       chrome.ended();
       options.disconnected?.();

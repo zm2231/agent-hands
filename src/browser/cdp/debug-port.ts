@@ -5,6 +5,8 @@ type Params = Record<string, unknown>;
 type Target = { targetId: string; type: string; title: string; url: string; openerId?: string };
 type Answer = { id?: number; method?: string; params?: Params; result?: Params; error?: { message: string }; sessionId?: string };
 
+type Saving = { tabId?: number; url?: string; name?: string; state: string; file?: string; bytes?: number };
+
 const MOST_BYTES = 256 << 20;
 
 // 48 bits of the target id: the same tab keeps its number across connections, and it fits a JavaScript number.
@@ -31,6 +33,8 @@ export async function connectDebugPort(url: string, signal?: AbortSignal): Promi
   const waiting = new Map<number, (answer: Answer) => void>();
   const targets = new Map<number, string>();
   const attached = new Map<string, number>();
+  const openers = new Map<string, number>();
+  const downloads = new Map<string, Saving>();
   const send = (method: string, params: Params = {}, sessionId?: string) => new Promise<Params>((resolve, reject) => {
     const id = ++nextId;
     waiting.set(id, ({ error, result }) => error ? reject(new Error(error.message)) : resolve(result ?? {}));
@@ -52,6 +56,7 @@ export async function connectDebugPort(url: string, signal?: AbortSignal): Promi
     switch (op) {
       case "version":
         await send("Target.setDiscoverTargets", { discover: true });
+        await send("Browser.setDownloadBehavior", { behavior: "default", eventsEnabled: true });
         return { userAgent: (await send("Browser.getVersion")).userAgent };
       case "listTabs":
         return { tabs: (await pages()).map(({ targetId, title, url: address }) => ({ tabId: numberOf(targetId), title, url: address })) };
@@ -78,16 +83,32 @@ export async function connectDebugPort(url: string, signal?: AbortSignal): Promi
         throw new Error("Unsupported host message.");
     }
   };
+  const saving = (guid: string, news: Partial<Saving>) => {
+    const { tabId, ...download } = { state: "running", ...downloads.get(guid), ...news };
+    downloads.set(guid, { tabId, ...download });
+    if (tabId === undefined || download.name === undefined) return;
+    tell({ kind: "download", tabId, params: { id: guid, ...download } });
+    if (download.state !== "running") downloads.delete(guid);
+  };
   const event = ({ method, params = {}, sessionId }: Answer) => {
+    if (method === "Page.downloadWillBegin" && attached.has(sessionId!)) saving(String(params.guid), { tabId: attached.get(sessionId!) });
     if (sessionId) return tell({ kind: "event", method, params, sessionId });
     if (method === "Target.targetCreated") {
       const { targetId, type, openerId } = params.targetInfo as Target;
       const openerTabId = openerId ? numberOf(openerId) : undefined;
       if (type !== "page" || openerTabId === undefined || ![...attached.values()].includes(openerTabId)) return;
       targets.set(numberOf(targetId), targetId);
+      openers.set(targetId, openerTabId);
       tell({ kind: "opened", tabId: numberOf(targetId), openerTabId });
     } else if (method === "Target.targetDestroyed") {
       targets.delete(numberOf(String(params.targetId)));
+      openers.delete(String(params.targetId));
+    } else if (method === "Browser.downloadWillBegin") {
+      const tabId = openers.get(String(params.frameId));
+      saving(String(params.guid), { url: String(params.url), name: String(params.suggestedFilename), ...(tabId === undefined ? {} : { tabId }) });
+    } else if (method === "Browser.downloadProgress" && params.state !== "inProgress") {
+      const done = params.state === "completed";
+      saving(String(params.guid), done ? { state: "done", file: String(params.filePath), bytes: Number(params.receivedBytes) } : { state: "failed" });
     } else if (method === "Target.detachedFromTarget") {
       const tabId = attached.get(String(params.sessionId));
       if (attached.delete(String(params.sessionId))) tell({ kind: "detached", tabId, sessionId: String(params.sessionId) });

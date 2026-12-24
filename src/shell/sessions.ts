@@ -8,6 +8,7 @@ import type { Fields, Perform, StepResult } from "../browser/batch.js";
 import { KeyedQueue } from "../browser/keyed-queue.js";
 import { PageActions } from "../browser/page-actions.js";
 import { Runs, type Words } from "../browser/runs.js";
+import { describeDownload } from "../browser/snapshot.js";
 import { browserFields, checkStep } from "../browser/surface.js";
 import { loadWorkflow } from "../browser/workflow-file.js";
 import type { Command, Launch } from "./args.js";
@@ -449,6 +450,7 @@ export class Sessions {
     const refs = target && "ref" in target ? [target.ref] : [];
     const noted = async <T extends Partial<Landed>>(work: Promise<T>): Promise<T> => {
       const state = await work;
+      for (const file of state.downloads ?? []) session.notes.push(`Download: ${describeDownload(file)}`);
       if (state.opened) {
         const all = (await tabs.list({ owner: session.owner })).tabs;
         for (const opened of state.opened.filter(({ tab: id }) => !session.announced.has(id))) session.notes.push(`A new tab opened: ${opened.url}. Switch to it with: tab ${all.findIndex((entry) => entry.tab === opened.tab)}`);
@@ -610,6 +612,7 @@ export class Sessions {
         if (command.url === undefined) await session.context!.unrouteAll({ behavior: "ignoreErrors" });
         else await session.context!.unroute(String(command.url));
         return { unrouted: command.url ?? "all" };
+      case "downloads": return { downloads: (await tabs.downloads({ ...at, id: command.id as string | undefined })).downloads };
       case "network requests": {
         const { requests, dropped } = await tabs.requests({ ...at, limit: LIMIT, filter: command.filter as string | undefined, failed: command.failed === true, clear: command.clear === true });
         return { requests: requests ? requests.split("\n") : [], ...(dropped ? { dropped } : {}) };

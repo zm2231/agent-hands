@@ -111,6 +111,7 @@ A run goes on if this command is ended. It exits with 0 when the workflow is don
   "cookies clear": { usage: "cookies clear", about: "Delete the cookies", group: SETUP },
   "storage local": { usage: "storage local [get [key] | set <key> <value> | clear]", about: "Read or change localStorage", group: SETUP, max: 3 },
   "storage session": { usage: "storage session [get [key] | set <key> <value> | clear]", about: "Read or change sessionStorage", group: SETUP, max: 3 },
+  "downloads": { usage: "downloads [id]", about: "List the tab's downloads and their files, or wait for one", group: SETUP, max: 1, more: "A click that downloads says where the file is. With an id, it waits up to 30 seconds for that download." },
   "network route": { usage: "network route <url pattern> [--body <text>] [--status <code>] [--content-type <type>] [--abort]", about: "Answer matching requests yourself, or block them", group: SETUP, min: 1, flags: { "--body": "value", "--status": "value", "--content-type": "value", "--abort": "switch" }, more: "A pattern such as '**/api/items/**'. The newest matching route wins." },
   "network unroute": { usage: "network unroute [url pattern]", about: "Undo one route, or all", group: SETUP, max: 1 },
   "network requests": { usage: "network requests [--filter <text>] [--failed] [--clear]", about: "List the tab's latest requests with their ids", group: SETUP, flags: { "--filter": "value", "--failed": "switch", "--clear": "switch" }, more: "--failed keeps those that failed or were answered with an error." },

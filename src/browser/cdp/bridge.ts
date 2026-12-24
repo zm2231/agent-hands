@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import type { AddressInfo } from "node:net";
 import { setTimeout as pause } from "node:timers/promises";
+import type { Download } from "@zmerchant/browser-tabs";
 import { WebSocketServer, type WebSocket } from "ws";
 import { connectExtension, type Channel, type HostMessage } from "./extension.js";
 
@@ -28,6 +29,7 @@ export class Bridge {
   private introducing = false;
   private closed = false;
   private userAgent = "";
+  onDownload?: (tabId: number, download: Download) => void;
 
   private constructor(private readonly channel: Channel, private readonly server: WebSocketServer, readonly url: string) {
     // One message per turn, so that whatever a reply sets off is passed on before the event behind it.
@@ -161,6 +163,10 @@ export class Bridge {
       const known = this.tabs.get(message.openerTabId!);
       const opener = known ? Promise.resolve(known) : this.attaching.get(message.openerTabId!);
       this.attach(message.tabId!, { opener }).catch(() => {});
+      return;
+    }
+    if (message.kind === "download") {
+      this.onDownload?.(message.tabId!, message.params as Download);
       return;
     }
     if (message.kind === "detached") {

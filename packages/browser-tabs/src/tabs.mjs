@@ -444,6 +444,10 @@ export class Tabs {
     return files;
   }
 
+  report(params) {
+    this.tab(params).downloads.report(params.download);
+  }
+
   async downloads(params) {
     const tab = this.tab(params);
     if (params.id === undefined) return { tab: tab.id, downloads: tab.downloads.entries.map(facts) };
@@ -575,11 +579,8 @@ export class Tabs {
       return { settled, status };
     } catch (error) {
       if (tab.gone) throw this.lost(tab);
-      if (/Download is starting/.test(error.message)) {
-        // Playwright rejects the navigation just before it reports the download.
-        if (tab.downloads.count === tab.downloaded) await tab.page.waitForEvent('download', { timeout: DOWNLOAD_SOON_MS }).catch(() => {});
-        return { settled: true };
-      }
+      // The navigation is rejected just before the download is reported.
+      if (/Download is starting|net::ERR_ABORTED/.test(error.message) && !await this.remains(() => tab.downloads.count === tab.downloaded)) return { settled: true };
       throw failure('navigation_failed', plainLines(error)[0]);
     }
   }

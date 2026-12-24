@@ -1,4 +1,4 @@
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -21,7 +21,7 @@ const page = (frame: string) => `<title>Shop</title><h1>Shop</h1>
 <div id="tip" onmouseover="out.textContent = 'over'">Tip</div>
 <div id="from" draggable="true" ondragstart="event.dataTransfer.setData('text', 'x')">From</div>
 <div id="to" ondragover="event.preventDefault()" ondrop="out.textContent = 'dropped'">To</div>
-<a href="/pop">A link</a><p id="out">empty</p>
+<a href="/pop">A link</a><a id="save" href="/report">Save</a><a id="save-tab" target="_blank" href="/report">Save in a tab</a><a id="broken" href="/cut">Broken</a><p id="out">empty</p>
 <iframe src="${frame}" title="Payment"></iframe><div style="height:3000px"></div><p>Bottom</p>`;
 
 describe.each(["headless", "extension", "debug port"])("the same actions in a %s browser", { timeout: 30_000 }, (kind) => {
@@ -47,7 +47,14 @@ describe.each(["headless", "extension", "debug port"])("the same actions in a %s
 
   beforeAll(async () => {
     const pay: Server = createServer((_, response) => response.setHeader("content-type", "text/html").end(FRAME));
-    const shop: Server = createServer((request, response) => response.writeHead(request.url === "/missing" ? 404 : 200, { "content-type": "text/html" }).end(request.url === "/pop" ? "<title>Pop</title><h1>Popped</h1>" : page(`http://localhost:${(pay.address() as AddressInfo).port}/`)));
+    const shop: Server = createServer((request, response) => {
+      if (request.url === "/report") return void response.writeHead(200, { "content-disposition": 'attachment; filename="report.csv"' }).end("a,b");
+      if (request.url === "/cut") {
+        response.writeHead(200, { "content-disposition": 'attachment; filename="cut.txt"', "content-length": "9000" }).write("x".repeat(4096));
+        return void setTimeout(() => response.destroy(), 200);
+      }
+      response.writeHead(request.url === "/missing" ? 404 : 200, { "content-type": "text/html" }).end(request.url === "/pop" ? "<title>Pop</title><h1>Popped</h1>" : page(`http://localhost:${(pay.address() as AddressInfo).port}/`));
+    });
     for (const server of [pay, shop]) {
       await new Promise<void>((resolve) => server.listen(0, resolve));
       cleanups.push(() => { server.closeAllConnections(); server.close(); });
@@ -164,6 +171,19 @@ describe.each(["headless", "extension", "debug port"])("the same actions in a %s
     await act("raw", { method: "Emulation.setEmulatedMedia", params: { media: "print" } });
     expect(await json("evaluate", { expression: "matchMedia('print').matches" })).toMatchObject({ value: "true" });
     await expect(act("raw", { method: "Browser.close" })).rejects.toThrow("raw takes a CDP method in one of");
+  });
+
+  it("says where a downloaded file is", async () => {
+    for (const work of [() => json("click", { selector: "#save" }), () => json("click", { selector: "#save-tab" })]) {
+      const { downloads } = await work();
+      expect(downloads).toMatchObject([{ state: "done", bytes: 3, url: `${base}/report`, name: expect.stringMatching(/^report.*csv$/) }]);
+      expect(await readFile(downloads[0].file, "utf8")).toBe("a,b");
+    }
+    expect(await call({ action: "navigate", ref_id: ref, url: `${base}/report` })).toMatch(/report[^"]*csv/);
+    const { downloads: [broken] } = await json("click", { selector: "#broken" });
+    expect(broken).toMatchObject({ name: "cut.txt" });
+    expect((await json("downloads", { id: broken.id })).downloads).toMatchObject([{ state: "failed" }]);
+    expect((await json("downloads")).downloads).toHaveLength(4);
   });
 
   it("presses a load-more button until it is gone", async () => {

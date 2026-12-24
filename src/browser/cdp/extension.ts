@@ -11,7 +11,7 @@ export const CONNECTION_TIMEOUT_MS = 60_000;
 
 export type HostMessage = {
   id?: number;
-  kind?: "auth" | "cdp" | "control" | "event" | "detached" | "opened";
+  kind?: "auth" | "cdp" | "control" | "event" | "detached" | "opened" | "download";
   method?: string;
   params?: Record<string, unknown>;
   result?: Record<string, unknown>;

@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import { basename } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { cut } from "../kernel/cut.js";
-import type { Action, Landed, Reached, Tabs, TabState } from "@zmerchant/browser-tabs";
+import type { Action, Download, Landed, Reached, Tabs, TabState } from "@zmerchant/browser-tabs";
 import { playwrightKey } from "./keys.js";
 import { saveScreenshot, storedResult } from "./artifacts.js";
 import { PageHistory, type PageRead } from "./page-history.js";
@@ -22,7 +22,7 @@ const RAW_DOMAINS = new Set(["DOM", "CSS", "DOMDebugger", "DOMSnapshot", "Overla
 type Page = ReturnType<Tabs["page"]>;
 export type Fields = Record<string, unknown>;
 export type Result = Record<string, unknown> | string;
-type Arrival = { status?: number; settled?: false; opened?: Array<{ ref_id: string; url: string }>; opened_more?: number };
+type Arrival = { status?: number; settled?: false; opened?: Array<{ ref_id: string; url: string }>; opened_more?: number; downloads?: Download[] };
 
 export function brief(value: unknown): string {
   const text = String(value);
@@ -135,8 +135,8 @@ export class PageActions {
     try {
       const { state, page } = await this.read(tab);
       if (!page) return { ...outcome, dialog: state.dialog };
-      const { status, settled, opened, opened_more, result } = outcome as Arrival & { result: string };
-      return renderSnapshot(showPage(refId, page, { history, since, landed: { status, settled, opened, opened_more, result } }));
+      const { status, settled, opened, opened_more, downloads, result } = outcome as Arrival & { result: string };
+      return renderSnapshot(showPage(refId, page, { history, since, landed: { status, settled, opened, opened_more, downloads, result } }));
     } catch (error) {
       return { ...outcome, changes: `The page could not be read afterwards: ${error instanceof Error ? error.message : String(error)}` };
     }
@@ -153,6 +153,7 @@ export class PageActions {
       ...(state?.settled === false ? { settled: false as const } : {}),
       ...(state?.opened ? { opened: await Promise.all(state.opened.map(async ({ tab, url }) => ({ ref_id: await this.refOf(tab), url }))) } : {}),
       ...(state?.openedMore ? { opened_more: state.openedMore } : {}),
+      ...(state?.downloads ? { downloads: state.downloads } : {}),
     };
   }
 
@@ -286,6 +287,10 @@ export class PageActions {
         }
         const { value } = await this.evaluated(at, part.ref ? "element => element.outerHTML" : "document.documentElement.outerHTML", part);
         return { ref_id: refId, ...await storedResult("html", value) };
+      }
+      case "downloads": {
+        const { downloads } = await this.tabs.downloads({ ...at, id: fields.id as string | undefined });
+        return { ref_id: refId, downloads };
       }
       case "network": {
         if (fields.id !== undefined) {

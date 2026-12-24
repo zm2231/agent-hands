@@ -8,7 +8,7 @@ const NAME = /^[a-z_][a-z0-9_]*$/i;
 const PLACEHOLDER = /%\{([a-z_][a-z0-9_]*)\}/gi;
 const NOT_IN_BATCH = new Set(["help", "workflows", "start", "stop", "tabs", "read_result", "discard_result"]);
 const VALUE_FIELD: Record<string, string> = {
-  evaluate: "value", text: "text", html: "html", links: "links", network: "network", console: "console", raw: "raw", screenshot: "file", script: "output",
+  evaluate: "value", text: "text", html: "html", links: "links", network: "network", downloads: "downloads", console: "console", raw: "raw", screenshot: "file", script: "output",
 };
 
 export type Fields = Record<string, unknown>;
