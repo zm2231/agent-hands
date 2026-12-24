@@ -112,11 +112,16 @@ async function speed({ nameOf, selectorOf }: Helpers): Promise<Speed> {
   };
 }
 
+const GLOBAL = "window.axe=axe";
 let axeSource: string | undefined;
 
 export function accessibilityScript(): string {
-  axeSource ??= readFileSync(createRequire(import.meta.url).resolve("axe-core/axe.min.js"), "utf8");
-  return inPage(accessibility, `, axe: (() => { const [module, exports, define] = []; const own = Object.getOwnPropertyDescriptor(window, "axe"); try { if (!own || own.configurable) Object.defineProperty(window, "axe", { value: undefined, writable: true, configurable: true }); ${axeSource}\n; return window.axe; } finally { if (own) Object.defineProperty(window, "axe", own); else delete window.axe; } })()`);
+  if (!axeSource) {
+    const source = readFileSync(createRequire(import.meta.url).resolve("axe-core/axe.min.js"), "utf8");
+    if (source.split(GLOBAL).length !== 2) throw new Error("This version of axe-core cannot be loaded without changing the page");
+    axeSource = source.replace(GLOBAL, "0");
+  }
+  return inPage(accessibility, `, axe: (() => { const module = { exports: {} }; const [exports, define] = []; ${axeSource}\n; return module.exports; })()`);
 }
 
 export const speedScript = inPage(speed);

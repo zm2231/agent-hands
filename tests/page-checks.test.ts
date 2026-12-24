@@ -83,7 +83,7 @@ describe("the accessibility and speed checks", { timeout: 60_000 }, () => {
   });
 
   it("does not set off a page's own axe setter", async () => {
-    const page = `${CLEAN}<script>Object.defineProperty(window, "axe", { configurable: true, get: () => "mine", set: () => { document.body.innerHTML += "<button></button>"; } })</script>`;
+    const page = `${CLEAN}<script>Object.defineProperty(window, "axe", { get: () => "mine", set: () => { document.body.innerHTML += "<button></button>"; } })</script>`;
     expect((await check<Accessibility>("accessibility", page)).problems).toEqual([]);
   });
 
