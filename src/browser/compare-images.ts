@@ -136,7 +136,7 @@ export async function comparedWith(before: Buffer, image: Buffer, most: number |
   const file = marked && await save(marked);
   if (most !== undefined && share > most) {
     const { x, y, width, height } = found.areas[0];
-    throw new Error(`${Number(share.toPrecision(6))}% of the picture changed, more than ${most}%. The largest of ${found.areas.length + (found.more_areas ?? 0)} changed areas is ${width}x${height} at ${x},${y}. Marked picture: ${file}`);
+    throw new Error(`${Number(share.toPrecision(12))}% of the picture changed, more than ${most}%. The largest of ${found.areas.length + (found.more_areas ?? 0)} changed areas is ${width}x${height} at ${x},${y}. Marked picture: ${file}`);
   }
   return { ...found, ...(file ? { marked_file: file } : {}) };
 }
