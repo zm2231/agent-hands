@@ -51,7 +51,7 @@ const REFUSED_COMMANDS = new Map([
   ["viewport", "Use set viewport <width> <height>."], ["text", "Use get text <selector>, such as get text body."],
   ["content", "Use get html html, or get text body."], ["html", "Use get html <selector>."], ["url", "Use get url."], ["title", "Use get title."],
   ["trace", UPSTREAM], ["record", UPSTREAM], ["highlight", UPSTREAM], ["window", "Use tab new."],
-  ["set device", "Use set viewport <width> <height>."], ["set credentials", "Use set headers with an Authorization header."],
+  ["set credentials", "Use set headers with an Authorization header."],
 ]);
 const ALIASES = new Map([
   ["goto", "open"], ["navigate", "open"], ["quit", "close"], ["exit", "close"], ["stop", "close"],
@@ -272,6 +272,9 @@ function commandOf(words: string[], given: { full: boolean; literal: boolean; he
     }
     case "set viewport": return { name, width: numeric(first), height: numeric(second) };
     case "set headers": return { name, headers: headersOf(first, "set headers") };
+    case "set device": return { name, device: plain.join(" ") };
+    case "set network": return { name, network: plain.join(" ") };
+    case "set cpu": return { name, cpu: numeric(first) };
     case "set offline": return { name, offline: oneOf(first ?? "on", ["on", "off", "true", "false"], usage)!.match(/on|true/) !== null };
     case "set geo": return { name, latitude: numeric(first), longitude: numeric(second) };
     case "set media":

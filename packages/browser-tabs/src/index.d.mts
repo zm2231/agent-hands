@@ -110,6 +110,8 @@ export class Tabs {
   wait(params: OwnedTab & { text?: string; ref?: string; selector?: string; expression?: string; url?: string; idle?: boolean; ms?: number; timeoutMs?: number }): Promise<TabState>;
   dialog(params: OwnedTab & { accept?: boolean; text?: string }): Promise<Outcome>;
   resize(params: OwnedTab & { width: number; height: number }): Promise<TabState>;
+  /** Acts as a named phone or tablet (size, touch, pixel density, user agent), on a slow network (3g, slow 4g, fast 4g, offline) or a slower processor. "none" ends a device or network, and cpu 1 is full speed. */
+  emulate(params: OwnedTab & { device?: string; network?: string; cpu?: number }): Promise<TabState & { device?: string; viewport?: { width: number; height: number }; network?: string; cpu?: number }>;
   list(params: { owner: string }): Promise<{ tabs: TabState[] }>;
   /** Fails with `timeout` when the browser has not confirmed it within 12 seconds; the tab stays listed, so call it again. */
   close(params: OwnedTab): Promise<{ closed: string[] }>;

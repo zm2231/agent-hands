@@ -34,6 +34,9 @@ export function print(command: Command, data: Data, session: string): string {
       ...(data.more_problems ? [`and ${data.more_problems} more`] : []),
       ...(data.frames_not_checked ? [`${data.frames_not_checked} embedded pages were not checked`] : []),
     ].join("\n");
+    case "set device": case "set network": case "set cpu": return `✓ ${[
+      data.device && `${data.device}, ${data.viewport.width}x${data.viewport.height}`, data.network && `network ${data.network}`, data.cpu && `processor ${data.cpu} times slower`,
+    ].filter(Boolean).join("; ") || "Back to a normal desktop page"}`;
     case "pdf": return `✓ PDF saved to ${data.path}`;
     case "state save": return `✓ State saved to ${data.path}`;
     case "get text": return data.text;

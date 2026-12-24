@@ -1,0 +1,76 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { Chrome, Output, Tabs } from '../src/index.mjs';
+
+const PAGE = `<!doctype html><meta name=viewport content="width=device-width"><title>Phone</title><button id=go style="width: 200px; height: 80px">Go</button><button id=pop onclick="window.open('/pop')">Pop</button>
+<script>window.seen = []; for (const type of ['touchstart', 'touchend', 'mousedown', 'click']) go.addEventListener(type, () => seen.push(type));</script>`;
+const FACTS = `({ width: innerWidth, height: innerHeight, screen: screen.height, ratio: devicePixelRatio, touch: navigator.maxTouchPoints, coarse: matchMedia('(pointer: coarse)').matches, agent: navigator.userAgent, platform: navigator.platform, mobile: navigator.userAgentData?.mobile ?? null })`;
+
+test('a tab acts as a phone, on a slow network and processor, and as itself again', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tabs-emulate-'));
+  const agents = [];
+  const server = http.createServer((request, response) => {
+    agents.push(request.headers['user-agent']);
+    if (request.url === '/big') return void response.end('x'.repeat(50_000));
+    response.writeHead(200, { 'content-type': 'text/html' }).end(PAGE);
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const chrome = new Chrome({ dir: path.join(root, 'chrome'), executablePath: process.env.BROWSER_TABS_CHROME });
+  const tabs = new Tabs({ browser: chrome, output: new Output(path.join(root, 'out')) });
+  t.after(async () => {
+    await chrome.close();
+    server.closeAllConnections();
+    server.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const url = `http://127.0.0.1:${server.address().port}/`;
+  const { tab } = await tabs.open({ owner: 'a', url });
+  const at = { owner: 'a', tab };
+  const run = async expression => JSON.parse((await tabs.evaluate({ ...at, expression, json: true, limit: 9999 })).result);
+  const before = await run(FACTS);
+
+  assert.deepEqual((({ device, viewport }) => ({ device, viewport }))(await tabs.emulate({ ...at, device: 'iphone 15' })), { device: 'iPhone 15', viewport: { width: 393, height: 659 } });
+  await tabs.navigate({ ...at, url });
+  assert.match(agents.at(-1), /iPhone/);
+  const phone = await run(FACTS);
+  assert.deepEqual({ ...phone, agent: undefined }, { width: 393, height: 659, screen: 852, ratio: 3, touch: 5, coarse: true, agent: undefined, platform: 'iPhone', mobile: true });
+  await tabs.act({ ...at, kind: 'click', selector: '#go' });
+  assert.deepEqual(await run('seen'), ['touchstart', 'touchend', 'mousedown', 'click']);
+  assert.deepEqual((({ width, height }) => [width, height])(await tabs.screenshot({ ...at, scale: 'css' })), [393, 659]);
+
+  const { opened } = await tabs.act({ ...at, kind: 'click', selector: '#pop' });
+  const popup = { owner: 'a', tab: opened[0].tab };
+  await tabs.wait({ ...popup, expression: 'innerWidth === 393 && navigator.maxTouchPoints === 5', limit: 9999 });
+  await tabs.close(popup);
+  await tabs.resize({ ...at, width: 500, height: 700 });
+  assert.deepEqual((({ width, height, ratio }) => [width, height, ratio])(await run(FACTS)), [500, 700, 3]);
+
+  await tabs.emulate({ ...at, device: 'Pixel 8 landscape' });
+  await tabs.navigate({ ...at, url });
+  const turned = await run(FACTS);
+  assert.ok(turned.width > turned.height && turned.mobile === true && turned.agent.includes('Android'), JSON.stringify(turned));
+
+  await tabs.emulate({ ...at, network: 'Slow 4G' });
+  const slow = await run(`(async () => { const from = performance.now(); await (await fetch('/big')).text(); return performance.now() - from; })()`);
+  assert.ok(slow > 500, `took ${slow} ms`);
+  await tabs.emulate({ ...at, network: 'offline' });
+  assert.equal(await run(`fetch('/big').then(() => 'loaded', () => 'failed')`), 'failed');
+
+  const spin = `(() => { const from = performance.now(); let x = 0; for (let i = 0; i < 2e7; i++) x += i % 7; return performance.now() - from; })()`;
+  await tabs.emulate({ ...at, device: 'none', network: 'none' });
+  await run(spin);
+  const usual = await run(spin);
+  assert.equal((await tabs.emulate({ ...at, cpu: 6 })).cpu, 6);
+  assert.ok(await run(spin) > usual * 2.5);
+  await tabs.emulate({ ...at, cpu: 1 });
+  await tabs.navigate({ ...at, url });
+  assert.deepEqual(await run(FACTS), before);
+
+  await assert.rejects(tabs.emulate({ ...at, device: 'iPhone 99' }), /no device called "iPhone 99".*iPhone 17/s);
+  await assert.rejects(tabs.emulate({ ...at, network: '5g' }), /slow 4g/);
+  await assert.rejects(tabs.emulate(at), /give a device/);
+});

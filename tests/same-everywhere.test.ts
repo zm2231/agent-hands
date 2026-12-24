@@ -161,6 +161,22 @@ describe.each(["headless", "extension", "debug port"])("the same actions in a %s
     await act("evaluate", { expression: "document.querySelector('#edge').remove()" });
   });
 
+  it("acts as a phone, and as itself again", async () => {
+    const facts = async () => JSON.parse((await json("evaluate", { expression: "JSON.stringify([innerWidth, devicePixelRatio, navigator.maxTouchPoints, navigator.userAgent.includes('iPhone')])" })).value);
+    await act("resize", { width: 720, height: 500 });
+    const before = await facts();
+    expect((await json("emulate", { device: "iPhone 15", network: "fast 4g", cpu: 2 })).result).toBe("Now: iPhone 15, 393 by 659; network fast 4g; processor 2 times slower");
+    expect((await facts()).slice(1)).toEqual([3, 5, true]);
+    const [width] = await facts();
+    expect((await json("screenshot")).width).toBe(width);
+    expect((await facts())[0]).toBe(width);
+    await act("evaluate", { expression: "addEventListener('touchstart', () => { window.touched = true; }, { once: true })" });
+    await act("click", { selector: "#greet" });
+    expect((await json("evaluate", { expression: "String(window.touched)" })).value).toBe("true");
+    await act("emulate", { device: "none", network: "none", cpu: 1 });
+    expect(await facts()).toEqual(before);
+  });
+
   it("finds what is wrong with the layout, and leaves the page where it was", async () => {
     await act("evaluate", { expression: "scrollTo(0, 0); document.body.insertAdjacentHTML('beforeend', '<div id=cut style=\"width: 40px; white-space: nowrap; overflow: hidden\">Far too long for this</div>')" });
     const { problems } = await json("layout");

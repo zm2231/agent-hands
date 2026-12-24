@@ -28,7 +28,7 @@ const KEPT = 500;
 const UNMATCHED = "nothing on the page matches ";
 const VIEWPORT = { width: 1280, height: 720 };
 const PLATFORM: Partial<Record<NodeJS.Platform, string>> = { darwin: "Macintosh; Intel Mac OS X 10_15_7", win32: "Windows NT 10.0; Win64; x64" };
-const BEFORE_A_PAGE = new Set(["open", "start", "tab new", "state load", "set viewport", "set headers", "set offline", "set geo", "set media", "network route", "network unroute", "cookies set", "dialog accept", "dialog dismiss"]);
+const BEFORE_A_PAGE = new Set(["open", "start", "tab new", "state load", "set viewport", "set device", "set network", "set cpu", "set headers", "set offline", "set geo", "set media", "network route", "network unroute", "cookies set", "dialog accept", "dialog dismiss"]);
 
 type Target = { ref: string } | { selector: string };
 type Data = Record<string, unknown>;
@@ -59,6 +59,7 @@ interface Session {
   context?: BrowserContext;
   state?: StorageState;
   viewport: { width: number; height: number };
+  emulated: { device?: string; network?: string; cpu?: number };
   answer?: { accept: boolean; text?: string };
   notes: string[];
   announced: Set<string>;
@@ -283,7 +284,7 @@ export class Sessions {
 
   private begin(name: string, launch: Launch, statePath?: string): Session {
     const session: Session = {
-      name, owner: `${name} ${randomUUID()}`, launch: { ...launch }, engine: this.engineFor(launch), viewport: { ...VIEWPORT },
+      name, owner: `${name} ${randomUUID()}`, launch: { ...launch }, engine: this.engineFor(launch), viewport: { ...VIEWPORT }, emulated: {},
       state: this.savedState(name, launch, statePath), notes: [], announced: new Set(), messages: [], errors: [], siteHeaders: new Map(), siteSessions: new Map(), calls: 0,
     };
     this.sessions.set(name, session);
@@ -442,8 +443,13 @@ export class Sessions {
 
   private async resize(session: Session): Promise<void> {
     const { width, height } = session.viewport;
+    const at = { owner: session.owner, tab: session.tab! };
+    if (Object.keys(session.emulated).length > 0) {
+      await session.engine.tabs.emulate({ ...at, ...session.emulated });
+      return void await session.engine.tabs.resize({ ...at, width, height });
+    }
     if (width === VIEWPORT.width && height === VIEWPORT.height && !session.context?.pages().some((page) => page.viewportSize()?.width !== width || page.viewportSize()?.height !== height)) return;
-    await session.engine.tabs.resize({ owner: session.owner, tab: session.tab!, width, height });
+    await session.engine.tabs.resize({ ...at, width, height });
   }
 
   private async current(session: Session): Promise<string> {
@@ -653,6 +659,14 @@ export class Sessions {
         await tabs.resize({ ...at, ...viewport });
         session.viewport = viewport;
         return viewport;
+      }
+      case "set device": case "set network": case "set cpu": {
+        const { device, network, cpu } = command as { device?: string; network?: string; cpu?: number };
+        const { viewport, ...now } = await tabs.emulate({ ...at, device, network, cpu });
+        session.emulated = { ...session.emulated, ...(device === undefined ? {} : { device }), ...(network === undefined ? {} : { network }), ...(cpu === undefined ? {} : { cpu }) };
+        if (device !== undefined) session.viewport = viewport ?? { ...VIEWPORT };
+        if (device !== undefined && !viewport) await tabs.resize({ ...at, ...VIEWPORT });
+        return { device: now.device, network: now.network, cpu: now.cpu, ...(now.device ? { viewport: session.viewport } : {}) };
       }
       case "set headers": await session.context!.setExtraHTTPHeaders(command.headers as Record<string, string>); return { set: true };
       case "set offline": await session.context!.setOffline(command.offline === true); return { offline: command.offline };
