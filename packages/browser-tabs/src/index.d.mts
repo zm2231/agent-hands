@@ -25,7 +25,9 @@ export interface Paged {
 }
 
 /** `settled` is present and false when the page was still changing or loading after two seconds. `opened` lists the first ten tabs the page opened, and `openedMore` counts the rest. */
-export type Landed = TabState & { settled?: false; opened?: Array<{ tab: string; url: string }>; openedMore?: number };
+export type Landed = TabState & { settled?: false; opened?: Array<{ tab: string; url: string }>; openedMore?: number; downloads?: Download[] };
+/** `file` and `bytes` are present once `state` is done, and `error` when it failed. */
+export type Download = { id: string; name: string; url: string; state: 'running' | 'done' | 'failed'; file?: string; bytes?: number; error?: string };
 /** `status` is present when the server answered the page with an HTTP error, 400 or above. */
 export type Reached = Landed & { status?: number };
 export type Outcome = (Landed & { closed?: undefined }) | { tab: string; closed: true };

@@ -55,6 +55,10 @@ export class Output {
     return path.join(this.root, createHash('sha256').update(owner).digest('hex').slice(0, 32));
   }
 
+  downloads(owner) {
+    return `${this.dir(owner)}-downloads`;
+  }
+
   write(owner, stem, extension, data) {
     const size = Buffer.byteLength(data);
     if (size > this.ownerBytes) {
@@ -85,5 +89,6 @@ export class Output {
 
   removeOwner(owner) {
     fs.rmSync(this.dir(owner), { recursive: true, force: true });
+    fs.rmSync(this.downloads(owner), { recursive: true, force: true });
   }
 }

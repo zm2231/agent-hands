@@ -1,5 +1,6 @@
 import { runScript } from './script.mjs';
 import { headerLines, MAX_BODY, readBody, requestLine, Requests } from './requests.mjs';
+import { Downloads, facts } from './downloads.mjs';
 import { randomBytes } from 'node:crypto';
 import { inspect, stripVTControlCharacters } from 'node:util';
 import { clipText, encodedBytes, excerpt } from './output.mjs';
@@ -19,6 +20,8 @@ const LOAD_ALL_MS = 20_000;
 const LOAD_STEP_MS = 500;
 const QUIET_MS = 100;
 const SETTLE_MS = 2_000;
+const DOWNLOAD_SOON_MS = 3_000;
+const DOWNLOAD_WAIT_MS = 30_000;
 const SETTLE_POLL_MS = 10;
 const RESPOND_MS = 12_000;
 const WAIT_POLL_MS = 50;
@@ -283,7 +286,7 @@ export class Tabs {
   adopt(owner, page, attaching) {
     const known = [...this.tabs.values()].find(tab => tab.page === page);
     if (known) return known;
-    const tab = { id: `t${randomBytes(6).toString('hex')}`, owner, page, session: null, dialog: null, dialogs: 0, console: [], dropped: 0, requests: new Requests(page), opened: [] };
+    const tab = { id: `t${randomBytes(6).toString('hex')}`, owner, page, session: null, dialog: null, dialogs: 0, console: [], dropped: 0, requests: new Requests(page), downloads: new Downloads(page, () => this.output.downloads(owner)), downloaded: 0, opened: [] };
     page.on('dialog', dialog => {
       const reply = this.scripted.has(owner) ? undefined : this.answer?.(owner, { type: dialog.type(), message: dialog.message() });
       if (reply) (reply.accept ? dialog.accept(reply.text) : dialog.dismiss()).catch(() => {});
@@ -434,7 +437,24 @@ export class Tabs {
     return out;
   }
 
+  // Files the last action started, given a moment to finish.
+  async received(tab) {
+    const files = tab.downloads.since(tab.downloaded).slice(-OPENED_NAMED);
+    if (files.length > 0) await within(Promise.all(files.map(({ finished }) => finished)), DOWNLOAD_SOON_MS, 'still downloading').catch(() => {});
+    return files;
+  }
+
+  async downloads(params) {
+    const tab = this.tab(params);
+    if (params.id === undefined) return { tab: tab.id, downloads: tab.downloads.entries.map(facts) };
+    const entry = tab.downloads.entries.find(({ id }) => id === params.id);
+    if (!entry) throw failure('not_found', `no download ${clipText(String(params.id), 40)} in this tab; list its downloads for their ids`);
+    await within(entry.finished, DOWNLOAD_WAIT_MS, 'still downloading').catch(() => {});
+    return { tab: tab.id, downloads: [facts(entry)] };
+  }
+
   async state(tab, settled) {
+    const files = await this.received(tab);
     const opened = tab.opened.filter(({ gone }) => !gone);
     const named = opened.slice(0, OPENED_NAMED).map(({ id, page }) => ({ tab: id, url: clipText(page.url(), OPENED_URL_BYTES) }));
     return {
@@ -442,6 +462,7 @@ export class Tabs {
       ...(settled === false ? { settled } : {}),
       ...(named.length > 0 ? { opened: named } : {}),
       ...(opened.length > named.length ? { openedMore: opened.length - named.length } : {}),
+      ...(files.length > 0 ? { downloads: files.map(facts) } : {}),
     };
   }
 
@@ -495,6 +516,7 @@ export class Tabs {
     let loading = null;
     let opening = 0;
     tab.opened = [];
+    tab.downloaded = tab.downloads.count;
     const fetching = new Set();
     const own = request => {
       try {
@@ -553,6 +575,11 @@ export class Tabs {
       return { settled, status };
     } catch (error) {
       if (tab.gone) throw this.lost(tab);
+      if (/Download is starting/.test(error.message)) {
+        // Playwright rejects the navigation just before it reports the download.
+        if (tab.downloads.count === tab.downloaded) await tab.page.waitForEvent('download', { timeout: DOWNLOAD_SOON_MS }).catch(() => {});
+        return { settled: true };
+      }
       throw failure('navigation_failed', plainLines(error)[0]);
     }
   }

@@ -1,0 +1,49 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { randomBytes } from 'node:crypto';
+
+const KEPT = 100;
+const NAME_CHARS = 120;
+
+function fileName(suggested) {
+  const name = path.basename(String(suggested ?? '').replaceAll('\\', '/')).replace(/[\u0000-\u001f\u007f:]/g, '_');
+  if (!name || name === '.' || name === '..') return 'download';
+  const { name: stem, ext } = path.parse(name);
+  return stem.slice(0, NAME_CHARS) + ext.slice(0, 20);
+}
+
+export class Downloads {
+  constructor(page, dir) {
+    this.entries = [];
+    this.count = 0;
+    page.on('download', download => {
+      const entry = { id: `d${randomBytes(4).toString('hex')}`, name: fileName(download.suggestedFilename()), url: download.url(), state: 'running' };
+      this.entries.push(entry);
+      this.count++;
+      if (this.entries.length > KEPT) this.entries.shift();
+      entry.finished = this.save(entry, download, dir());
+    });
+  }
+
+  since(count) {
+    return count === this.count ? [] : this.entries.slice(count - this.count);
+  }
+
+  async save(entry, download, dir) {
+    try {
+      const file = path.join(dir, entry.id, entry.name);
+      await download.saveAs(file);
+      entry.bytes = (await fs.promises.stat(file)).size;
+      entry.file = file;
+      entry.state = 'done';
+      await download.delete().catch(() => {});
+    } catch (error) {
+      entry.state = 'failed';
+      entry.error = await download.failure().catch(() => null) ?? error.message;
+    }
+  }
+}
+
+export function facts({ finished, ...entry }) {
+  return entry;
+}
