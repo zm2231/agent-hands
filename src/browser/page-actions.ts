@@ -1,4 +1,5 @@
 import { comparedWith, earlierScreenshot } from "./compare-images.js";
+import { filmStrip } from "./film.js";
 import { checkedLayout, layoutScript } from "./layout.js";
 import { bySelector, describeElement } from "./naming.js";
 import { readFileSync } from "node:fs";
@@ -265,6 +266,13 @@ export class PageActions {
       case "evaluate": {
         const { value } = await this.evaluated(at, String(fields.expression ?? ""), part, fields.timeout_ms as number | undefined);
         return { ref_id: refId, ...await storedResult("value", value) };
+      }
+      case "film": {
+        const { frames, ...state } = await this.tabs.film({ ...at, ...part, ms: fields.ms as number | undefined, frames: fields.frames as number | undefined });
+        if (frames.length === 0) throw new Error("The page closed or opened a dialog before the first picture.");
+        const { image, ...strip } = filmStrip(frames);
+        const film = { file: await saveScreenshot(image, refId, undefined, "png"), ...strip };
+        return state.closed ? { ref_id: refId, ...film, closed: true } : { ...await this.landed(state, "Filmed"), ...film };
       }
       case "layout": {
         const { result, ...state } = await this.tabs.evaluate({ ...at, ...part, limit: WHOLE_RESULT_BYTES, expression: layoutScript, json: true });

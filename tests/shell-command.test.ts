@@ -94,6 +94,16 @@ describe.concurrent("the z-agent-browser command", { timeout: 60_000 }, () => {
     }
   });
 
+  it("films a page as one picture", async () => {
+    const { ok, run, home } = shell();
+    await ok("open", "data:text/html,<title>Film</title><button onclick=\"document.title='clicked'\">Go</button>");
+    expect(await ok("film", "go.png", "--click", "text=Go", "--for", "600", "--frames", "3")).toMatch(/^✓ 3 pictures over 0\.6 s, saved to .*go\.png\n {2}/);
+    expect(readFileSync(join(home, "go.png")).readUInt32BE(16)).toBe(3 * 392 + 8);
+    expect(await ok("get", "title")).toBe("clicked");
+    expect((await run("film", "go.jpg")).err).toContain("saved as a .png");
+    expect((await run("film", "--frames", "1")).err).toContain("2 to 12 frames");
+  }, 60_000);
+
   it("acts as a phone, in new tabs too, until told otherwise", async () => {
     const { ok, run, home } = shell();
     const facts = async () => JSON.parse(await ok("eval", "[screen.width, devicePixelRatio, navigator.maxTouchPoints, navigator.platform]"));

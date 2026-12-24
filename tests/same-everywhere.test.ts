@@ -1,3 +1,4 @@
+import { PNG } from "pngjs";
 import { readFile, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -175,6 +176,24 @@ describe.each(["headless", "extension", "debug port"])("the same actions in a %s
     expect((await json("evaluate", { expression: "String(window.touched)" })).value).toBe("true");
     await act("emulate", { device: "none", network: "none", cpu: 1 });
     expect(await facts()).toEqual(before);
+  });
+
+  it("films a click, and says when the page stands still", async () => {
+    const place = (style: string) => `position: fixed; z-index: 9; width: 100px; height: 100px; ${style}`;
+    await act("evaluate", { expression: `document.body.insertAdjacentHTML("beforeend", '<div id="film"><style>#mover { transition: transform 600ms linear } #mover.on { transform: translateX(200px) }</style><button id="corner" style="${place("left: 0; top: 0; background: rgb(0, 0, 255); border: 0")}" onclick="mover.classList.add(\\'on\\')"></button><div id="mover" style="${place("left: 0; top: 200px; background: rgb(255, 0, 0)")}"></div></div>') ?? 0` });
+    const film = await json("film", { selector: "#corner", ms: 1500, frames: 6 });
+    expect(film.times).toHaveLength(6);
+    expect(film.still_after_ms).toBeGreaterThanOrEqual(500);
+    expect(film.still_after_ms).toBeLessThanOrEqual(film.times.at(-1));
+    const { width, data } = PNG.sync.read(await readFile(film.file));
+    const cell = (width - 8) / film.columns;
+    const color = (index: number, x: number, y: number) => {
+      const at = ((Math.floor(index / film.columns) * (film.height / Math.ceil(6 / film.columns)) + 18 + y) * width + 8 + (index % film.columns) * cell + x) * 4;
+      return [...data.subarray(at, at + 3)];
+    };
+    for (let index = 0; index < 6; index++) expect(color(index, 3, 3), `picture ${index}`).toEqual([0, 0, 255]);
+    await expect(json("film", { ms: 60_000 })).rejects.toThrow("100 to 10000 ms");
+    await act("evaluate", { expression: "document.querySelector('#film').remove()" });
   });
 
   it("finds what is wrong with the layout, and leaves the page where it was", async () => {
