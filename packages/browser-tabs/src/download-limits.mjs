@@ -69,7 +69,7 @@ export class DownloadLimits {
     const refusal = { ...this.running.get(guid), limit, sure: false };
     this.refused.set(guid, refusal);
     this.session.send('Browser.cancelDownload', { guid, browserContextId: this.browserContextId }).then(() => { refusal.sure = true; }, () => {
-      if (!refusal.sure) this.refused.delete(guid);
+      if (this.refused.get(guid) === refusal) this.refused.delete(guid);
     });
   }
 

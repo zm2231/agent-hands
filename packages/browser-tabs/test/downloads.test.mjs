@@ -217,4 +217,14 @@ test('limits end with their context, and a cancel that Chrome never answers does
   const kept = { id: 'k', name: 'n', state: 'running' };
   await limits.save(kept, { url: () => 'u', suggestedFilename: () => 'n', failure: async () => null, path: async () => '/elsewhere/h' });
   assert.deepEqual([kept.state, kept.bytes, fs.existsSync(path.join(folder, 'h'))], ['done', 5, false]);
+
+  session.send = async () => { throw new Error('No download item found'); };
+  session.emit('Browser.downloadWillBegin', { guid: 'i', url: 'u', suggestedFilename: 'n' });
+  fs.writeFileSync(path.join(folder, 'i'), 'far too large');
+  session.emit('Browser.downloadProgress', { guid: 'i', state: 'inProgress', receivedBytes: 13, totalBytes: 13 });
+  session.emit('Browser.downloadProgress', { guid: 'i', state: 'completed', receivedBytes: 13, totalBytes: 13 });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  const over = { id: 'o', name: 'n', state: 'running' };
+  await limits.save(over, { url: () => 'u', suggestedFilename: () => 'n', failure: async () => null, path: async () => '/elsewhere/i' });
+  assert.deepEqual([over.state, over.limit, fs.existsSync(path.join(folder, 'i'))], ['failed', 'file', false]);
 });
