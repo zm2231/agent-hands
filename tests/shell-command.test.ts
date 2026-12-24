@@ -206,7 +206,7 @@ describe.concurrent("the z-agent-browser command", { timeout: 60_000 }, () => {
     expect(await ok("cookies", "get")).toContain("sid=42");
   });
 
-  it("says what went wrong on a page", async () => {
+  it("says what went wrong on a page", { timeout: 120_000 }, async () => {
     const { ok, run } = shell();
     expect(await run("open", `${base}/broken`)).toMatchObject({ code: 0, err: expect.stringContaining("HTTP 500") });
     await ok("eval", "console.log('first'); 1");
@@ -222,8 +222,14 @@ describe.concurrent("the z-agent-browser command", { timeout: 60_000 }, () => {
     expect(several.err).toContain("1) <button");
     expect(several.err).toContain("2) <button");
     expect(several.err).not.toContain("\u001b");
-    await ok("eval", "const stuck = document.createElement('button'); stuck.id = 'stuck'; stuck.onclick = () => { for (;;) {} }; document.body.append(stuck); stuck.textContent = 'Stuck'; 1");
-    expect(await run("click", "#stuck")).toMatchObject({ code: 1, err: expect.stringContaining("page is not answering") });
+    const loops = "document.body.innerHTML = '<button id=stuck>Stuck</button>'; document.getElementById('stuck').onclick = () => { for (;;) {} }; 1";
+    for (const leave of [["open", base], ["reload"], ["open", base, "--wait-until", "domcontentloaded"]]) {
+      await ok("eval", loops);
+      expect(await run("click", "#stuck")).toMatchObject({ code: 1, err: expect.stringContaining("page is not answering") });
+      expect(await ok(...leave)).toContain("Shop");
+    }
+    await ok("eval", "document.body.innerHTML = '<button id=off disabled>Off</button>'; 1");
+    expect((await run("click", "#off")).err).toMatch(/^✗ "#off" is on the page but was not ready within \d+ ms: element is not enabled\.$/);
   });
 
   it("looks like an ordinary Chrome with --stealth, and says when a flag comes too late", async () => {

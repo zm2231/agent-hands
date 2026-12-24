@@ -161,9 +161,10 @@ export class Sessions {
     if (!(error instanceof Error) || !target || !session.tab) return error;
     const { selector } = target as { selector?: string };
     if (selector !== undefined && error.message.startsWith(UNMATCHED)) return new Error(`Nothing on the page matches ${JSON.stringify(selector)}.`, { cause: error });
-    if (!/Timeout \d+ms exceeded/.test(error.message)) return error;
-    if (selector === undefined) return new Error(`${error.message} The element did not become ready; take a new snapshot.`, { cause: error });
-    return new Error(`${error.message} ${JSON.stringify(selector)} is on the page, but it did not become ready: it may be hidden, disabled or covered.`, { cause: error });
+    const [, ms, reason] = /Timeout (\d+)ms exceeded\.?\s*(.*)$/s.exec(error.message) ?? [];
+    if (!ms) return error;
+    const why = `was not ready within ${ms} ms: ${reason || "it may be hidden, disabled or covered"}.`;
+    return new Error(selector === undefined ? `The element ${why} Take a new snapshot.` : `${JSON.stringify(selector)} is on the page but ${why}`, { cause: error });
   }
 
   private rest(session: Session): void {
@@ -374,7 +375,7 @@ export class Sessions {
       }
       return state;
     };
-    const use = async <T>(work: (page: Page, element: () => Locator) => Promise<T>, more: { settle?: boolean; timeoutMs?: number } = {}): Promise<T> => {
+    const use = async <T>(work: (page: Page, element: () => Locator) => Promise<T>, more: { settle?: boolean; leaves?: boolean; timeoutMs?: number } = {}): Promise<T> => {
       const outcome = await noted(tabs.use({ ...at, refs, ...more }, (page, byRef) => work(page, () => {
         if (!target) throw new Error("An element is required.");
         return "ref" in target ? byRef(target.ref) : page.locator(target.selector);
@@ -395,7 +396,7 @@ export class Sessions {
       return { ...await where(state), ...(failed ? { status } : {}) };
     };
     const moved = async (work: (page: Page) => Promise<unknown>) => {
-      await use(work, { settle: true, timeoutMs: LONG_MS + TIMEOUT_MS });
+      await use(work, { settle: true, leaves: true, timeoutMs: LONG_MS + TIMEOUT_MS });
       return where();
     };
 
@@ -409,7 +410,7 @@ export class Sessions {
           await Promise.all(session.context!.pages().map((page) => this.sendSiteHeaders(session, page)));
         }
         if (!command.waitUntil || command.waitUntil === "load") return reached(await tabs.navigate({ ...at, url }));
-        const response = await use((page) => page.goto(url, { waitUntil: command.waitUntil as "commit", timeout: LONG_MS }), { timeoutMs: LONG_MS + TIMEOUT_MS });
+        const response = await use((page) => page.goto(url, { waitUntil: command.waitUntil as "commit", timeout: LONG_MS }), { leaves: true, timeoutMs: LONG_MS + TIMEOUT_MS });
         return reached({ ...await where(), status: response?.status() } as Reached);
       }
       case "back": return moved((page) => page.goBack({ timeout: LONG_MS }));
@@ -480,7 +481,7 @@ export class Sessions {
       case "get box": return { box: await use((_, element) => element().boundingBox({ timeout: TIMEOUT_MS })) };
       case "get count": return { count: await use((page) => page.locator(String(command.selector)).count()) };
       case "get url": return { url: (await where()).url };
-      case "get title": return { title: (await where()).title };
+      case "get title": return { title: (await where()).title || await use((page) => page.title(), { timeoutMs: STUCK_MS }) };
       case "is visible": return { visible: await use((_, element) => element().isVisible()) };
       case "is enabled": return { enabled: await use((_, element) => element().isEnabled({ timeout: TIMEOUT_MS })) };
       case "is checked": return { checked: await use((_, element) => element().isChecked({ timeout: TIMEOUT_MS })) };

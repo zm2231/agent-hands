@@ -80,6 +80,7 @@ test('a failed action says whether nothing matches, several do, or the page is s
   await assert.rejects(click('button'), error => /1\) <button/.test(error.message) && /2\) <button/.test(error.message) && !error.message.includes('\u001b'));
   await tabs.use(at, page => page.evaluate(() => { document.body.innerHTML = '<button id="loop">Loop</button>'; document.getElementById('loop').onclick = () => { for (;;) {} }; }));
   await assert.rejects(click('#loop'), { code: 'timeout', message: /page is not answering/ });
+  assert.equal((await tabs.navigate({ ...at, url: 'about:blank' })).url, 'about:blank');
 });
 
 test('wait finds a visible match behind a hidden one', async t => {

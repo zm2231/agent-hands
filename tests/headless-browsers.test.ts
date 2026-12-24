@@ -105,6 +105,7 @@ describe("named headless browsers", () => {
     expect(page).toContain("status: 404");
     expect(await ok({ action: "open", ref_id: refOf(page) })).not.toContain("status:");
     expect(await fail({ action: "click", ref_id: refOf(page), selector: "#nope" })).toContain("nothing on the page matches locator('#nope')");
+    expect(await fail({ action: "html", ref_id: refOf(page), selector: "#nope" })).toMatch(/nothing on the page matches "#nope"$/);
     await close();
   });
 

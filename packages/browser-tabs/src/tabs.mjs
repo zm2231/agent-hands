@@ -125,7 +125,7 @@ const BLOCKED = /intercepts pointer events|element is not (?:visible|enabled|sta
 
 function actionFailure(error) {
   if (error instanceof TabError) return error;
-  const message = stripVTControlCharacters(error.message);
+  const message = stripVTControlCharacters(error.message).replace(/^\w+\.\w+: (?:Error: )?/, '');
   const [first, ...log] = message.split('\n');
   if (error.name === 'TimeoutError' && !log.some(line => line.includes('locator resolved to'))) {
     const sought = log.map(line => /^\s*- waiting for ((?:locator|getBy\w+|frameLocator)\(.+)$/.exec(line)?.[1]).find(Boolean);
@@ -133,7 +133,7 @@ function actionFailure(error) {
   }
   if (first.includes('strict mode violation')) {
     const several = log.filter(line => /^\s+\d+\) /.test(line)).slice(0, SEVERAL_NAMED).map(line => clipText(line.trim(), MESSAGE_BYTES));
-    return failure('action_failed', [first, ...several].join('\n'));
+    return failure('action_failed', [first.replace('strict mode violation: ', ''), ...several].join('\n'));
   }
   const reason = log.filter(line => BLOCKED.test(line)).pop();
   return failure('action_failed', reason ? `${first} ${clipText(reason.replace(/^[\s-]+/, ''), MESSAGE_BYTES)}` : first);
@@ -422,7 +422,7 @@ export class Tabs {
   }
 
   record(tab, level, text, at) {
-    tab.console.push({ level, text: clipText(text, CONSOLE_ENTRY_BYTES), at: clipText(at, MESSAGE_BYTES) });
+    tab.console.push({ level, text: clipText(text, CONSOLE_ENTRY_BYTES), at: clipText(at, MESSAGE_BYTES), page: clipText(tab.page.url(), MESSAGE_BYTES) });
     if (tab.console.length > CONSOLE_ENTRIES) {
       tab.console.shift();
       tab.dropped++;
@@ -508,6 +508,7 @@ export class Tabs {
   async goto(tab, url) {
     let settled;
     let status;
+    await this.unblock(tab);
     try {
       await this.guarded(tab, async () => {
         settled = await this.settled(tab, async () => {
@@ -701,6 +702,7 @@ export class Tabs {
     if (tab.dialog) throw failure('dialog_open', 'a dialog is open; answer it with the dialog action first');
     let settled;
     let value;
+    if (params.leaves) await this.unblock(tab);
     try {
       await this.guarded(tab, async () => {
         await this.present(tab, ...(params.refs ?? []));
@@ -749,7 +751,8 @@ export class Tabs {
     const limit = this.limit(params);
     const described = await this.describe(tab, limit);
     const entries = params.errors ? tab.console.filter(({ level }) => level === 'error' || level === 'exception') : tab.console;
-    const body = entries.map(({ level, text, at }) => `[${level}] ${text}${at ? ` (${at})` : ''}`).join('\n');
+    const several = new Set(entries.map(({ page }) => page)).size > 1;
+    const body = entries.map(({ level, text, at, page }, index) => `${several && page !== entries[index - 1]?.page ? `On ${page}:\n` : ''}[${level}] ${text}${at ? ` (${at})` : ''}`).join('\n');
     const { dropped } = tab;
     const out = { ...described, entries: entries.length, ...(dropped ? { dropped } : {}) };
     if (params.clear) {

@@ -81,7 +81,7 @@ test('console keeps messages, uncaught errors and failed requests across navigat
   assert.match(all.console, /\[log\] hello 7 \(http.*:1\)/);
   assert.match(all.console, /\[exception\] Error: uncaught/);
   assert.match(all.console, /\[error\] Failed to load resource.*404/);
-  assert.match(all.console, /\[warning\] second page/);
+  assert.match(all.console, /On http.*\/next:\n\[warning\] second page/);
   const errors = await run('console', { errors: true, clear: true });
   assert.doesNotMatch(errors.console, /hello|second page/);
   assert.match(errors.console, /\[error\] bad/);

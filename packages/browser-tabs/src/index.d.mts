@@ -83,8 +83,8 @@ export class Tabs {
   screenshot(params: OwnedTab & Part & { fullPage?: boolean }): Promise<TabState & { file?: string; bytes?: number; width?: number; height?: number }>;
   scroll(params: OwnedTab & { to?: 'top' | 'bottom'; by?: number; ref?: string; idle?: boolean }): Promise<TabState & { moved?: boolean; inView?: boolean; scroller?: 'page' | 'element'; scrollTop?: number; scrollHeight?: number; clientHeight?: number; atEnd?: boolean; idle?: boolean }>;
   act(params: Action): Promise<Outcome>;
-  /** Runs `work` on the Playwright page with act's dialog and error handling. `refs` must still match. With `settle`, it returns once the page has settled. */
-  use<T>(params: OwnedTab & { refs?: string[]; settle?: boolean; timeoutMs?: number }, work: (page: Page, element: (ref: string) => Locator) => Promise<T>): Promise<Outcome & { value?: T }>;
+  /** Runs `work` on the Playwright page with act's dialog and error handling. `refs` must still match. With `settle`, it returns once the page has settled. With `leaves`, a script that holds the page is stopped first. */
+  use<T>(params: OwnedTab & { refs?: string[]; settle?: boolean; leaves?: boolean; timeoutMs?: number }, work: (page: Page, element: (ref: string) => Locator) => Promise<T>): Promise<Outcome & { value?: T }>;
   dismiss(params: OwnedTab): Promise<TabState & { dismissed?: boolean; by?: string; detail?: string; open?: number }>;
   wait(params: OwnedTab & { text?: string; ref?: string; selector?: string; expression?: string; url?: string; idle?: boolean; ms?: number; timeoutMs?: number }): Promise<TabState>;
   dialog(params: OwnedTab & { accept?: boolean; text?: string }): Promise<Outcome>;
