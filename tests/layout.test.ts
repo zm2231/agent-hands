@@ -16,6 +16,8 @@ const FAULTS: Array<[string, string, string]> = [
   ["text runs out of its box", "#tall", "<div id=tall style='width: 200px; height: 24px; margin-bottom: 200px'>Several lines of text in a box that has room for only one of them, so they go on below it</div>"],
   ["text is cut off", "#outer", "<div id=outer style='width: 80px; white-space: nowrap; overflow: hidden'><span>A title that is far too long</span></div>"],
   ["text is cut off", "#inner", "<div style='height: 30px; overflow: hidden'><div><p id=inner style='margin: 0; width: 200px'>Several lines of text in a box that has room for only one of them</p></div></div>"],
+  ["text is cut off", "#raised", "<div style='width: 300px; height: 40px; overflow: hidden'><p id=raised style='margin: -12px 0 0'>Its top half is gone</p></div>"],
+  ["text is cut off", "#word", "<div style='width: 60px; overflow: hidden'><p id=word>Donaudampfschifffahrtsgesellschaft</p><p>Short</p></div>"],
   ["covered, so it cannot be clicked", "#half", "<div style='position: relative; height: 40px'><button id=half style='width: 200px'>Pay</button><div style='position: absolute; left: 110px; top: 0; width: 100px; height: 40px'></div></div>"],
   ["covered, so it cannot be clicked", "#veil", "<style>.veil { position: relative; height: 40px } .veil::after { content: ''; position: absolute; inset: 0 }</style><div class=veil><button id=veil>Pay</button></div>"],
   ["covered, so it cannot be clicked", "#pay", "<div style='position: relative; height: 40px'><button id=pay>Pay</button><div id=over style='position: absolute; inset: 0'></div></div>"],
@@ -58,11 +60,15 @@ describe("the layout check", { timeout: 60_000 }, () => {
   });
 
   it("puts the page back before the page can notice it moved", async () => {
-    const layout = await open(`${CLEAN}<script>window.seen = []; addEventListener("scroll", () => seen.push(scrollY)); document.querySelector(".list").addEventListener("scroll", (event) => seen.push(event.target.scrollTop)); new IntersectionObserver((entries) => entries.forEach((entry) => entry.isIntersecting && seen.push("low"))).observe(low)</script>`);
+    const layout = await open(`${CLEAN}<script>window.seen = []; addEventListener("scroll", () => seen.push(scrollY)); document.querySelector(".list").addEventListener("scroll", (event) => seen.push(event.target.scrollTop)); new IntersectionObserver((entries) => entries.forEach((entry) => entry.isIntersecting && seen.push("low"))).observe(low); for (const type of ["scroll", "scrollend"]) document.addEventListener(type, () => seen.push(type), true)</script>`);
     await layout();
     await layout({ selector: "#low" });
     const moved = await read(`new Promise((done) => setTimeout(() => done(JSON.stringify([scrollY, document.querySelector(".list").scrollTop, ...seen.filter(Boolean)])), 300))`);
     expect(JSON.parse(moved)).toEqual([0, 0]);
+    await layout();
+    expect(await read(`new Promise((done) => { seen.length = 0; scrollTo(0, 70); setTimeout(() => done(String(seen.includes("scroll"))), 300); })`)).toBe("true");
+    const after = await read(`new Promise((done) => { scrollTo(0, 50); setTimeout(() => done(String(seen.includes("scroll"))), 300); })`);
+    expect(after).toBe("true");
   });
 
   it.each([
@@ -84,11 +90,27 @@ describe("the layout check", { timeout: 60_000 }, () => {
     expect(await layout({ strict: true })).toMatchObject({ problems: [], shortened: ["#one", "#two"] });
   });
 
+  it("names text and controls that are hidden entirely, without calling them a problem", async () => {
+    const layout = await open(`${CLEAN}<div style="height: 20px; overflow: hidden"><div style="height: 40px"></div><p id=gone>Gone</p><button id=lost>Lost</button></div>`);
+    const { problems, hidden } = await layout();
+    expect(problems).toEqual([]);
+    expect(hidden).toEqual(expect.arrayContaining(["#gone", "#lost"]));
+    const many = await open(`${CLEAN}<div style="height: 0; overflow: hidden">${"<p>Gone</p>".repeat(50)}</div>`);
+    expect(await many()).toMatchObject({ problems: [], more_hidden: 10 });
+  });
+
+  it("reports text that shows entirely outside its box", async () => {
+    const layout = await open(`${CLEAN}<div id=below style="height: 20px; width: 200px; padding-top: 0; margin-bottom: 60px"><span style="position: relative; top: 40px">Below</span></div>`);
+    expect(await layout()).toMatchObject({ problems: [{ problem: "text runs out of its box", selector: "#below" }] });
+  });
+
   it("looks inside web components, and counts a dialog's cover once", async () => {
-    const layout = await open(`${CLEAN}<my-card></my-card><div id=shade style="position: fixed; inset: 0"></div><script>document.querySelector("my-card").attachShadow({ mode: "open" }).innerHTML = "<div style='width: 60px'>Donaudampfschifffahrtsgesellschaft</div>"</script>`);
+    const layout = await open(`${CLEAN}<my-card></my-card><div id=shade style="position: fixed; inset: 0"></div><script>document.querySelector("my-card").attachShadow({ mode: "open" }).innerHTML = "<div>Fine</div><div style='width: 60px'>Donaudampfschifffahrtsgesellschaft</div>"</script>`);
     const { problems } = await layout();
     expect(problems.map(({ problem }) => problem)).toEqual(["text runs out of its box", "covered, so it cannot be clicked"]);
+    expect((await layout({ selector: "my-card" })).problems).toMatchObject([{ problem: "text runs out of its box" }, { problem: "covered" }]);
     expect((await layout({ selector: problems[0].selector })).element).toContain("Donau");
+    expect(problems[0].selector).toBe("body > my-card div:nth-of-type(2)");
     expect(problems[1].detail).toMatch(/^by div, #shade, as are 2\d more$/);
   });
 });

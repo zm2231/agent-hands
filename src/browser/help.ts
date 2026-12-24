@@ -14,7 +14,7 @@ export function helpAction(): Record<string, unknown> {
       links: { ref_id: "string", ref: "string?", selector: "string?" },
       html: { ref_id: "string", ref: "string?", selector: "string?" },
       screenshot: { ref_id: "string", ref: "string?", selector: "string?", full_page: "bool?", compare: "string?, an earlier .png screenshot: adds the changed percentage, the changed areas and a marked picture", max_changed: "number?, a percentage: fail above it" },
-      layout: { ref_id: "string", ref: "string?", selector: "string?", strict: "bool? to fail when there is a problem", use: "With an element: its size, main styles and what covers it. Without one: everything on the page that is cut off, runs out of its box, makes the page scroll sideways or is covered so it cannot be clicked." },
+      layout: { ref_id: "string", ref: "string?", selector: "string?", strict: "bool? to fail when there is a problem", use: "With an element: its size, main styles and what covers it. Without one: everything on the page that is cut off, runs out of its box, makes the page scroll sideways or is covered so it cannot be clicked. shortened (with …) and hidden (entirely, as in a closed menu) name what may be so on purpose; strict ignores those. It scrolls and puts everything back, but a menu that closes when the page scrolls may close; name the menu to check it while it is in view." },
       "click, hover": { ref_id: "string", ref: "string?", selector: "string?", x: "number?", y: "number?" },
       type: { ref_id: "string", ref: "string?", selector: "string?", text: "string, replaces what the field holds; with no element it is added at the focus" },
       press_key: { ref_id: "string", key: "string", ref: "string?", selector: "string?" },

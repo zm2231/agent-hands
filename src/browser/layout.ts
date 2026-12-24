@@ -2,7 +2,7 @@ export interface Problem { problem: string; element?: string; selector?: string;
 export type Layout = {
   element?: string; box?: string; in_view?: boolean; styles?: Record<string, string>;
   page: { width: number; height: number; view: string };
-  problems: Problem[]; shortened?: string[]; more_problems?: number; frames_not_checked?: number;
+  problems: Problem[]; shortened?: string[]; more_shortened?: number; hidden?: string[]; more_hidden?: number; more_problems?: number; frames_not_checked?: number;
 };
 
 function inspect(target?: Element): Layout {
@@ -18,7 +18,7 @@ function inspect(target?: Element): Layout {
     return false;
   };
   const all: Element[] = [];
-  const collect = (from: Document | ShadowRoot) => {
+  const collect = (from: ParentNode) => {
     for (const element of from.querySelectorAll("*")) {
       all.push(element);
       if (element.shadowRoot) collect(element.shadowRoot);
@@ -43,7 +43,7 @@ function inspect(target?: Element): Layout {
         parts.unshift(`#${CSS.escape(at.id)}`);
         break;
       }
-      const same = at.parentElement ? [...at.parentElement.children].filter((other) => other.tagName === at!.tagName) : [];
+      const same = [...(at.parentNode as ParentNode | null)?.children ?? []].filter((other) => other.tagName === at!.tagName);
       parts.unshift(same.length > 1 ? `${tag}:nth-of-type(${same.indexOf(at) + 1})` : tag);
     }
     return `${host ? `${selectorOf(host)} ` : ""}${parts.join(" > ")}`;
@@ -55,6 +55,7 @@ function inspect(target?: Element): Layout {
   const problems: Problem[] = [];
   const report = (problem: string, element: Element, detail?: string) => problems.push({ problem, element: nameOf(element), selector: selectorOf(element), box: boxOf(element), ...(detail ? { detail } : {}) });
   const shortened: string[] = [];
+  const hidden = new Set<string>();
   const cuts = (value: string) => value === "hidden" || value === "clip";
   const clippers = (element: Element) => {
     const found: Array<{ box: DOMRect; style: CSSStyleDeclaration; element: Element; x: boolean; y: boolean }> = [];
@@ -90,7 +91,12 @@ function inspect(target?: Element): Layout {
   const isSlide = (element: Element, clipper: Element) => {
     for (let at: Element | null = element; at && at !== clipper; at = parentOf(at)) {
       const { tagName, className } = at;
-      if ([...at.parentElement?.children ?? []].some((other) => other !== at && other.tagName === tagName && other.className === className)) return true;
+      const own = at.getBoundingClientRect();
+      const beside = (other: Element) => {
+        const box = other.getBoundingClientRect();
+        return box.width > TINY && box.top < own.bottom && box.bottom > own.top && (box.left >= own.right - SLACK || box.right <= own.left + SLACK);
+      };
+      if ([...at.parentElement?.children ?? []].some((other) => other !== at && other.tagName === tagName && other.className === className && beside(other))) return true;
     }
     return false;
   };
@@ -100,14 +106,15 @@ function inspect(target?: Element): Layout {
     for (const box of lines) [left, right, top, bottom, line] = [Math.min(left, box.left), Math.max(right, box.right), Math.min(top, box.top), Math.max(bottom, box.bottom), Math.min(line, box.height)];
     const past = (box: DOMRect) => {
       const wide = Math.round(Math.max(right - box.right, box.left - left));
-      const tall = Math.round(bottom - box.bottom);
+      const tall = Math.round(Math.max(bottom - box.bottom, box.top - top));
       return { wide, tall, tooWide: wide > SLACK, tooTall: tall > line / 3 };
     };
     const style = getComputedStyle(element);
     const own = { box: element.getBoundingClientRect(), style, element, x: cuts(style.overflowX), y: cuts(style.overflowY) };
     for (const clipper of [own, ...clippers(element)]) {
       const { box } = clipper;
-      if (box.width <= TINY || box.height <= TINY || left >= box.right - SLACK || right <= box.left + SLACK || top >= box.bottom - SLACK || bottom <= box.top + SLACK) return;
+      const outside = clipper.x && (box.width <= TINY || left >= box.right - SLACK || right <= box.left + SLACK) || clipper.y && (box.height <= TINY || top >= box.bottom - SLACK || bottom <= box.top + SLACK);
+      if (outside) return void hidden.add(selectorOf(element));
       const { wide, tall, tooWide, tooTall } = past(box);
       const across = clipper.x && tooWide && (clipper === own || !isSlide(element, clipper.element));
       if (!across && !(clipper.y && tooTall)) continue;
@@ -139,6 +146,7 @@ function inspect(target?: Element): Layout {
       if (x) [left, right] = [Math.max(left, box.left), Math.min(right, box.right)];
       if (y) [top, bottom] = [Math.max(top, box.top), Math.min(bottom, box.bottom)];
     }
+    if (right - left <= SLACK || bottom - top <= SLACK) hidden.add(selectorOf(element));
     [left, top, right, bottom] = [Math.max(left, 0), Math.max(top, 0), Math.min(right, innerWidth), Math.min(bottom, innerHeight)];
     if (right - left <= SLACK || bottom - top <= SLACK) return null;
     const over = (across: number, down: number) => {
@@ -155,7 +163,11 @@ function inspect(target?: Element): Layout {
     };
     return [over(0.25, 0.25), over(0.75, 0.25), over(0.25, 0.75), over(0.75, 0.75)].find((hit) => hit !== null && !within(element, hit) && hides(hit)) ?? null;
   };
-  const centre = (element: Element) => element.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+  let scrolled = false;
+  const centre = (element: Element) => {
+    scrolled = true;
+    element.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+  };
   const bring = (element: Element) => {
     const { left, top, right, bottom } = element.getBoundingClientRect();
     let seen = left >= 0 && top >= 0 && right <= innerWidth && bottom <= innerHeight;
@@ -173,6 +185,8 @@ function inspect(target?: Element): Layout {
     return coverOf(element);
   };
 
+  const named = (list: "shortened" | "hidden", all: string[]) => all.length === 0 ? {} : { [list]: all.slice(0, MOST), ...(all.length > MOST ? { [`more_${list}`]: all.length - MOST } : {}) };
+  const lists = () => ({ ...named("shortened", shortened), ...named("hidden", [...hidden]) });
   const start = [scrollX, scrollY];
   const moved = new Map<Element, [number, number]>();
   const remember = (element: Element) => {
@@ -181,6 +195,17 @@ function inspect(target?: Element): Layout {
   const putBack = () => {
     for (const [element, [left, top]] of moved) element.scrollTo({ left, top, behavior: "instant" });
     scrollTo({ left: start[0], top: start[1], behavior: "instant" });
+    if (!scrolled) return;
+    const settled = new Map([root, ...moved.keys()].map((element) => [element, [element.scrollLeft, element.scrollTop]]));
+    const swallow = (event: Event) => {
+      const element = event.target === document ? root : event.target as Element;
+      const [left, top] = settled.get(element) ?? [];
+      if (element.scrollLeft === left && element.scrollTop === top) event.stopImmediatePropagation();
+    };
+    for (const type of ["scroll", "scrollend"]) addEventListener(type, swallow, true);
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      for (const type of ["scroll", "scrollend"]) removeEventListener(type, swallow, true);
+    }));
   };
 
   const page = { width: root.scrollWidth, height: root.scrollHeight, view: `${innerWidth}x${innerHeight}` };
@@ -193,7 +218,10 @@ function inspect(target?: Element): Layout {
       remember(target);
       try {
         bring(target);
-        for (const [element, lines] of texts([target, ...target.querySelectorAll("*")].filter(shown))) checkText(element, lines);
+        all.push(target);
+        if (target.shadowRoot) collect(target.shadowRoot);
+        collect(target);
+        for (const [element, lines] of texts(all.filter(shown))) checkText(element, lines);
         const cover = style.pointerEvents === "none" ? null : settledCover(target);
         if (cover) problems.push({ problem: "covered", detail: `by ${nameOf(cover)}, ${selectorOf(cover)}` });
         const box = target.getBoundingClientRect();
@@ -202,7 +230,7 @@ function inspect(target?: Element): Layout {
         putBack();
       }
     }
-    return { ...about, problems, ...(shortened.length ? { shortened } : {}) };
+    return { ...about, problems, ...lists() };
   }
 
   collect(document);
@@ -243,7 +271,7 @@ function inspect(target?: Element): Layout {
   for (const [cover, under] of covered) report("covered, so it cannot be clicked", under[0], `by ${nameOf(cover)}, ${selectorOf(cover)}${under.length > 1 ? `, as are ${under.length - 1} more` : ""}`);
 
   const frames = all.filter((element) => element.tagName === "IFRAME" && shown(element)).length;
-  return { page, problems: problems.slice(0, MOST), ...(shortened.length ? { shortened: shortened.slice(0, MOST) } : {}), ...(problems.length > MOST ? { more_problems: problems.length - MOST } : {}), ...(frames ? { frames_not_checked: frames } : {}) };
+  return { page, problems: problems.slice(0, MOST), ...lists(), ...(problems.length > MOST ? { more_problems: problems.length - MOST } : {}), ...(frames ? { frames_not_checked: frames } : {}) };
 }
 
 export const layoutScript = String(inspect);

@@ -30,7 +30,8 @@ export function print(command: Command, data: Data, session: string): string {
     case "layout": return [
       ...(data.element ? [`${data.element}, ${data.box}`, ...Object.entries(data.styles).map(([name, value]) => `  ${name}: ${value}`)] : []),
       ...(data.problems.length === 0 ? ["✓ No layout problems"] : data.problems.map(({ problem, element, selector, box, detail }: Data) => `✗ ${problem}${element ? `: ${element}, ${box}\n  ${selector}` : ""}${detail ? `\n  ${detail}` : ""}`)),
-      ...(data.shortened ? [`Shortened with … on purpose: ${data.shortened.join(", ")}`] : []),
+      ...(data.shortened ? [`Shortened with … on purpose: ${data.shortened.join(", ")}${data.more_shortened ? ` and ${data.more_shortened} more` : ""}`] : []),
+      ...(data.hidden ? [`Hidden entirely, as closed menus are: ${data.hidden.join(", ")}${data.more_hidden ? ` and ${data.more_hidden} more` : ""}`] : []),
       ...(data.more_problems ? [`and ${data.more_problems} more`] : []),
       ...(data.frames_not_checked ? [`${data.frames_not_checked} embedded pages were not checked`] : []),
     ].join("\n");
