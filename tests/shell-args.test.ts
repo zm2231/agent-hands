@@ -23,6 +23,9 @@ describe("z-agent-browser's arguments", () => {
     [["eval", "a", "+", "b"], { command: { name: "eval", script: "a + b" } }],
     [["find", "role", "button", "--name", "Save"], { command: { name: "find", by: "role", value: "button", action: "click", accessibleName: "Save" } }],
     [["tab", "2"], { command: { name: "tab switch", index: 2 } }],
+    [["run", "sign-in", "--email", "a@b.c", "--first-name=Al", "--input", "until=x=y", "--until", "3", "--allow-submits"], { command: { name: "run", workflow: "sign-in", inputs: { email: "a@b.c", first_name: "Al", until: "x=y" }, until: "3", allowSubmits: true } }],
+    [["run", "--from", "5", "--session", "qa"], { session: "qa", command: { name: "run", from: 5 } }],
+    [["run", "sizes", "--cases", "sizes.json"], { command: { cases: "/work/sizes.json" } }],
   ])("reads %j", (line, expected) => {
     expect(parse(line)).toMatchObject({ kind: "run", ...expected });
   });
@@ -51,6 +54,10 @@ describe("z-agent-browser's arguments", () => {
     [["wait", "500", "--timeout", "9"], "Usage: z-agent-browser wait"],
     [["cookies", "set", "a", "b", "--path", "/x"], "Name the cookie's site"],
     [["--session", "../x", "status"], "cannot be a session name"],
+    [["run", "--email", "a"], "Name the workflow"],
+    [["run", "a", "b"], "b has no name"],
+    [["run", "a", "--continue"], "without a workflow"],
+    [["run", "--allow-submits"], "Add --continue"],
   ])("refuses %j and says what to do", (line, reason) => {
     expect(() => parse(line)).toThrow(reason);
   });

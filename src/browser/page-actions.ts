@@ -1,3 +1,4 @@
+import { bySelector, describeElement } from "./naming.js";
 import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { setTimeout as pause } from "node:timers/promises";
@@ -36,8 +37,8 @@ function blockedBy({ dialog }: TabState, outcome: string): Error {
 }
 
 function named(fields: Fields): string {
-  if (fields.ref) return brief(fields.ref);
-  if (fields.selector) return brief(fields.selector);
+  const element = describeElement(fields);
+  if (element) return brief(element);
   return fields.x !== undefined ? `at ${fields.x}, ${fields.y}` : "the focused element";
 }
 
@@ -65,7 +66,7 @@ export class PageActions {
   }
 
   private async loadAll(at: { owner: string; tab: string }, selector: string | undefined, interval = 1500, signal?: AbortSignal): Promise<Result> {
-    if (!selector) throw new Error("load_all requires a selector.");
+    if (!selector) throw new Error("load_all requires a selector, or role, label or test_id.");
     const deadline = Date.now() + LOAD_ALL_MS;
     for (let clicks = 0; ; clicks++) {
       signal?.throwIfAborted();
@@ -168,8 +169,8 @@ export class PageActions {
     return this.landed(outcome, done);
   }
 
-  private async evaluated(at: { owner: string; tab: string }, expression: string, ref?: string, timeoutMs?: number): Promise<{ state: TabState; value: string }> {
-    const { result, ...state } = await this.tabs.evaluate({ ...at, limit: WHOLE_RESULT_BYTES, expression, ref, timeoutMs });
+  private async evaluated(at: { owner: string; tab: string }, expression: string, part: { ref?: string; selector?: string } = {}, timeoutMs?: number): Promise<{ state: TabState; value: string }> {
+    const { result, ...state } = await this.tabs.evaluate({ ...at, limit: WHOLE_RESULT_BYTES, expression, ...part, timeoutMs });
     if (result === undefined) throw blockedBy(state, "the script did not finish");
     return { state, value: result };
   }
@@ -180,7 +181,7 @@ export class PageActions {
 
   private async carryOut(tab: string, action: string, fields: Fields, signal?: AbortSignal): Promise<Result> {
     const at = { owner: this.owner, tab };
-    const part = { ref: fields.ref as string | undefined, selector: fields.selector as string | undefined };
+    const part = { ref: fields.ref as string | undefined, selector: bySelector(fields).selector as string | undefined };
     const point = { x: fields.x as number | undefined, y: fields.y as number | undefined };
     const text = fields.text as string | undefined;
     const refId = await this.refOf(tab);
@@ -206,7 +207,7 @@ export class PageActions {
       case "upload":
         return this.act({ tab, kind: "upload", ...part, files: fields.files as string[] }, `Set files on ${named(fields)}`);
       case "scroll": {
-        const { tab: _, url, title, dialog, ...result } = await this.tabs.scroll({ ...at, ref: part.ref, to: fields.to as "top" | "bottom" | undefined, by: fields.by as number | undefined });
+        const { tab: _, url, title, dialog, ...result } = await this.tabs.scroll({ ...at, ...part, to: fields.to as "top" | "bottom" | undefined, by: fields.by as number | undefined });
         return this.answer({ tab, url, title, dialog }, result);
       }
       case "navigate": {
@@ -254,16 +255,20 @@ export class PageActions {
         return this.answer(state, { entries, ...(dropped ? { dropped } : {}), ...await storedResult("console", body) });
       }
       case "evaluate": {
-        const { value } = await this.evaluated(at, String(fields.expression ?? ""), part.ref, fields.timeout_ms as number | undefined);
+        const { value } = await this.evaluated(at, String(fields.expression ?? ""), part, fields.timeout_ms as number | undefined);
         return { ref_id: refId, ...await storedResult("value", value) };
       }
       case "html": {
-        const { value } = part.ref
-          ? await this.evaluated(at, "element => element.outerHTML", part.ref)
-          : await this.evaluated(at, part.selector
-            ? `document.querySelector(${JSON.stringify(part.selector)})?.outerHTML ?? ""`
-            : "document.documentElement.outerHTML");
-        if (part.selector && value === "") throw new Error(`nothing on the page matches ${JSON.stringify(part.selector)}`);
+        if (part.selector) {
+          const { value, ...state } = await this.tabs.use(at, async (page) => {
+            const element = page.locator(part.selector!).first();
+            return await element.count() === 0 ? "" : await element.evaluate((found) => found.outerHTML);
+          });
+          if (value === "") throw new Error(`nothing on the page matches ${fields.selector ? JSON.stringify(named(fields)) : named(fields)}`);
+          if (value === undefined) throw blockedBy(state as TabState, "the page cannot be read");
+          return { ref_id: refId, ...await storedResult("html", value) };
+        }
+        const { value } = await this.evaluated(at, part.ref ? "element => element.outerHTML" : "document.documentElement.outerHTML", part);
         return { ref_id: refId, ...await storedResult("html", value) };
       }
       case "network": {
@@ -273,7 +278,7 @@ export class PageActions {
       case "raw":
         return { ref_id: refId, ...await storedResult("raw", JSON.stringify(await this.raw(at, String(fields.method ?? ""), fields.params as Fields | undefined), null, 2)) };
       case "load_all":
-        return this.loadAll(at, fields.selector as string | undefined, fields.interval_ms as number | undefined, signal);
+        return this.loadAll(at, part.selector, fields.interval_ms as number | undefined, signal);
       case "close":
         await this.tabs.close(at);
         this.histories.delete(refId);

@@ -159,6 +159,65 @@ describe.concurrent("the z-agent-browser command", { timeout: 60_000 }, () => {
     await end();
   });
 
+  it("runs a saved workflow, leaves the page open where it stops, and goes on", async () => {
+    const { home, ok, run, end } = shell();
+    const folder = join(home, ".agent-hands", "workflows");
+    mkdirSync(folder, { recursive: true });
+    const write = (name: string, value: object) => writeFileSync(join(folder, `${name}.json`), JSON.stringify({ name, ...value }));
+    expect(await ok("workflows")).toContain("No workflows in");
+    expect((await run("run")).err).toContain("No workflow has run");
+    write("buy", { description: "Buys something", inputs: ["item"], steps: [
+      { action: "open", url: base },
+      { action: "type", label: "Name", text: "%{item}" },
+      { action: "click", role: "button", name: "Buy", submits: true },
+      { action: "text", selector: "#out", as: "said" },
+      { action: "click", role: "button", name: "Ask" },
+      { action: "dialog", accept: true },
+      { action: "evaluate", expression: "%{said} + ', ' + document.querySelector('#out').textContent + 'x'.repeat(40000)" },
+    ] });
+    expect(await ok("workflows")).toBe("buy (item), 7 steps: Buys something");
+
+    const paused = await run("run", "buy", "--item", "tea");
+    expect(paused).toMatchObject({ code: 1, out: expect.stringContaining("which submits. Check the page, then continue with --allow-submits") });
+    expect(await ok("get", "value", "input")).toBe("tea");
+    expect(await ok("run", "--continue", "--allow-submits", "--until", "said")).toContain("Bought tea");
+    expect(await ok("get", "text", "#out")).toBe("Bought tea");
+    const done = await ok("run", "--continue");
+    expect(done).toContain("state: done, 7 steps");
+    expect(done).toContain("Bought tea, true");
+    expect(done).toContain("x".repeat(40_000));
+    expect(await ok("tab")).toBe(`→ [0] Shop - ${base}/`);
+
+    write("ask", { steps: [{ action: "open", url: base }, { action: "click", role: "button", name: "Ask" }, { action: "wait", ms: 1 }] });
+    expect(await ok("run", "ask", "--until", "2")).toContain("paused after step 2");
+    await ok("dialog", "accept");
+    expect(await ok("get", "text", "#out")).toBe("true");
+    expect((await run("click", "text=Ask")).err).toContain("dismissed");
+    await ok("tab", "new", `${base}/form`);
+    await ok("run", "--continue");
+    expect(await ok("get", "url")).toBe(`${base}/`);
+    await ok("tab", "close", "1");
+
+    write("size", { inputs: ["width"], steps: [{ action: "open", url: base }, { action: "resize", width: "%{width}", height: 700 }, { action: "evaluate", expression: "String(innerWidth)", as: "seen" }] });
+    writeFileSync(join(home, "sizes.json"), JSON.stringify([{ width: 390 }, { width: "x" }, { width: 800 }]));
+    const cases = await run("run", "size", "--cases", "sizes.json");
+    expect(cases).toMatchObject({ code: 1, out: expect.stringContaining("2 of 3 cases done") });
+    expect(cases.out).toContain('{"seen":"390"}');
+    expect(JSON.parse(await ok("--json", "run", "ask", "--until", "1"))).toMatchObject({ success: true, data: { state: "paused", ok: true } });
+    await end();
+  });
+
+  it("keeps a run going when its command is ended, and shows it to the next one", async () => {
+    const { home, env, ok, end } = shell();
+    const file = join(home, "slow.json");
+    writeFileSync(file, JSON.stringify({ name: "slow", steps: [{ action: "open", url: base }, { action: "wait", ms: 2_500 }, { action: "text", selector: "#out" }] }));
+    const child = spawn(process.execPath, [main, "run", file], { env, cwd: home, stdio: "ignore" });
+    await vi.waitFor(async () => expect(await ok("session", "list")).toContain("default"), 15_000);
+    child.kill("SIGKILL");
+    await vi.waitFor(async () => expect(await ok("run")).toContain("state: done, 3 steps"), 15_000);
+    await end();
+  });
+
   it("sends --headers to that site only, through redirects, new tabs and routes", async () => {
     const { ok, end } = shell();
     await ok("network", "route", "**/faked", "--body", '{"a":1}');

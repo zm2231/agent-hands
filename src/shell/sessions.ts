@@ -4,7 +4,12 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, extname, join } from "node:path";
 import { Chrome, Output, Tabs, type Landed, type Reached, type TabState } from "@zmerchant/browser-tabs";
 import type { BrowserContext, BrowserContextOptions, CDPSession, Locator, Page, Request, Response } from "playwright-core";
+import type { Fields, Perform, StepResult } from "../browser/batch.js";
 import { KeyedQueue } from "../browser/keyed-queue.js";
+import { PageActions } from "../browser/page-actions.js";
+import { Runs, type Words } from "../browser/runs.js";
+import { browserFields, checkStep } from "../browser/surface.js";
+import { loadWorkflow } from "../browser/workflow-file.js";
 import type { Command, Launch } from "./args.js";
 import { withoutSecrets } from "./secrets.js";
 
@@ -26,6 +31,19 @@ type StorageState = Awaited<ReturnType<BrowserContext["storageState"]>>;
 type Seen = { method: string; url: string; type: string; status?: number; failed?: string };
 type Engine = { key: string; dir: string; chrome: Chrome; tabs: Tabs; sessions: Set<Session> };
 
+const RUN_WORDS: Words = {
+  ask: () => "See more with: z-agent-browser run",
+  goOn: () => "z-agent-browser run --continue",
+  allow: "--allow-submits",
+  from: (step) => `run --from ${step}`,
+  tab: () => undefined,
+  openTab: () => "Its tab is still open: z-agent-browser tab",
+  caseOf: "Name the case to go on with: --run <its run id>.",
+  gone: "Runs are kept until the last session closes.",
+};
+
+type Workflow = { url?: string; tab?: string; ownTab?: boolean; work: (refId: string, perform: Perform, opened?: StepResult) => Promise<void> };
+
 interface Arrival { name: string; closed: boolean }
 
 interface Session {
@@ -45,6 +63,8 @@ interface Session {
   errors: Array<{ message: string; at: string; page: string }>;
   siteHeaders: Map<string, Record<string, string>>;
   siteSessions: Map<Page, CDPSession>;
+  pages?: PageActions;
+  inWorkflow?: boolean;
   calls: number;
   idle?: ReturnType<typeof setTimeout>;
 }
@@ -64,6 +84,11 @@ export class Sessions {
   private readonly unsaved = new Map<string, string>();
   private readonly arrived = new Set<Arrival>();
 
+  private readonly launches = new Map<string, Launch>();
+  private readonly lastRun = new Map<string, string>();
+  private readonly runNotes = new Map<string, string[]>();
+  private runs?: Runs;
+
   constructor(private readonly options: { emptied?: () => void; idleMs?: number; stateDir?: string } = {}) {}
 
   get empty(): boolean {
@@ -80,6 +105,7 @@ export class Sessions {
         const open = this.sessions.get(name);
         return { data: open ? { launched: true, headless: !open.launch.headed, stealth: open.launch.stealth === true } : { launched: false }, notes: [] };
       }
+      if (command.name === "run") return await this.runWorkflow(name, launch, command);
       return await this.queue.run(name, () => {
         signal?.throwIfAborted();
         return this.inSession(arrival, launch, command);
@@ -88,6 +114,75 @@ export class Sessions {
       this.arrived.delete(arrival);
       if (this.empty) this.options.emptied?.();
     }
+  }
+
+  private async runWorkflow(name: string, launch: Launch, command: Command): Promise<{ data: Data; notes: string[] }> {
+    const runs = this.runs ??= this.startRuns();
+    const { workflow: file, inputs = {}, cases, until, allowSubmits, from } = command as { workflow?: string; inputs?: Fields; cases?: Fields[]; until?: string; allowSubmits?: boolean; from?: number };
+    let answer;
+    if (file !== undefined) {
+      this.launches.set(name, launch);
+      const start = { workflow: loadWorkflow(file), browser: name, until, allowSubmits: allowSubmits === true };
+      const begun = cases ? runs.beginCases(start, cases, inputs) : runs.begin({ ...start, given: inputs });
+      this.lastRun.set(name, begun.id);
+      answer = runs.wait(begun);
+    } else {
+      const id = (command.run as string | undefined) ?? this.lastRun.get(name);
+      if (id === undefined) throw new Error(`No workflow has run in session "${name}". Start one with: z-agent-browser run <name>. List them with: z-agent-browser workflows`);
+      const run = runs.find(id);
+      if (command.stop) run.stop();
+      else if (command.continue || from !== undefined) run.continue({ from, until, allowSubmits });
+      answer = runs.wait(run);
+    }
+    const { id, state, ok, text } = await answer;
+    const notes = this.runNotes.get(name) ?? [];
+    this.runNotes.delete(name);
+    return { data: { run: id, state, ok: ok || state === "running", text }, notes };
+  }
+
+  private startRuns(): Runs {
+    const { schema, types } = browserFields();
+    const at = (refId: string) => {
+      const cut = refId.indexOf("/");
+      return { name: refId.slice(0, cut), tab: refId.slice(cut + 1) };
+    };
+    return new Runs({
+      checkerFor: () => (step) => checkStep(step, schema, true),
+      hold: async ({ refId, browser, url, ownTab }, work) => {
+        const { name, tab } = refId === undefined ? { name: browser!, tab: undefined } : at(refId);
+        const arrival: Arrival = { name, closed: false };
+        this.arrived.add(arrival);
+        try {
+          const { notes } = await this.queue.run(name, () => this.inSession(arrival, this.launches.get(name) ?? {}, { name: "workflow", url, tab, ownTab, work }));
+          if (notes.length > 0) this.runNotes.set(name, [...this.runNotes.get(name) ?? [], ...notes]);
+        } finally {
+          this.arrived.delete(arrival);
+          if (this.empty) this.options.emptied?.();
+        }
+      },
+      close: async (refId) => {
+        const { name, tab } = at(refId);
+        const session = this.sessions.get(name);
+        await session?.engine.tabs.close({ owner: session.owner, tab });
+      },
+    }, types, { answerMs: Infinity, budget: Infinity, words: RUN_WORDS });
+  }
+
+  private async inWorkflow(session: Session, current: string, { url, tab: known, ownTab, work }: Workflow): Promise<Data> {
+    const { tabs } = session.engine;
+    const { owner } = session;
+    if (known !== undefined && !(await tabs.list({ owner })).tabs.some(({ tab }) => tab === known)) throw new Error("The tab of this run is closed. Start the workflow again.");
+    const tab = known ?? (ownTab ? (await this.openTab(session)).tab : current);
+    if (!ownTab) session.tab = tab;
+    const pages = session.pages ??= new PageActions(tabs, owner, (id) => `${session.name}/${id}`);
+    session.inWorkflow = true;
+    try {
+      const opened = url === undefined ? undefined : await pages.landed(await tabs.navigate({ owner, tab, url }), `Opened ${url.slice(0, 300)}`);
+      await work(`${session.name}/${tab}`, (action, fields) => pages.perform(tab, action, fields), opened);
+    } finally {
+      session.inWorkflow = false;
+    }
+    return { done: true };
   }
 
   async closeAll(): Promise<void> {
@@ -123,7 +218,7 @@ export class Sessions {
     unlessClosed();
     let session = this.sessions.get(name);
     const notes: string[] = [];
-    if (!session && !BEFORE_A_PAGE.has(command.name)) {
+    if (!session && !BEFORE_A_PAGE.has(command.name) && !(command.name === "workflow" && command.url)) {
       throw new Error(`No page is open in session "${name}". Start with: z-agent-browser open <url>. Sessions close after 30 minutes without use.`);
     }
     if (command.name === "start" || command.name === "state load") {
@@ -222,6 +317,7 @@ export class Sessions {
       prepare: (owner, context) => this.watch(byOwner(owner), context),
       answer: (owner, dialog) => {
         const session = byOwner(owner);
+        if (session.inWorkflow) return undefined;
         const reply = session.answer ?? { accept: dialog.type === "beforeunload" };
         if (dialog.type !== "beforeunload") session.notes.push(`The page showed ${dialog.type} ${JSON.stringify(dialog.message.slice(0, 300))}, which was ${reply.accept ? "accepted" : "dismissed"}.${session.answer ? "" : " To accept dialogs, run dialog accept first."}`);
         return reply;
@@ -452,8 +548,15 @@ export class Sessions {
       case "mouse down": return change((page) => page.mouse.down({ button: command.button as "left" }));
       case "mouse up": return change((page) => page.mouse.up({ button: command.button as "left" }));
       case "mouse wheel": return change((page) => page.mouse.wheel(Number(command.dx), Number(command.dy)));
-      case "dialog accept": session.answer = { accept: true, text: command.text as string | undefined }; return { done: true };
-      case "dialog dismiss": session.answer = { accept: false }; return { done: true };
+      case "workflow": return this.inWorkflow(session, tab, command as unknown as Workflow);
+      case "dialog accept": case "dialog dismiss": {
+        const answer = { accept: command.name === "dialog accept", text: command.text as string | undefined };
+        await tabs.dialog({ ...at, ...answer }).catch((error) => {
+          if (error.code !== "no_dialog") throw error;
+          session.answer = answer;
+        });
+        return { done: true };
+      }
 
       case "snapshot": {
         const { snapshot = "" } = await tabs.snapshot({ ...at, ...target, limit: LIMIT, interactive: command.interactive === true, depth: command.depth as number | undefined });

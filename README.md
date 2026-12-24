@@ -117,7 +117,7 @@ One tool (`browser`) drives two kinds of browser. Call `help` for the full refer
 - **Your Chrome**, with your logins. This is the default. Agents see your open tabs with `tabs` and work only in the ones they pick; a new tab opens in the background.
 - **Named headless browsers**, private to the agent that opens them, for pages that need no login.
 
-The same actions work in both: `open`, `find`, `text`, `links`, `html`, `screenshot`, `click`, `hover`, `type`, `press_key`, `select`, `drag`, `upload`, `scroll`, `wait`, `navigate`, `evaluate`, `console`, `network`, `dialog`, `resize`, `load_all`, `raw` and `close`. `open` shows elements as `[ref=e12]`; pass `"ref": "e12"`, or a `selector`. Frames from other sites, such as payment forms, work the same way.
+The same actions work in both: `open`, `find`, `text`, `links`, `html`, `screenshot`, `click`, `hover`, `type`, `press_key`, `select`, `drag`, `upload`, `scroll`, `wait`, `navigate`, `evaluate`, `console`, `network`, `dialog`, `resize`, `load_all`, `raw` and `close`. `open` shows elements as `[ref=e12]`; pass `"ref": "e12"`, a `selector`, or the element's `role` and `name`, `label` or `test_id`. Elements in frames from other sites, such as payment forms, work by `ref`.
 
 In your Chrome, `stop` lets go of the tabs and leaves them open. A tab is also let go after 20 minutes without use.
 
@@ -153,6 +153,40 @@ The result starts with a `ref_id` such as `qa/t3f9a1c2b4d5`, which later calls u
 - `as` keeps a step's result, and later steps use it as `%{name}`. In an expression it becomes a quoted string, so write no quotes around it.
 - Opening a url in a batch returns only the new `ref_id`. Add `{ "action": "open" }` to read the page.
 - Long results are shortened to fit one answer, each with a handle for `read_result`.
+
+### Saved workflows
+
+Steps that worked can be saved and run again on other values, from the tool or the shell. Add `save_as` to a batch, and name elements by `role`, `label`, `test_id` or `selector`, since a page ref is gone by the next run:
+
+```json
+{ "browser": "qa", "save_as": "sign-in", "description": "Signs in with a test account",
+  "inputs": { "email": "a@b.c", "password": "…" }, "secret": ["password"],
+  "steps": [
+    { "action": "open", "url": "http://localhost:3000/login" },
+    { "action": "type", "label": "Email", "text": "%{email}" },
+    { "action": "type", "label": "Password", "text": "%{password}" },
+    { "action": "click", "role": "button", "name": "Sign in" },
+    { "action": "wait", "text": "Welcome" }
+] }
+```
+
+That writes `.agent-hands/workflows/sign-in.json` in your project, without the values. Run it with either of these:
+
+```json
+{ "browser": "qa", "workflow": "sign-in", "inputs": { "email": "a@b.c", "password": "…" } }
+```
+
+```bash
+z-agent-browser run sign-in --email a@b.c --password "$TEST_PASSWORD"
+```
+
+- `until` stops after a step, given by number or its `as` name, and leaves the page open.
+- A step that fails stops the run and the answer shows the page. Fix the page or the file, then go on with `"run": "<id>", "continue": true`, or `run --continue` in the shell.
+- Mark a step that sends, buys, posts or deletes with `"submits": true`. The run pauses before it unless you pass `allow_submits`. A step that was tried once is not repeated unless you go on `from` that very step.
+- `cases` runs a workflow once for each set of inputs, such as `[{"width":390},{"width":1280}]`, each in its own tab, and answers with one line per case.
+- A run may take longer than one call. After 90 seconds the call answers with the run's id, and `"run": "<id>"` waits for the rest.
+- A secret input is never written to the file and shows as `%{password}` in answers.
+- The `workflows` action, or `z-agent-browser workflows`, lists what a project has saved.
 
 ### Reading only what changed
 
@@ -192,7 +226,8 @@ z-agent-browser close
 - `open <url> --headers '{"Authorization":"Bearer …"}'` sends the headers to that site only, also after a redirect to another one.
 - `--persist` keeps a session's logins in `~/.z-agent-browser/sessions/`, readable only by you.
 - `start --stealth` hides the signs of an automated Chrome. `start --headed` shows the window.
-- Dialogs are dismissed as they open, and the command says so. Run `dialog accept` first to accept them.
+- Dialogs are dismissed as they open, and the command says so. Run `dialog accept` first to accept them. In a workflow they stay open for a `dialog` step.
+- `run <name>` runs a [saved workflow](#saved-workflows) and leaves its page open for the next command.
 
 `z-agent-browser --help` lists every command. It replaces the separate `z-agent-browser` package: uninstall that one first, since both install the same command.
 

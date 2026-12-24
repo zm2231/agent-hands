@@ -161,6 +161,7 @@ function commandOf(words: string[], given: { full: boolean; literal: boolean; he
       if (REFUSED_COMMANDS.has(name)) throw refused(`"${name}"`, REFUSED_COMMANDS.get(name)!);
     }
   }
+  if (name === "run") return runOf(args, given.pathOf);
   const spec = COMMANDS[name];
   if (!spec) {
     const known = Object.keys(COMMANDS).filter((key) => key.startsWith(`${words[0]} `)).map((key) => key.slice(words[0].length + 1));
@@ -278,6 +279,46 @@ function commandOf(words: string[], given: { full: boolean; literal: boolean; he
     case "cookies": return { name: "cookies get" };
     default: return { name };
   }
+}
+
+function runOf(words: string[], pathOf: (path: string) => string): Command {
+  const usage = `Usage: z-agent-browser ${COMMANDS.run.usage}`;
+  const inputs: Record<string, string> = {};
+  const command: Command = { name: "run", inputs };
+  for (let i = 0; i < words.length; i++) {
+    const [, flag, inline] = /^--([a-z_][\w-]*)(?:=([^]*))?$/i.exec(words[i]) ?? [];
+    if (!flag) {
+      if (command.workflow !== undefined) throw new UsageError(`${words[i]} has no name. ${usage}`);
+      command.workflow = words[i];
+      continue;
+    }
+    const known = { "allow-submits": "allowSubmits", continue: "continue", stop: "stop" }[flag];
+    if (known) {
+      if (inline !== undefined) throw new UsageError(`--${flag} takes no value. ${usage}`);
+      command[known] = true;
+      continue;
+    }
+    const value = inline ?? words[++i];
+    if (value === undefined) throw new UsageError(`--${flag} needs a value. ${usage}`);
+    if (flag === "until" || flag === "run") command[flag] = value;
+    else if (flag === "cases") command.cases = pathOf(value);
+    else if (flag === "from") {
+      if (!/^\d+$/.test(value)) throw new UsageError("--from takes the number of a step.");
+      command.from = Number(value);
+    } else if (flag === "input") {
+      const cut = value.indexOf("=");
+      if (cut < 1) throw new UsageError("--input takes <name>=<value>.");
+      inputs[value.slice(0, cut)] = value.slice(cut + 1);
+    } else inputs[flag.replaceAll("-", "_")] = value;
+  }
+  const { workflow, cases, until } = command;
+  const goesOn = command.continue === true || command.from !== undefined;
+  if (workflow === undefined && (Object.keys(inputs).length > 0 || cases !== undefined)) throw new UsageError(`Name the workflow to run. ${usage}`);
+  if (workflow !== undefined && (goesOn || command.stop || command.run !== undefined)) throw new UsageError("--continue, --from, --stop and --run are for a run that has begun, so give them without a workflow.");
+  if (command.stop && goesOn) throw new UsageError("Give --stop or --continue, not both.");
+  if (workflow === undefined && !goesOn && (until !== undefined || command.allowSubmits)) throw new UsageError("Add --continue to go on with the run.");
+  if (cases !== undefined && until !== undefined) throw new UsageError("--until does not go with --cases, where each case has its own tab.");
+  return command;
 }
 
 function oneOf(value: string | undefined, allowed: string[], usage: () => UsageError): string | undefined {

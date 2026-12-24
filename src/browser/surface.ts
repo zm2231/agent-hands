@@ -9,40 +9,44 @@ import { connectExtension, type Channel } from "./cdp/extension.js";
 import { hasNativeMessagingHostManifest } from "./cdp/manifest.js";
 import { warnIfBrowserHostVersionDrift } from "./host-installer.js";
 import { readResult, discardResult } from "./artifacts.js";
-import { prepareSteps, renderSteps, runSteps, type Perform, type StepResult, type StepRun } from "./batch.js";
+import { prepareSteps, renderSteps, runSteps, type Fields, type FieldTypes, type Perform, type StepResult, type StepRun } from "./batch.js";
 import { sanitizeError } from "../kernel/sanitize.js";
 import { validateArgs } from "../kernel/validate.js";
 import { checkName, HEADLESS_HINT, HeadlessBrowsers, parseHeadlessRef } from "./headless.js";
 import { helpAction } from "./help.js";
+import { checkNaming, checkWait, NAMING } from "./naming.js";
 import { parseKey } from "./keys.js";
+import { Runs, type Answer } from "./runs.js";
 import { UserChrome } from "./user-chrome.js";
+import { checkSavable, listWorkflows, loadWorkflow, parseWorkflow } from "./workflow-file.js";
 
 const OUTPUT_BUDGET_BYTES = 38_000;
 const HANDLE_RE = /^[a-f0-9-]{36}$/;
 
+const ELEMENT = ["ref", "selector", ...NAMING];
 const TAB_FIELDS: Record<string, Set<string>> = {
   open: new Set(["ref_id", "url", "since", "lineno", "response_length"]),
   find: new Set(["ref_id", "pattern", "lineno", "response_length"]),
-  text: new Set(["ref_id", "ref", "selector"]),
-  links: new Set(["ref_id", "ref", "selector"]),
-  html: new Set(["ref_id", "ref", "selector"]),
-  click: new Set(["ref_id", "ref", "selector", "x", "y", "observe"]),
-  hover: new Set(["ref_id", "ref", "selector", "x", "y", "observe"]),
-  type: new Set(["ref_id", "ref", "selector", "text", "observe"]),
-  press_key: new Set(["ref_id", "ref", "selector", "key", "observe"]),
-  select: new Set(["ref_id", "ref", "selector", "values", "observe"]),
-  drag: new Set(["ref_id", "ref", "selector", "target", "observe"]),
-  upload: new Set(["ref_id", "ref", "selector", "files", "observe"]),
-  scroll: new Set(["ref_id", "ref", "to", "by"]),
-  wait: new Set(["ref_id", "ref", "selector", "text", "url", "expression", "ms", "timeout_ms"]),
+  text: new Set(["ref_id", ...ELEMENT]),
+  links: new Set(["ref_id", ...ELEMENT]),
+  html: new Set(["ref_id", ...ELEMENT]),
+  click: new Set(["ref_id", ...ELEMENT, "x", "y", "observe"]),
+  hover: new Set(["ref_id", ...ELEMENT, "x", "y", "observe"]),
+  type: new Set(["ref_id", ...ELEMENT, "text", "observe"]),
+  press_key: new Set(["ref_id", ...ELEMENT, "key", "observe"]),
+  select: new Set(["ref_id", ...ELEMENT, "values", "observe"]),
+  drag: new Set(["ref_id", ...ELEMENT, "target", "observe"]),
+  upload: new Set(["ref_id", ...ELEMENT, "files", "observe"]),
+  scroll: new Set(["ref_id", ...ELEMENT, "to", "by"]),
+  wait: new Set(["ref_id", ...ELEMENT, "text", "url", "expression", "ms", "timeout_ms"]),
   dialog: new Set(["ref_id", "accept", "text", "observe"]),
   resize: new Set(["ref_id", "width", "height"]),
-  screenshot: new Set(["ref_id", "ref", "selector", "full_page"]),
+  screenshot: new Set(["ref_id", ...ELEMENT, "full_page"]),
   navigate: new Set(["ref_id", "url", "observe"]),
-  evaluate: new Set(["ref_id", "ref", "expression", "timeout_ms"]),
+  evaluate: new Set(["ref_id", ...ELEMENT, "expression", "timeout_ms"]),
   console: new Set(["ref_id", "errors", "clear"]),
   network: new Set(["ref_id"]),
-  load_all: new Set(["ref_id", "selector", "interval_ms", "observe"]),
+  load_all: new Set(["ref_id", "selector", ...NAMING, "interval_ms", "observe"]),
   raw: new Set(["ref_id", "method", "params"]),
   close: new Set(["ref_id"]),
 };
@@ -51,6 +55,7 @@ const USER_FIELDS: Record<string, Set<string>> = {
   ...TAB_FIELDS,
   help: new Set([]),
   start: new Set([]),
+  workflows: new Set([]),
   tabs: new Set(["query", "offset"]),
   read_result: new Set(["handle", "offset"]),
   discard_result: new Set(["handle"]),
@@ -61,6 +66,7 @@ const HEADLESS_FIELDS: Record<string, Set<string>> = {
   ...TAB_FIELDS,
   help: new Set(["browser"]),
   start: new Set(["browser"]),
+  workflows: new Set(["browser"]),
   tabs: new Set(["browser", "offset"]),
   open: new Set([...TAB_FIELDS.open, "browser"]),
   stop: new Set(["browser"]),
@@ -216,6 +222,8 @@ function validateAction(args: Record<string, unknown>, inHeadless: boolean): { a
     const taken = [...allowed].map((field) => field === "ref_id" ? "ref_id (from tabs or open)" : field);
     throw new Error(`unknown ${action} field(s): ${unknown.join(", ")}. ${instead}${action} takes ${taken.join(", ") || "no fields"}.`);
   }
+  checkNaming(fields);
+  if (action === "wait") checkWait(fields);
   return { action, fields };
 }
 
@@ -266,6 +274,7 @@ async function handleSingleAction(
   const inHeadless = args.browser !== undefined || parseHeadlessRef(args.ref_id) !== null;
   const { action, fields } = validateAction(args, inHeadless);
   if (action === "help") return helpAction();
+  if (action === "workflows") return listWorkflows() as unknown as Record<string, unknown>;
   if (inHeadless) return handleHeadless(action, fields, signal);
 
   if (action === "read_result") {
@@ -339,18 +348,85 @@ async function holdUserTab(refId: string | undefined, url: string, signal: Abort
   return chrome.hold(tabId, (tab) => run(tabId, tab));
 }
 
+const RUN_FIELDS = ["workflow", "run", "inputs", "secret", "cases", "until", "save_as", "description", "continue", "from", "allow_submits", "stop"];
+let runs: Runs | undefined;
+
+export function browserFields(): { schema: Record<string, unknown>; types: FieldTypes } {
+  const schema = createBrowserSurface().tools.find(({ name }) => name === "browser")!.inputSchema as Record<string, unknown>;
+  return { schema, types: Object.fromEntries(Object.entries(schema.properties as Record<string, { type?: string }>).map(([name, { type }]) => [name, type ?? ""])) };
+}
+
+export function checkStep(step: Fields, schema: Record<string, unknown>, inHeadless: boolean): { action: string; fields: Fields } {
+  const wrong = validateArgs(step, schema, REPLACED);
+  if (wrong) throw new Error(wrong);
+  return validateAction(step, inHeadless);
+}
+
+function runsFor(schema: Record<string, unknown>): Runs {
+  return runs ??= new Runs({
+    checkerFor(refId, browser) {
+      if (refId !== undefined && refId.length > MAX_REF_ID) throw new Error("That ref_id is too long to be one from tabs or open.");
+      const headlessRef = parseHeadlessRef(refId);
+      const inHeadless = browser !== undefined || headlessRef !== null;
+      if (inHeadless) checkName(browser ?? headlessRef!.name);
+      return (step) => checkStep(step, schema, inHeadless);
+    },
+    hold({ refId, browser, url }, work, signal) {
+      if (browser !== undefined || parseHeadlessRef(refId)) return headless.batch(refId !== undefined ? { refId } : { name: browser!, fields: { url } }, work, signal);
+      return holdUserTab(refId, String(url), signal, work);
+    },
+    close: (refId) => parseHeadlessRef(refId) ? headless.run("close", refId, {}) : ensureUserChrome().then((chrome) => chrome.run(tabNumber(refId), "close", {})),
+  }, browserFields().types);
+}
+
+async function handleRun(args: Record<string, unknown>, schema: Record<string, unknown>, signal?: AbortSignal): Promise<{ text: string; failed: boolean }> {
+  const all = runsFor(schema);
+  const { ref_id: refId, browser, steps, workflow: name, run: id, inputs = {}, cases, until, from, allow_submits: allowSubmits, save_as: saveAs } = args as {
+    ref_id?: string; browser?: string; steps?: Fields[]; workflow?: string; run?: string; inputs?: Fields; cases?: Fields[]; until?: string; from?: number; allow_submits?: boolean; save_as?: string;
+  };
+  const refuse = (fields: string[], why: string) => {
+    const given = fields.filter((field) => args[field] !== undefined);
+    if (given.length > 0) throw new Error(`${given.join(", ")}: ${why}`);
+  };
+  if (args.continue_on_error) throw new Error("continue_on_error works only in a plain batch.");
+  if (id !== undefined) {
+    refuse(["steps", "workflow", "inputs", "secret", "cases", "save_as", "description", "ref_id", "browser"], "not with run, which already has them.");
+    const run = all.find(id);
+    if (args.stop === true) run.stop();
+    else if (args.continue === true || from !== undefined) run.continue({ from, until, allowSubmits });
+    else refuse(["until", "allow_submits"], "add \"continue\":true to go on.");
+    return finished(all.wait(run, signal));
+  }
+  refuse(["continue", "from", "stop"], "give the run they are for in run.");
+  if ((steps === undefined) === (name === undefined)) throw new Error("Give steps, or the name of a saved workflow in workflow.");
+  if (browser !== undefined && refId !== undefined) throw new Error("Give browser or ref_id, not both: a ref_id already says which browser it is in.");
+  if (cases !== undefined) refuse(["ref_id", "until", "save_as"], "not with cases, where each case opens its own tab.");
+  if (name !== undefined) refuse(["save_as", "secret", "description"], "only when saving steps.");
+  const secret = new Set((args.secret as string[] | undefined) ?? []);
+  const inputNames = [...new Set([...Object.keys(inputs), ...(cases ?? []).flatMap((given) => Object.keys(given ?? {}))])];
+  const workflow = name !== undefined ? loadWorkflow(name) : parseWorkflow({
+    name: saveAs ?? "steps", description: args.description, steps, inputs: inputNames.map((input) => secret.has(input) ? { name: input, secret: true } : input),
+  }, "steps");
+  const saveTo = saveAs === undefined ? undefined : checkSavable(saveAs, workflow.steps);
+  const start = { workflow, refId, browser, until, allowSubmits: allowSubmits === true, saveTo };
+  return finished(all.wait(cases === undefined ? all.begin({ ...start, given: inputs }) : all.beginCases(start, cases, inputs), signal));
+}
+
+async function finished(answer: Promise<Answer>): Promise<{ text: string; failed: boolean }> {
+  const { text, state } = await answer;
+  return { text, failed: state === "failed" };
+}
+
 async function handleBatch(args: Record<string, unknown>, schema: Record<string, unknown>, signal?: AbortSignal): Promise<{ text: string; failed: boolean }> {
+  if (RUN_FIELDS.some((field) => args[field] !== undefined) || (args.steps as Fields[] | undefined)?.some?.((step) => step?.submits !== undefined)) return handleRun(args, schema, signal);
+  if (args.steps === undefined) throw new Error("Missing required argument: steps, or workflow with the name of a saved one.");
   const { browser, ref_id: refId, continue_on_error: continueOnError } = args as { browser?: string; ref_id?: string; continue_on_error?: boolean };
   if (browser !== undefined && refId !== undefined) throw new Error("Give browser or ref_id, not both: a ref_id already says which browser it is in.");
   if (refId !== undefined && refId.length > MAX_REF_ID) throw new Error("That ref_id is too long to be one from tabs or open.");
   const headlessRef = parseHeadlessRef(refId);
   const inHeadless = browser !== undefined || headlessRef !== null;
   if (inHeadless) checkName(browser ?? headlessRef!.name);
-  const steps = prepareSteps(args.steps as unknown[], refId !== undefined, (step) => {
-    const wrong = validateArgs(step, schema, REPLACED);
-    if (wrong) throw new Error(wrong);
-    return validateAction(step, inHeadless);
-  });
+  const steps = prepareSteps(args.steps as unknown[], refId !== undefined, (step) => checkStep(step, schema, inHeadless));
 
   const runs: StepRun[] = [];
   let tab = refId;
@@ -359,7 +435,7 @@ async function handleBatch(args: Record<string, unknown>, schema: Record<string,
     if (signal?.aborted) return Promise.resolve();
     tab = ref;
     begun = true;
-    return runSteps(steps, perform, runs, { continueOnError: continueOnError === true, signal, opened });
+    return runSteps(steps, perform, runs, { continueOnError: continueOnError === true, signal, opened }).then(() => {});
   };
   const fields = steps[0].fields;
   const held = inHeadless
@@ -410,6 +486,11 @@ export function createBrowserSurface(): SurfaceDescriptor {
         pattern: { type: "string" },
         ref: { type: "string", description: "Element ref from open or find, such as e12." },
         selector: { type: "string" },
+        role: { type: "string", description: "Names an element by its role, such as button, usually with name." },
+        name: { type: "string", description: "With role: the element's visible or accessible name, or part of it." },
+        label: { type: "string", description: "Names a field by its label, or part of it." },
+        test_id: { type: "string", description: "Names an element by data-testid." },
+        exact: { type: "boolean", description: "With name or label: match the whole text and its case." },
         x: { type: "number" },
         y: { type: "number" },
         text: { type: "string" },
@@ -457,12 +538,25 @@ export function createBrowserSurface(): SurfaceDescriptor {
       "Steps are the browser tool's actions with the same fields, run in order; the first failure stops the rest. " +
       "Give ref_id for an open tab, or make the first step open with a url (with browser for a headless one). " +
       "In a batch, opening a url returns only the new ref_id; add an open step without a url to read the page. " +
-      'A step with "as": "name" keeps its result, and later steps can use %{name}; in an expression it becomes a quoted string, so write no quotes around it.',
+      'A step with "as": "name" keeps its result, and later steps can use %{name}; in an expression it becomes a quoted string, so write no quotes around it. ' +
+      "Save steps that work with save_as and run them again with workflow; the browser tool's workflows action lists them.",
     inputSchema: {
       type: "object",
       properties: {
         ref_id: { type: "string", description: "The open tab to work in." },
         browser: { type: "string", description: "Name of a private headless browser, when the first step opens a url. Leave out for the user's Chrome." },
+        workflow: { type: "string", description: "Name of a saved workflow, or the path of its .json file, instead of steps." },
+        inputs: { type: "object", description: "Values for %{name} in the steps." },
+        cases: { type: "array", items: { type: "object" }, description: "Run once for each of these sets of inputs, such as [{\"width\":390},{\"width\":1280}], each in its own tab." },
+        until: { type: "string", description: "Stop after this step, given by number or its \"as\" name, and leave the tab open." },
+        allow_submits: { type: "boolean", description: "Let steps marked \"submits\": true run. Without it the run pauses before each." },
+        save_as: { type: "string", description: "When every step has worked, save them under this name in the project's .agent-hands/workflows, with inputs by name only." },
+        description: { type: "string", description: "With save_as: what the workflow does." },
+        secret: { type: "array", items: { type: "string" }, description: "Names of inputs, such as a password, to leave out of every answer." },
+        run: { type: "string", description: "A run id from an earlier answer: waits for it and returns what happened since." },
+        continue: { type: "boolean", description: "With run: go on after a pause or a failure, from the failed step." },
+        from: { type: "integer", description: "With run: go on from this step number." },
+        stop: { type: "boolean", description: "With run: stop after the current step." },
         steps: {
           type: "array",
           items: {
@@ -470,15 +564,15 @@ export function createBrowserSurface(): SurfaceDescriptor {
             properties: {
               action: { type: "string", description: "A browser action that works in a tab." },
               as: { type: "string", description: "Keep this step's result under this name." },
+              submits: { type: "boolean", description: "Marks a step that sends, buys, posts or deletes something." },
             },
             required: ["action"],
           },
           minItems: 1,
-          maxItems: 20,
+          maxItems: 200,
         },
         continue_on_error: { type: "boolean", description: "Run the remaining steps after a failure. Default false." },
       },
-      required: ["steps"],
       additionalProperties: false,
     },
     annotations: browserTool.annotations,

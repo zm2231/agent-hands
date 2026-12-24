@@ -13,6 +13,7 @@ const PAGES = "Pages";
 const ACT = "Act on a page";
 const READ = "Read a page";
 const WAIT = "Wait";
+const FLOWS = "Saved workflows";
 const SETUP = "Cookies, network and settings";
 const TABS = "Tabs and sessions";
 const MANY = Infinity;
@@ -47,8 +48,8 @@ export const COMMANDS: Record<string, CommandSpec> = {
   "mouse down": { usage: "mouse down [left|right|middle]", about: "Press a mouse button", group: ACT, max: 1 },
   "mouse up": { usage: "mouse up [left|right|middle]", about: "Release a mouse button", group: ACT, max: 1 },
   "mouse wheel": { usage: "mouse wheel [dy] [dx]", about: "Turn the wheel", group: ACT, max: 2 },
-  "dialog accept": { usage: "dialog accept [text]", about: "Accept the dialogs that open from now on", group: ACT, max: 1, more: "Until you say otherwise, dialogs are dismissed as they open. Each one is reported on the command that opened it." },
-  "dialog dismiss": { usage: "dialog dismiss", about: "Dismiss the dialogs that open from now on", group: ACT },
+  "dialog accept": { usage: "dialog accept [text]", about: "Accept the open dialog, or those that open from now on", group: ACT, max: 1, more: "Until you say otherwise, dialogs are dismissed as they open. Each one is reported on the command that opened it. Only a workflow leaves one open." },
+  "dialog dismiss": { usage: "dialog dismiss", about: "Dismiss the open dialog, or those that open from now on", group: ACT },
 
   snapshot: { usage: "snapshot [-i] [-c] [-d <levels>] [-s <@ref|selector>]", about: "Show the page as text, with a ref for each element", group: READ, flags: { "--interactive": "switch", "--compact": "switch", "--depth": "value", "--selector": "value" }, short: { "-i": "--interactive", "-c": "--compact", "-d": "--depth", "-s": "--selector" }, more: "-i, --interactive   only elements you can act on\n-c, --compact       leave out containers that have no name\n-d, --depth <n>     at most n levels\n-s, --selector      only this part of the page\n\nUse a ref as @e5: z-agent-browser click @e5. Take a new snapshot after the page changes." },
   eval: { usage: "eval <javascript>", about: "Run JavaScript in the page and print the result as JSON", group: READ, min: 1, max: MANY, more: "await works. A script may take 30 seconds." },
@@ -69,6 +70,32 @@ export const COMMANDS: Record<string, CommandSpec> = {
   errors: { usage: "errors [--clear]", about: "Print the page's uncaught errors", group: READ, flags: { "--clear": "switch" } },
 
   wait: { usage: `wait <ms|@ref|selector> | --text <text> | --url <part or pattern> | --load <state> | --fn <javascript> [--timeout <ms>]`, about: "Wait for a time, an element, text, an address or a condition", group: WAIT, max: 1, flags: { "--url": "value", "--load": "value", "--fn": "value", "--text": "value", "--timeout": "value" }, short: { "-u": "--url", "-l": "--load", "-f": "--fn", "-t": "--text" }, more: "All but a time fail after 30 seconds, or sooner with --timeout.\nStates for --load: load, domcontentloaded, networkidle" },
+
+  run: { usage: "run <name|file.json> [--<input> <value>...] [--until <step>] [--allow-submits]", about: "Run a saved workflow, and stop at the first step that fails", group: FLOWS, max: 1, more: `A workflow is a file in the project's .agent-hands/workflows, such as sign-in.json:
+  {"name": "sign-in", "inputs": ["email", {"name": "password", "secret": true}], "steps": [
+    {"action": "open", "url": "http://localhost:3000/login"},
+    {"action": "type", "label": "Email", "text": "%{email}"},
+    {"action": "type", "label": "Password", "text": "%{password}"},
+    {"action": "click", "role": "button", "name": "Sign in", "submits": true},
+    {"action": "wait", "text": "Welcome"},
+    {"action": "text", "selector": "#name", "as": "who"}
+  ]}
+The agent-hands browser tool saves and runs the same files, and its steps are that tool's actions.
+Actions: open, navigate, click, type, press_key, select, hover, drag, upload, scroll, wait, dialog, text, find, evaluate, screenshot, resize.
+Name an element with role and name, label, test_id or selector. "as" keeps a result for %{who} in later steps.
+
+--<input> <value>    a value for the workflow; --input <name>=<value> when the name is also an option here
+--until <step>       stop after this step, by number or "as" name, and leave the page open for other commands
+--allow-submits      run steps marked "submits": true; without it the run pauses before each
+--cases <file.json>  run once for each set of inputs in this list, such as [{"width":390},{"width":1280}]
+run --continue       go on after a pause, or from the step that failed; takes --until and --allow-submits
+run --from <step>    go on from this step
+run --stop           stop the run after its current step
+run                  wait for the run and show what happened since
+--run <id>           another run than the session's last
+
+A run goes on if this command is ended. It exits with 0 when the workflow is done or stopped where asked, and 1 otherwise.` },
+  workflows: { usage: "workflows", about: "List the project's saved workflows and their inputs", group: FLOWS },
 
   "cookies get": { usage: "cookies [get]", about: "Print the cookies", group: SETUP },
   "cookies set": { usage: "cookies set <name> <value> [--domain <domain>] [--path <path>] [--url <url>] [--expires <seconds>] [--http-only] [--secure] [--same-site Strict|Lax|None]", about: "Set a cookie, for the open page's site unless you name another", group: SETUP, min: 2, flags: { "--domain": "value", "--path": "value", "--url": "value", "--expires": "value", "--http-only": "switch", "--secure": "switch", "--same-site": "value" }, short: { "--httpOnly": "--http-only", "--sameSite": "--same-site" } },
@@ -152,7 +179,7 @@ export function helpFor(topic?: string): string {
     "",
     ...PLAYWRIGHT,
   ];
-  for (const group of [PAGES, ACT, READ, WAIT, SETUP, TABS]) {
+  for (const group of [PAGES, ACT, READ, WAIT, FLOWS, SETUP, TABS]) {
     lines.push("", group);
     for (const [name, { usage, about, group: own }] of Object.entries(COMMANDS)) {
       if (own === group && !HIDDEN.has(name)) lines.push(usage.length > 38 ? `  ${usage}\n${" ".repeat(42)}${about}` : `  ${usage.padEnd(40)}${about}`);
