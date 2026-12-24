@@ -40,6 +40,7 @@ export class FrontApp {
   private lookUntil = 0;
   private looking = false;
   private restoring = false;
+  private seeing = Promise.resolve(false);
 
   constructor(private readonly os: Mac | null = process.platform === "darwin" && process.env.AGENT_HANDS_KEEP_FRONT_APP !== "0" ? mac() : null) {}
 
@@ -69,7 +70,12 @@ export class FrontApp {
     }
   }
 
-  private async see(os: Mac): Promise<boolean> {
+  private see(os: Mac): Promise<boolean> {
+    this.seeing = this.seeing.then(() => this.read(os));
+    return this.seeing;
+  }
+
+  private async read(os: Mac): Promise<boolean> {
     const app = await os.front().catch(() => null);
     if (!app) return false;
     if (BROWSERS.test(app)) return true;
