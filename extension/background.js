@@ -174,7 +174,7 @@ function matchDownloads() {
   expectedDownloads = expectedDownloads.filter(recent);
   newDownloads = newDownloads.filter(recent);
   for (const item of newDownloads) {
-    const expected = expectedDownloads.find(({ url, at, after }) => (url === item.url || url === item.finalUrl) && (after === undefined ? Math.abs(at - item.at) < DOWNLOAD_REPORT_MS : item.order > after));
+    const expected = expectedDownloads.find(({ url, at, after }) => (url === item.url || url === item.finalUrl) && Math.abs(at - item.at) < DOWNLOAD_REPORT_MS && item.order > after);
     if (!expected) continue;
     expectedDownloads = expectedDownloads.filter((other) => other !== expected);
     newDownloads = newDownloads.filter((other) => other !== item);
@@ -183,7 +183,7 @@ function matchDownloads() {
   }
 }
 
-function expectDownload(tabId, url, after) {
+function expectDownload(tabId, url, after = 0) {
   const claim = tabOwners.get(tabId);
   if (!claim?.frames) return;
   expectedDownloads.push({ tabId, controllerId: claim.controllerId, url, after, at: Date.now() });

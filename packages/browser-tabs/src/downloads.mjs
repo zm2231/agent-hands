@@ -17,9 +17,11 @@ export class Downloads {
     this.entries = [];
     this.count = 0;
     const started = download => {
+      const folder = dir();
+      if (!folder) return;
       const entry = { id: `d${randomBytes(4).toString('hex')}`, name: fileName(download.suggestedFilename()), url: download.url(), state: 'running' };
       this.add(entry);
-      entry.finished = this.save(entry, download, dir());
+      entry.finished = this.save(entry, download, folder);
     };
     page.on('download', started);
     this.stop = () => page.off('download', started);

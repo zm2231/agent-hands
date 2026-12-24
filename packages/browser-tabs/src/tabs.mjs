@@ -287,7 +287,7 @@ export class Tabs {
   adopt(owner, page, attaching) {
     const known = [...this.tabs.values()].find(tab => tab.page === page);
     if (known) return known;
-    const tab = { id: `t${randomBytes(6).toString('hex')}`, owner, page, session: null, dialog: null, dialogs: 0, console: [], dropped: 0, requests: new Requests(page), downloads: new Downloads(page, () => this.output.downloads(owner)), downloaded: 0, opened: [] };
+    const tab = { id: `t${randomBytes(6).toString('hex')}`, owner, page, session: null, dialog: null, dialogs: 0, console: [], dropped: 0, requests: new Requests(page), downloads: new Downloads(page, () => tab.gone === 'closed' ? undefined : this.output.downloads(owner)), downloaded: 0, opened: [] };
     page.on('dialog', dialog => {
       const reply = this.scripted.has(owner) ? undefined : this.answer?.(owner, { type: dialog.type(), message: dialog.message() });
       if (reply) (reply.accept ? dialog.accept(reply.text) : dialog.dismiss()).catch(() => {});
@@ -1216,11 +1216,7 @@ export class Tabs {
 
   async closeOwner({ owner }) {
     const closed = [...this.tabs.values()].filter(tab => tab.owner === owner).map(tab => tab.id);
-    for (const id of closed) {
-      const tab = this.tabs.get(id);
-      tab.downloads.stop();
-      this.drop(tab);
-    }
+    for (const id of closed) this.drop(this.tabs.get(id));
     const pending = this.contexts.get(owner);
     this.contexts.delete(owner);
     if (pending) pending.closed = true;

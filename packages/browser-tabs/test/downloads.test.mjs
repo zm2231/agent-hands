@@ -1,3 +1,5 @@
+import { EventEmitter } from 'node:events';
+import { Downloads } from '../src/downloads.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -57,4 +59,13 @@ test('closing the owner during a download leaves no file behind', async t => {
   finish();
   await new Promise(resolve => setTimeout(resolve, 500));
   assert.deepEqual(fs.existsSync(path.join(host.dir, 'out')) ? fs.readdirSync(path.join(host.dir, 'out')) : [], []);
+});
+
+test('a download that starts once its tab is being closed is not kept', () => {
+  const page = new EventEmitter();
+  let folder = '/nowhere';
+  const downloads = new Downloads(page, () => folder);
+  folder = undefined;
+  page.emit('download', { suggestedFilename: () => 'a.txt', url: () => 'http://x/a.txt' });
+  assert.equal(downloads.count, 0);
 });

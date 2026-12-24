@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createContext, runInContext } from "node:vm";
@@ -44,7 +44,7 @@ async function load() {
     downloads: { search: async ({ id }: Message) => files.filter((file) => file.id === id), onCreated: event(), onChanged: event() },
   };
   let uuid = 0;
-  runInContext(await readFile(join(import.meta.dirname, "../extension/background.js"), "utf8"), createContext({ chrome, navigator: { userAgent: "Mozilla/5.0 (Macintosh) Chrome/143.0.0.0" }, crypto: { randomUUID: () => `s${++uuid}` }, setTimeout: (run: () => void, ms: number) => { if (ms === 1000) expire.push(run); return 1; }, clearTimeout() {} }));
+  runInContext(await readFile(join(import.meta.dirname, "../extension/background.js"), "utf8"), createContext({ chrome, Date, navigator: { userAgent: "Mozilla/5.0 (Macintosh) Chrome/143.0.0.0" }, crypto: { randomUUID: () => `s${++uuid}` }, setTimeout: (run: () => void, ms: number) => { if (ms === 1000) expire.push(run); return 1; }, clearTimeout() {} }));
   await settle();
   let id = 0;
   const ask = async (controllerId: string, message: Message) => {
@@ -100,7 +100,7 @@ describe("the extension's bridge messages", () => {
   });
 
   it("reports the downloads its tab starts, and never the user's own", async () => {
-    const { chrome, ask, download } = page;
+    const { chrome, ask, download, posted } = page;
     const url = "http://x/a.csv";
     await ask("a", { kind: "control", op: "attach", tabId: 2, frames: true });
     chrome.debugger.onEvent.fire({ tabId: 2 }, "Page.downloadWillBegin", { url });
@@ -120,6 +120,13 @@ describe("the extension's bridge messages", () => {
 
     chrome.webNavigation.onCreatedNavigationTarget.fire({ sourceTabId: 2, tabId: 5, url });
     expect(await download(url)).toEqual([]);
+    const now = Date.now();
+    vi.spyOn(Date, "now").mockReturnValue(now + 2000);
+    const before = posted.length;
+    chrome.tabs.onRemoved.fire(5);
+    await settle();
+    vi.restoreAllMocks();
+    expect(posted.slice(before).filter(({ kind }) => kind === "download")).toEqual([]);
   });
 
   it("does not take a download of the user's for that of a page opened in a new tab", async () => {
