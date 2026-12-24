@@ -14,6 +14,11 @@ function byPage(entries: Data[], line: (entry: Data) => string): string[] {
   return entries.flatMap((entry, index) => [...(several && entry.page !== entries[index - 1]?.page ? [`On ${entry.page || "a closed page"}:`] : []), line(entry)]);
 }
 
+function problemLines(kind: string, { problems }: Data): string[] {
+  if (problems.length === 0) return [`✓ No ${kind} problems`];
+  return problems.map(({ problem, element, selector, box, detail }: Data) => `✗ ${problem}${element ? `: ${element}${box ? `, ${box}` : ""}${selector ? `\n  ${selector}` : ""}` : ""}${detail ? `\n  ${detail}` : ""}`);
+}
+
 export function print(command: Command, data: Data, session: string): string {
   switch (command.name) {
     case "open": case "back": case "forward": case "reload": case "tab new": case "tab switch": case "tab close":
@@ -28,9 +33,22 @@ export function print(command: Command, data: Data, session: string): string {
       ...(data.more_areas ? [`  and ${data.more_areas} smaller areas`] : []),
     ].join("\n");
     case "film": return data.times.length === 1 ? `✓ 1 picture, saved to ${data.path}\n  The page changed before another could be taken` : `✓ ${data.times.length} pictures over ${(data.times.at(-1) / 1000).toFixed(1)} s, saved to ${data.path}\n  ${data.still_after_ms === undefined ? "Still moving at the end" : `Nothing moved after ${(data.still_after_ms / 1000).toFixed(2)} s`}`;
+    case "accessibility": return [
+      ...problemLines("accessibility", data),
+      ...(data.more_problems ? [`and ${data.more_problems} more`] : []),
+      ...(data.undecided ? [`For a person to judge: ${data.undecided.join("; ")}`] : []),
+      ...(data.frames_not_checked ? [`${data.frames_not_checked} embedded pages were not checked`] : []),
+    ].join("\n");
+    case "speed": return [
+      ...[["Server answered", "first_byte_ms"], ["First content", "first_paint_ms"], ["Main content", "main_content_ms"], ["Loaded", "loaded_ms"], ["Blocked by scripts", "blocked_ms"]].flatMap(([label, key]) => data[key] === undefined ? [] : [`${label}: ${(data[key] / 1000).toFixed(2)} s`]),
+      `Layout shift: ${data.layout_shift}`,
+      `Requests: ${data.requests}${data.more_requests ? " or more" : ""}, ${data.downloaded_kb} kB${data.sizes_unknown ? `, without ${data.sizes_unknown} from other sites that do not give their size` : ""}`,
+      ...problemLines("speed", data),
+      ...(data.not_measured ? [data.not_measured] : []),
+    ].join("\n");
     case "layout": return [
       ...(data.element ? [`${data.element}, ${data.box}`, ...Object.entries(data.styles).map(([name, value]) => `  ${name}: ${value}`)] : []),
-      ...(data.problems.length === 0 ? ["✓ No layout problems"] : data.problems.map(({ problem, element, selector, box, detail }: Data) => `✗ ${problem}${element ? `: ${element}, ${box}\n  ${selector}` : ""}${detail ? `\n  ${detail}` : ""}`)),
+      ...problemLines("layout", data),
       ...(data.shortened ? [`Shortened with … on purpose: ${data.shortened.join(", ")}${data.more_shortened ? ` and ${data.more_shortened} more` : ""}`] : []),
       ...(data.hidden ? [`Hidden entirely, as closed menus are: ${data.hidden.join(", ")}${data.more_hidden ? ` and ${data.more_hidden} more` : ""}`] : []),
       ...(data.more_problems ? [`and ${data.more_problems} more`] : []),

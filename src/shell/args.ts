@@ -256,7 +256,8 @@ function commandOf(words: string[], given: { full: boolean; literal: boolean; he
       if (first && extname(first).toLowerCase() !== ".png") throw new UsageError("A film is saved as a .png picture.");
       return { name, ...(first ? { path: given.pathOf(first) } : {}), ...(flags.has("--click") ? { target: targetOf(flag("--click")!) } : {}), ...(ms === undefined ? {} : { ms }), ...(frames === undefined ? {} : { frames }) };
     }
-    case "layout": return { name, strict: flags.has("--strict"), ...(first === undefined ? {} : target()) };
+    case "speed": return { name, strict: flags.has("--strict") };
+    case "accessibility": case "layout": return { name, strict: flags.has("--strict"), ...(first === undefined ? {} : target()) };
     case "find": return findOf(plain, flag("--name"), flags.has("--exact"), usage);
     case "close": return { name, all: flags.has("--all") };
     case "console": case "errors": return { name, clear: flags.has("--clear") };

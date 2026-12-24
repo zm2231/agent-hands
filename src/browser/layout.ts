@@ -5,7 +5,28 @@ export type Layout = {
   problems: Problem[]; shortened?: string[]; more_shortened?: number; hidden?: string[]; more_hidden?: number; more_problems?: number; frames_not_checked?: number;
 };
 
-function inspect(target?: Element): Layout {
+function nameOf(element: Element): string {
+  const text = (element.getAttribute("aria-label") ?? (element as HTMLElement).innerText ?? "").replace(/\s+/g, " ").trim();
+  return `${element.tagName.toLowerCase()}${text ? ` "${text.length > 40 ? `${text.slice(0, 40)}…` : text}"` : ""}`;
+}
+
+function selectorOf(element: Element): string {
+  const parts: string[] = [];
+  let host: Element | null = null;
+  for (let at: Element | null = element; at && at !== document.documentElement; at = at.parentElement) {
+    host = (at.getRootNode() as ShadowRoot).host ?? null;
+    const tag = at.tagName.toLowerCase();
+    if (at.id && (at.getRootNode() as Document).querySelectorAll(`#${CSS.escape(at.id)}`).length === 1) {
+      parts.unshift(`#${CSS.escape(at.id)}`);
+      break;
+    }
+    const same = [...(at.parentNode as ParentNode | null)?.children ?? []].filter((other) => other.tagName === at!.tagName);
+    parts.unshift(same.length > 1 ? `${tag}:nth-of-type(${same.indexOf(at) + 1})` : tag);
+  }
+  return `${host ? `${selectorOf(host)} ` : ""}${parts.join(" > ") || "html"}`;
+}
+
+function inspect({ nameOf, selectorOf }: Helpers, target?: Element): Layout {
   const MOST = 40;
   const SLACK = 1;
   const TINY = 4;
@@ -27,26 +48,6 @@ function inspect(target?: Element): Layout {
   const shown = (element: Element) => {
     const { width, height } = element.getBoundingClientRect();
     return width > 1 && height > 1 && element.checkVisibility({ opacityProperty: true, visibilityProperty: true });
-  };
-  const words = (element: Element) => {
-    const text = (element.getAttribute("aria-label") ?? (element as HTMLElement).innerText ?? "").replace(/\s+/g, " ").trim();
-    return text.length > 40 ? `${text.slice(0, 40)}…` : text;
-  };
-  const nameOf = (element: Element) => `${element.tagName.toLowerCase()}${words(element) ? ` "${words(element)}"` : ""}`;
-  const selectorOf = (element: Element): string => {
-    const parts: string[] = [];
-    let host: Element | null = null;
-    for (let at: Element | null = element; at && at !== root; at = at.parentElement) {
-      host = (at.getRootNode() as ShadowRoot).host ?? null;
-      const tag = at.tagName.toLowerCase();
-      if (at.id && (at.getRootNode() as Document).querySelectorAll(`#${CSS.escape(at.id)}`).length === 1) {
-        parts.unshift(`#${CSS.escape(at.id)}`);
-        break;
-      }
-      const same = [...(at.parentNode as ParentNode | null)?.children ?? []].filter((other) => other.tagName === at!.tagName);
-      parts.unshift(same.length > 1 ? `${tag}:nth-of-type(${same.indexOf(at) + 1})` : tag);
-    }
-    return `${host ? `${selectorOf(host)} ` : ""}${parts.join(" > ")}`;
   };
   const boxOf = (element: Element) => {
     const { x, y, width, height } = element.getBoundingClientRect();
@@ -274,11 +275,14 @@ function inspect(target?: Element): Layout {
   return { page, problems: problems.slice(0, MOST), ...lists(), ...(problems.length > MOST ? { more_problems: problems.length - MOST } : {}), ...(frames ? { frames_not_checked: frames } : {}) };
 }
 
-export const layoutScript = String(inspect);
+export type Helpers = { nameOf(element: Element): string; selectorOf(element: Element): string };
 
-export function checkedLayout(layout: Layout, strict: boolean): Layout {
-  if (!strict || layout.problems.length === 0) return layout;
-  const { problems, more_problems: more = 0 } = layout;
+export const inPage = (check: (helpers: never, target?: Element) => unknown, more = "") => `async (target) => {\n${nameOf}\n${selectorOf}\nreturn (${check})({ nameOf, selectorOf${more} }, target); }`;
+export const layoutScript = inPage(inspect);
+
+export function checked<T extends { problems: Problem[]; more_problems?: number }>(kind: string, result: T, strict: boolean): T {
+  if (!strict || result.problems.length === 0) return result;
+  const { problems, more_problems: more = 0 } = result;
   const lines = problems.slice(0, 5).map(({ problem, element, selector, detail }) => [selector ?? element, problem, detail].filter(Boolean).join(": "));
-  throw new Error(`${problems.length + more} layout problem${problems.length + more === 1 ? "" : "s"}. ${lines.join("; ")}`);
+  throw new Error(`${problems.length + more} ${kind} problem${problems.length + more === 1 ? "" : "s"}. ${lines.join("; ")}`);
 }

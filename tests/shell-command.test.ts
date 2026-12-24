@@ -94,6 +94,16 @@ describe.concurrent("the z-agent-browser command", { timeout: 60_000 }, () => {
     }
   });
 
+  it("checks accessibility and speed", async () => {
+    const { ok, run } = shell();
+    await ok("open", "data:text/html,<html lang=en><title>Shop</title><h1>Shop</h1>");
+    expect(await ok("accessibility")).toBe("✓ No accessibility problems");
+    expect(await ok("speed", "--strict")).toMatch(/^Server answered: [\s\S]*Main content: [\s\S]*✓ No speed problems$/);
+    await ok("eval", "document.body.insertAdjacentHTML('beforeend', '<button id=b style=\"width: 40px; height: 40px\"></button>') ?? 0");
+    expect(await ok("accessibility", "#b")).toContain("✗ Buttons must have discernible text (critical): button\n  #b\n  ");
+    expect((await run("accessibility", "--strict")).err).toContain("1 accessibility problem. #b");
+  }, 60_000);
+
   it("films a page as one picture", async () => {
     const { ok, run, home } = shell();
     await ok("open", "data:text/html,<title>Film</title><button onclick=\"document.title='clicked'\">Go</button>");

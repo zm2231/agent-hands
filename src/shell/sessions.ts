@@ -12,7 +12,8 @@ import { describeDownload } from "../browser/snapshot.js";
 import { browserFields, checkStep } from "../browser/surface.js";
 import { comparedWith, earlierScreenshot } from "../browser/compare-images.js";
 import { filmStrip } from "../browser/film.js";
-import { checkedLayout, layoutScript } from "../browser/layout.js";
+import { checked, layoutScript, type Layout } from "../browser/layout.js";
+import { accessibilityScript, speedScript, type Accessibility, type Speed } from "../browser/page-checks.js";
 import { offerWindow } from "../browser/tell-user.js";
 import { UserWindow } from "../browser/user-window.js";
 import { loadWorkflow } from "../browser/workflow-file.js";
@@ -578,7 +579,12 @@ export class Sessions {
       case "layout": {
         const { result } = await tabs.evaluate({ ...at, ...target, limit: LIMIT, expression: layoutScript, json: true });
         if (result === undefined) throw new Error("A dialog is open, so the layout cannot be read. Answer it with: dialog accept, or dialog dismiss");
-        return { ...checkedLayout(JSON.parse(result), command.strict === true) };
+        return { ...checked("layout", JSON.parse(result) as Layout, command.strict === true) };
+      }
+      case "accessibility": case "speed": {
+        const { result } = await tabs.evaluate({ ...at, ...target, limit: LIMIT, expression: command.name === "speed" ? speedScript : accessibilityScript(), json: true });
+        if (result === undefined) throw new Error("A dialog is open, so the page cannot be checked. Answer it with: dialog accept, or dialog dismiss");
+        return { ...checked(String(command.name), JSON.parse(result) as Accessibility | Speed, command.strict === true) };
       }
       case "film": {
         const path = typeof command.path === "string" ? command.path : join(tmpdir(), `z-agent-browser-${session.name}-${Date.now()}.png`);

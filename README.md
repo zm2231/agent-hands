@@ -117,11 +117,13 @@ One tool (`browser`) drives two kinds of browser. Call `help` for the full refer
 - **Your Chrome**, with your logins. This is the default. Agents see your open tabs with `tabs` and work only in the ones they pick; a new tab opens in the background.
 - **Named headless browsers**, private to the agent that opens them, for pages that need no login.
 
-The same actions work in both: `open`, `find`, `text`, `links`, `html`, `screenshot`, `film`, `layout`, `emulate`, `click`, `hover`, `type`, `press_key`, `select`, `drag`, `upload`, `scroll`, `wait`, `navigate`, `evaluate`, `console`, `network`, `downloads`, `dialog`, `resize`, `load_all`, `raw` and `close`. `open` shows elements as `[ref=e12]`; pass `"ref": "e12"`, a `selector`, or the element's `role` and `name`, `label` or `test_id`. Elements in frames from other sites, such as payment forms, work by `ref`.
+The same actions work in both: `open`, `find`, `text`, `links`, `html`, `screenshot`, `film`, `layout`, `accessibility`, `speed`, `emulate`, `click`, `hover`, `type`, `press_key`, `select`, `drag`, `upload`, `scroll`, `wait`, `navigate`, `evaluate`, `console`, `network`, `downloads`, `dialog`, `resize`, `load_all`, `raw` and `close`. `open` shows elements as `[ref=e12]`; pass `"ref": "e12"`, a `selector`, or the element's `role` and `name`, `label` or `test_id`. Elements in frames from other sites, such as payment forms, work by `ref`.
 
 `network` lists the requests a tab has made since the agent took it, and `network` with a `request` id returns one with its headers and body. Cookies and tokens in headers are hidden unless the agent passes `"secrets": true`.
 
 `layout` finds text that is cut off or runs out of its box, what makes the page scroll sideways, and buttons and links something else covers. Name an element to get its size, main styles and what covers it. With `strict` it fails when there is a problem. In the shell: `z-agent-browser layout --strict`.
+
+`accessibility` finds what breaks the WCAG A and AA rules with axe-core, worst first, with how to fix each. `speed` shows how the last load of the page went: when its content showed, what jumped, what scripts blocked. Both take `strict` to fail on a problem. In the shell: `z-agent-browser accessibility`, `z-agent-browser speed`.
 
 `film` shows a few seconds of the page as one image: pictures side by side with their times, for an animation or a page that loads. An element you name is clicked right after the first picture. In the shell: `z-agent-browser film --click "text=Open menu"`.
 

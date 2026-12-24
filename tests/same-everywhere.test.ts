@@ -178,6 +178,15 @@ describe.each(["headless", "extension", "debug port"])("the same actions in a %s
     expect(await facts()).toEqual(before);
   });
 
+  it("checks accessibility and speed", async () => {
+    await act("evaluate", { expression: "document.body.insertAdjacentHTML('beforeend', '<img id=\"dumb\" src=\"data:image/gif;base64,R0lGODlhAQABAAAAACw=\">') ?? 0" });
+    expect((await json("accessibility", { selector: "#dumb" })).problems).toMatchObject([{ selector: "#dumb", detail: "Element does not have an alt attribute" }]);
+    await act("evaluate", { expression: "document.querySelector('#dumb').remove()" });
+    const speed = await json("speed");
+    expect(speed.requests).toBeGreaterThan(0);
+    expect(speed.first_paint_ms ?? speed.not_measured).toBeTruthy();
+  });
+
   it("films a click, and says when the page stands still", async () => {
     const place = (style: string) => `position: fixed; z-index: 9; width: 100px; height: 100px; ${style}`;
     await act("evaluate", { expression: `document.body.insertAdjacentHTML("beforeend", '<div id="film"><style>#mover { transition: transform 600ms linear } #mover.on { transform: translateX(200px) }</style><button id="corner" style="${place("left: 0; top: 0; background: rgb(0, 0, 255); border: 0")}" onclick="mover.classList.add(\\'on\\')"></button><div id="mover" style="${place("left: 0; top: 200px; background: rgb(255, 0, 0)")}"></div></div>') ?? 0` });
