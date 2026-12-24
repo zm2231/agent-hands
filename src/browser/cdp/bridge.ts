@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import type { AddressInfo } from "node:net";
+import { setTimeout as pause } from "node:timers/promises";
 import { WebSocketServer, type WebSocket } from "ws";
 import { attachFrames, connectBroker, encode, type Broker, type HostMessage } from "./extension.js";
 
@@ -11,6 +12,7 @@ type Reply = { resolve(result: Params): void; reject(error: Error): void };
 type Tab = { tabId: number; sessionId: string; info: TargetInfo; aliases: Set<string> };
 
 const BROWSER_SESSION = "browser";
+const CLOSE_MS = 500;
 const CLOSED = "The connection to Chrome closed.";
 const UNSUPPORTED = "Unsupported host message.";
 const IGNORED = new Set(["Target.setDiscoverTargets", "Browser.setDownloadBehavior"]);
@@ -214,9 +216,14 @@ export class Bridge {
       }
       case "Storage.clearCookies":
         throw new Error("Clearing every cookie would sign the user out of all their sites. Delete single cookies with Network.deleteCookies, or use a private browser.");
-      case "Target.closeTarget":
-        await this.ask({ kind: "control", op: "closeTab", tabId: target().tabId });
+      case "Target.closeTarget": {
+        const { tabId } = target();
+        const close = () => this.ask({ kind: "control", op: "closeTab", tabId });
+        const first = close();
+        // Chrome lets a page object to closing, and a stuck page never answers. Asked again, it closes the tab.
+        if (!await Promise.race([first.then(() => true), pause(CLOSE_MS, false, { ref: false })])) await Promise.any([first, close()]);
         return { success: true };
+      }
     }
     if (IGNORED.has(method)) return {};
     throw new Error(`${method} is not available for the whole browser in the user's Chrome.`);

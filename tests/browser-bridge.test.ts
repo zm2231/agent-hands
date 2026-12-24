@@ -134,6 +134,19 @@ describe("the bridge between the engine and the user's Chrome", () => {
     expect(asked.at(-1)).toMatchObject({ op: "closeTab", tabId: 7 });
   });
 
+  it("asks again to close a tab whose page does not let the first request through", async () => {
+    let first = 0;
+    const { call, asked } = await connect((message, reply) => {
+      if (message.op !== "closeTab") return;
+      if (first) reply({ id: message.id, ok: true, result: {} });
+      else first = message.id as number;
+      return true;
+    });
+    const { targetId } = (await call("Target.createTarget")).result as { targetId: string };
+    expect((await call("Target.closeTarget", { targetId })).result).toEqual({ success: true });
+    expect(asked.filter(({ op }) => op === "closeTab")).toHaveLength(2);
+  });
+
   it("answers a request to bring a tab forward without passing it on", async () => {
     const { call, asked } = await connect(() => {});
     await call("Target.createTarget");
