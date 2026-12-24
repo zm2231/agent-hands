@@ -38,7 +38,7 @@ const TAB_FIELDS: Record<string, Set<string>> = {
   dialog: new Set(["ref_id", "accept", "text", "observe"]),
   resize: new Set(["ref_id", "width", "height"]),
   screenshot: new Set(["ref_id", "ref", "selector", "full_page"]),
-  navigate: new Set(["ref_id", "url"]),
+  navigate: new Set(["ref_id", "url", "observe"]),
   evaluate: new Set(["ref_id", "ref", "expression", "timeout_ms"]),
   console: new Set(["ref_id", "errors", "clear"]),
   network: new Set(["ref_id"]),

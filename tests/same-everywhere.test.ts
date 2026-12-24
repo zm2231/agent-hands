@@ -118,7 +118,7 @@ describe.each(["headless", "extension", "debug port"])("the same actions in a %s
     const { opened } = await json("click", { selector: "#pop" });
     expect(await call({ action: "open", ref_id: opened[0].ref_id })).toContain("Popped");
     await call({ action: "close", ref_id: opened[0].ref_id });
-    await expect(call({ action: "open", ref_id: opened[0].ref_id })).rejects.toThrow(/No tab|no tab/);
+    await expect(call({ action: "open", ref_id: opened[0].ref_id })).rejects.toThrow(/not open|no tab/);
   });
 
   it("scrolls, waits, lists links, and takes page-wide screenshots in CSS pixels", async () => {
@@ -159,6 +159,22 @@ describe.each(["headless", "extension", "debug port"])("the same actions in a %s
     const old = await element("Name");
     expect(await json("navigate", { url: `${base}/pop` })).toMatchObject({ title: "Pop" });
     await expect(act("click", { ref: old })).rejects.toThrow(/ref/);
+  });
+
+  it("returns the page it went to, and says what covers an element", async () => {
+    const seen = await act("navigate", { url: `${base}/`, observe: true });
+    expect(seen).toContain("title: Shop");
+    expect(seen).toMatch(/button "Greet" \[ref=/);
+    await act("evaluate", { expression: "document.body.insertAdjacentHTML('beforeend', '<div id=\"cover\" style=\"position:fixed;inset:0\">Cookies</div>')" });
+    await expect(act("click", { selector: "#greet" })).rejects.toThrow(/id="cover".*Cookies.*covers it: close that/);
+  });
+
+  it("names the open tabs when a tab is gone", async () => {
+    const other = await open(`${base}/pop`);
+    await call({ action: "close", ref_id: other.ref });
+    const failed = call({ action: "text", ref_id: other.ref });
+    if (kind === "headless") await expect(failed).rejects.toThrow("list your tabs");
+    else await expect(failed).rejects.toThrow(new RegExp(`Tab ${other.ref} is not open\\. Open tabs:\\n(.*\\n)*${ref} "Shop" ${base}/`));
   });
 
   it("leaves no tab behind when a page cannot be reached", async () => {

@@ -138,7 +138,10 @@ function actionFailure(error) {
     return failure('action_failed', [first.replace('strict mode violation: ', ''), ...several].join('\n'));
   }
   const reason = log.filter(line => BLOCKED.test(line)).pop();
-  return failure('action_failed', reason ? `${first} ${clipText(reason.replace(/^[\s-]+/, ''), MESSAGE_BYTES)}` : first);
+  if (!reason) return failure('action_failed', first);
+  const why = reason.replace(/^[\s-]+/, '');
+  const cover = /^(.+?)(?: from .+ subtree)? intercepts pointer events/.exec(why)?.[1];
+  return failure('action_failed', `${first} ${cover ? `${clipText(cover, MESSAGE_BYTES)} covers it: close that, or act on it first` : clipText(why, MESSAGE_BYTES)}`);
 }
 
 function within(work, ms, message) {

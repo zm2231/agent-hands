@@ -65,6 +65,14 @@ describe("the user's Chrome on the engine", { timeout: 30_000 }, () => {
     await other.close();
   });
 
+  it("says when another agent has the tab", async () => {
+    const tabId = await mine();
+    await chrome.run(tabId, "open", {});
+    const other = await UserChrome.connect(await Bridge.start(20_000));
+    await expect(other.run(tabId, "open", {})).rejects.toThrow(`Another agent is using tab ${tabId}`);
+    await other.close();
+  });
+
   it("lets a tab go and takes it back", async () => {
     const tabId = await mine();
     await chrome.run(tabId, "open", {});
@@ -87,6 +95,6 @@ describe("the user's Chrome on the engine", { timeout: 30_000 }, () => {
   });
 
   it("says a tab is gone once the user has closed it", async () => {
-    await expect(chrome.run(999_999, "open", {})).rejects.toThrow(/No tab with/);
+    await expect(chrome.run(999_999, "open", {})).rejects.toThrow("Tab 999999 is not open");
   });
 });
