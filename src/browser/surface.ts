@@ -13,6 +13,7 @@ import { prepareSteps, renderSteps, runSteps, type Fields, type FieldTypes, type
 import { sanitizeError } from "../kernel/sanitize.js";
 import { validateArgs } from "../kernel/validate.js";
 import { checkName, HEADLESS_HINT, HeadlessBrowsers, parseHeadlessRef } from "./headless.js";
+import { checkFilm } from "./film.js";
 import { helpAction } from "./help.js";
 import { checkNaming, checkPause, checkScreenshot, checkWait, NAMING } from "./naming.js";
 import { parseKey } from "./keys.js";
@@ -47,6 +48,7 @@ const TAB_FIELDS: Record<string, Set<string>> = {
   emulate: new Set(["ref_id", "device", "network", "cpu"]),
   screenshot: new Set(["ref_id", ...ELEMENT, "full_page", "compare", "max_changed"]),
   layout: new Set(["ref_id", ...ELEMENT, "strict"]),
+  film: new Set(["ref_id", ...ELEMENT, "ms", "frames"]),
   navigate: new Set(["ref_id", "url", "observe"]),
   evaluate: new Set(["ref_id", ...ELEMENT, "expression", "timeout_ms"]),
   console: new Set(["ref_id", "errors", "clear"]),
@@ -233,6 +235,7 @@ function validateAction(args: Record<string, unknown>, inHeadless: boolean): { a
   if (action === "wait" || action === "pause") checkWait(fields);
   if (action === "pause") checkPause(fields);
   if (action === "screenshot") checkScreenshot(fields);
+  if (action === "film") checkFilm(fields);
   return { action, fields };
 }
 
@@ -547,6 +550,7 @@ export function createBrowserSurface(): SurfaceDescriptor {
         device: { type: "string", description: "With emulate: a phone or tablet by name, such as iPhone 15 or Pixel 8 landscape, or none." },
         network: { type: "string", enum: ["3g", "slow 4g", "fast 4g", "offline", "none"], description: "With emulate." },
         cpu: { type: "number", description: "With emulate: how many times slower the processor is, 1 to 20." },
+        frames: { type: "integer", description: "With film: how many pictures, 2 to 12." },
         strict: { type: "boolean", description: "With layout: fail when there is a problem." },
         max_changed: { type: "number", description: "With compare: fail when more than this percentage changed." },
       },

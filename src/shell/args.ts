@@ -1,5 +1,6 @@
 import { homedir } from "node:os";
 import { extname, resolve } from "node:path";
+import { checkFilm } from "../browser/film.js";
 import { COMMANDS } from "./help.js";
 
 export interface Launch {
@@ -245,6 +246,16 @@ function commandOf(words: string[], given: { full: boolean; literal: boolean; he
       ...(flags.has("--selector") ? { target: targetOf(flag("--selector")!) } : {}),
     };
     case "eval": return { name, script: plain.join(" ") };
+    case "film": {
+      const [ms, frames] = ["--for", "--frames"].map((name) => flags.has(name) ? numeric(flag(name)) : undefined);
+      try {
+        checkFilm({ ms, frames });
+      } catch (error) {
+        throw new UsageError((error as Error).message);
+      }
+      if (first && extname(first).toLowerCase() !== ".png") throw new UsageError("A film is saved as a .png picture.");
+      return { name, ...(first ? { path: given.pathOf(first) } : {}), ...(flags.has("--click") ? { target: targetOf(flag("--click")!) } : {}), ...(ms === undefined ? {} : { ms }), ...(frames === undefined ? {} : { frames }) };
+    }
     case "layout": return { name, strict: flags.has("--strict"), ...(first === undefined ? {} : target()) };
     case "find": return findOf(plain, flag("--name"), flags.has("--exact"), usage);
     case "close": return { name, all: flags.has("--all") };

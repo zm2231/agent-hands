@@ -100,6 +100,8 @@ export class Tabs {
   request(params: Limited & { id: string; secrets?: boolean }): Promise<TabState & Paged & { request: string; requestFile?: string; body?: string; missing?: string }>;
   /** `scale` css gives one image pixel per CSS pixel on a high-density screen. */
   screenshot(params: OwnedTab & Part & { fullPage?: boolean; scale?: 'css' | 'device'; type?: 'png' | 'jpeg' }): Promise<TabState & { file?: string; bytes?: number; width?: number; height?: number }>;
+  /** PNG pictures of the part in view at even steps over `ms`, small enough to lay side by side. An element given by `ref` or `selector` is clicked after the first. */
+  film(params: OwnedTab & Part & { ms?: number; frames?: number }): Promise<Outcome & { frames: { at: number; image: Buffer }[] }>;
   scroll(params: OwnedTab & { to?: 'top' | 'bottom'; by?: number; ref?: string; selector?: string; idle?: boolean }): Promise<TabState & { moved?: boolean; inView?: boolean; scroller?: 'page' | 'element'; scrollTop?: number; scrollHeight?: number; clientHeight?: number; atEnd?: boolean; idle?: boolean }>;
   act(params: Action): Promise<Outcome>;
   /** Runs `work` on the Playwright page with act's dialog and error handling. `refs` must still match. With `settle`, it returns once the page has settled. With `leaves`, a script that holds the page is stopped first. */

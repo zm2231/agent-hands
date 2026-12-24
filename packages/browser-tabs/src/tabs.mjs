@@ -239,6 +239,8 @@ export async function atWidth(width, scale, capture) {
   return image;
 }
 
+const FRAME = { width: 384, height: 480 };
+
 const plainNone = value => value === null || String(value).toLowerCase() === 'none';
 
 function asFunction(source) {
@@ -1085,15 +1087,61 @@ export class Tabs {
     }
   }
 
+  async film(params) {
+    const tab = this.tab(params);
+    const { ms = 2000, frames: count = 8 } = params;
+    if (!(ms >= 100 && ms <= 10_000) || !(Number.isInteger(count) && count >= 2 && count <= 12)) throw failure('invalid', 'a film lasts 100 to 10000 ms and has 2 to 12 frames');
+    if (tab.dialog) throw failure('dialog_open', 'a dialog is open; answer it with the dialog action first');
+    const frames = [];
+    tab.opened = [];
+    try {
+      await this.guarded(tab, async () => {
+        await this.present(tab, params.ref);
+        const shared = Boolean(tab.emulated?.device);
+        const session = shared ? tab.session : await tab.page.context().newCDPSession(tab.page);
+        try {
+          await within(this.drawn(tab, this.filmed(tab, session, params, { ms, count, frames })), ms + 2 * ACTION_TIMEOUT_MS, 'Chrome did not finish the pictures in time. Try again');
+        } finally {
+          if (!shared) await session.detach().catch(() => {});
+        }
+      }, ms + 2 * ACTION_TIMEOUT_MS + BLOCKED_MS);
+    } catch (error) {
+      if (tab.gone !== 'closed itself') throw await this.diagnose(tab, error);
+    }
+    return { ...await this.outcome(tab), frames: [...frames] };
+  }
+
+  async filmed(tab, session, params, { ms, count, frames }) {
+    const { result } = await session.send('Runtime.evaluate', { expression: '({ width: innerWidth, height: innerHeight, ratio: devicePixelRatio })', returnByValue: true });
+    const { width, height, ratio } = result.value;
+    const scale = Math.min(FRAME.width / width, FRAME.height / height, 1) / ratio;
+    const picture = async () => {
+      const { result: scroll } = await session.send('Runtime.evaluate', { expression: '({ x: scrollX, y: scrollY })', returnByValue: true });
+      return Buffer.from((await session.send('Page.captureScreenshot', { format: 'png', clip: { ...scroll.value, width, height, scale } })).data, 'base64');
+    };
+    frames.push({ at: 0, image: await picture() });
+    const begun = Date.now();
+    let refused;
+    const clicked = this.root(tab, params) ? this.perform(tab, { ...params, kind: 'click' }).catch(error => { refused = error; }) : undefined;
+    for (let index = 1; index < count && !refused; index++) {
+      await new Promise(resolve => setTimeout(resolve, begun + ms * index / (count - 1) - Date.now()));
+      const at = Date.now() - begun;
+      const image = await picture().catch(error => { if (index === count - 1) throw error; });
+      if (image) frames.push({ at, image });
+    }
+    await clicked;
+    if (refused) throw refused;
+  }
+
   // On Linux, Chrome can leave a screenshot of a tab that is not in front waiting for a frame it never draws.
-  // Asking for another makes it draw one.
+  // Asking for another makes it draw one. That one has no clip: a clip also moves the picture being taken.
   async drawn(tab, shot) {
     const shared = Boolean(tab.emulated?.device);
     let session = shared ? Promise.resolve(tab.session) : undefined;
     const nudge = setInterval(async () => {
       try {
         session ??= tab.page.context().newCDPSession(tab.page);
-        await (await session).send('Page.captureScreenshot', { format: 'jpeg', quality: 1, clip: { x: 0, y: 0, width: 1, height: 1, scale: 1 } });
+        await (await session).send('Page.captureScreenshot', { format: 'jpeg', quality: 1 });
       } catch {}
     }, REDRAW_MS);
     try {
