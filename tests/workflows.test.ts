@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { Runs, type TabHost } from "../src/browser/runs.js";
 import { closeBrowsers, createBrowserSurface } from "../src/browser/surface.js";
 import { parseWorkflow } from "../src/browser/workflow-file.js";
@@ -17,9 +17,11 @@ describe("workflows", { timeout: 30_000 }, () => {
   let base: string;
   let folder: string;
   let orders = 0;
+  let visits = 0;
   let button = "Place order";
   const server = createServer((request, response) => {
     if (request.method === "POST") orders++;
+    else if (request.url === "/") visits++;
     response.setHeader("content-type", "text/html").end(SHOP.replace("BUTTON", button));
   });
   const batch = async (args: Record<string, unknown>) => {
@@ -158,6 +160,51 @@ describe("workflows", { timeout: 30_000 }, () => {
     expect((await batch({ run })).text).toContain("failed at step 4");
   });
 
+  it("submits once however the run is rewound, until that very step is named", async () => {
+    write("order", { inputs: ["email"], steps: [...order().slice(0, 5), { action: "wait", text: "Thanks", timeout_ms: 200 }] });
+    const { text } = await batch({ workflow: "order", browser: "qa", inputs: { email: "a" }, allow_submits: true });
+    const run = runOf(text);
+    const rewound = await ok({ run, from: 2, allow_submits: true });
+    expect(rewound).toMatch(/paused before step 5 .*already tried/);
+    expect(orders).toBe(1);
+    expect((await batch({ run, continue: true, allow_submits: true })).text).toContain("already tried");
+    write("order", { inputs: ["email"], steps: [order()[0], { action: "wait", ms: 1 }, ...order().slice(1, 5)] });
+    expect(await ok({ run, from: 2, allow_submits: true })).toMatch(/paused before step 6 .*already tried/);
+    expect(orders).toBe(1);
+    expect(await ok({ run, from: 6 })).toContain("state: done");
+    await vi.waitFor(() => expect(orders).toBe(2));
+  });
+
+  it("pauses before it opens a page when opening it submits", async () => {
+    const before = visits;
+    const text = await ok({ browser: "qa", steps: [{ action: "open", url: `${base}/`, submits: true }, { action: "text", selector: "h1" }] });
+    expect(text).toContain("paused before step 1 (open), which submits");
+    expect(visits).toBe(before);
+    expect(await ok({ run: runOf(text), continue: true, allow_submits: true })).toContain("Shop");
+    expect(visits).toBe(before + 1);
+  });
+
+  it("keeps a secret out of a result too long to show whole", async () => {
+    const text = await ok({ browser: "qa", inputs: { password: "hunter22" }, secret: ["password"], steps: [
+      { action: "open", url: `${base}/` },
+      { action: "evaluate", expression: "'x'.repeat(40000) + %{password}", as: "long" },
+      { action: "evaluate", expression: "%{long}.length", as: "size" },
+    ] });
+    expect(text).toContain('"40008"');
+    const [, handle] = /"handle":"([\w-]+)"|"result_handle":"([\w-]+)"/.exec(text)!.filter(Boolean);
+    const [, offset] = /"(?:next_)?offset":(\d+)/.exec(text)!;
+    const rest = await surface.handle("browser", { action: "read_result", handle, offset: Number(offset) }, {} as never);
+    expect((rest.content[0] as { text: string }).text).toContain("%{password}");
+  });
+
+  it("changes nothing when it refuses to go on", async () => {
+    write("order", { inputs: ["email"], steps: order() });
+    const run = runOf(await ok({ workflow: "order", browser: "qa", inputs: { email: "a" }, until: "3" }));
+    write("order", { inputs: ["email"], steps: [order()[0], { action: "wait", ms: 1 }, ...order().slice(1)] });
+    expect((await batch({ run, from: 4, until: "99" })).text).toContain("until is the number of a step");
+    expect((await batch({ run, continue: true })).text).toContain("have changed in the file");
+  });
+
   it("explains a call or a file it cannot use", async () => {
     write("bad", { steps: [], extra: 1 });
     write("late", { steps: [{ action: "open", url: base }, { action: "type", label: "Email", text: "%{email}" }] });
@@ -185,9 +232,9 @@ describe("workflows", { timeout: 30_000 }, () => {
       }),
       close: async () => {},
     };
-    const runs = new Runs(host, {}, 50);
+    const runs = new Runs(host, {}, { answerMs: 50 });
     const workflow = parseWorkflow({ name: "long", steps: [{ action: "open", url: "a" }, { action: "wait", ms: 1 }, { action: "text" }] }, "test");
-    const first = await runs.start({ workflow, given: {}, browser: "qa", allowSubmits: false });
+    const first = await runs.wait(runs.begin({ workflow, given: {}, browser: "qa", allowSubmits: false }));
     expect(first.text).toContain("running step 2 of 3");
     expect(first.text).toContain("--- step 1: open");
     const run = runs.find(runOf(first.text));

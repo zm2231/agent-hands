@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { discardResult, readStored, storedResult } from "./artifacts.js";
 import { fillStep, prepareSteps, renderRuns, runSteps, type Fields, type FieldTypes, type Perform, type Step, type StepResult, type StepRun } from "./batch.js";
 import { describeElement } from "./naming.js";
 import { likelySubmits, loadWorkflow, saveWorkflow, type Workflow } from "./workflow-file.js";
@@ -8,16 +9,30 @@ const MAX_STEPS = 200;
 const MAX_CASES = 50;
 const KEPT_RUNS = 30;
 const ANSWER_MS = 90_000;
+const STORED = ["text", "links", "console", "value", "html", "network", "raw"];
 const PAGE_AFTER_FAILURE = { response_length: "short" };
 
 type Work = (refId: string, perform: Perform, opened?: StepResult) => Promise<void>;
+export interface Words { ask(id: string): string; goOn(id: string): string; allow: string; from(step: number): string; tab(refId: string): string | undefined; openTab(refId: string): string; caseOf: string; gone: string }
+export interface Answer { id: string; state: State; ok: boolean; text: string }
 export interface TabHost {
   checkerFor(refId: string | undefined, browser: string | undefined): (args: Fields) => { action: string; fields: Fields };
-  hold(at: { refId?: string; browser?: string; url?: string }, work: Work, signal: AbortSignal): Promise<void>;
+  hold(at: { refId?: string; browser?: string; url?: string; ownTab?: boolean }, work: Work, signal: AbortSignal): Promise<void>;
   close(refId: string): Promise<unknown>;
 }
-export interface Start { workflow: Workflow; given: Record<string, unknown>; refId?: string; browser?: string; until?: string; allowSubmits: boolean; saveTo?: string }
+export interface Start { workflow: Workflow; given: Record<string, unknown>; refId?: string; browser?: string; until?: string; allowSubmits: boolean; saveTo?: string; ownTab?: boolean }
 type State = "running" | "paused" | "failed" | "done";
+
+const TOOL_WORDS: Words = {
+  ask: (id) => `Ask again with "run":"${id}"`,
+  goOn: (id) => `"run":"${id}","continue":true`,
+  allow: "allow_submits true",
+  from: (step) => `from ${step}`,
+  tab: (refId) => `ref_id: ${refId}`,
+  openTab: (refId) => `Its tab is open: ${refId}`,
+  caseOf: "Continue one case by its own run id.",
+  gone: `Runs are kept until agent-hands restarts, the last ${KEPT_RUNS} of them.`,
+};
 
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 const newId = () => `run-${randomBytes(3).toString("hex")}`;
@@ -49,12 +64,14 @@ class Run {
   private readonly secrets: string[];
   private next = 0;
   private current = -1;
+  private tried = new Set<number>();
   private why = "";
+  private asked = false;
   private unread: StepRun[] = [];
   private stopper = new AbortController();
   private readonly named = new Set<string>();
 
-  constructor(private readonly host: TabHost, private readonly types: FieldTypes, private start: Start) {
+  constructor(private readonly host: TabHost, private readonly types: FieldTypes, private start: Start, private readonly words: Words) {
     this.values = valuesFor(start.workflow, start.given);
     this.secrets = start.workflow.inputs.flatMap(({ name, secret }) => secret && this.values.get(name) ? [name] : []);
     this.steps = this.prepare(start.workflow);
@@ -71,16 +88,16 @@ class Run {
     return prepared;
   }
 
-  private untilIndex(): number {
-    const { until } = this.start;
-    if (until === undefined) return this.steps.length;
-    const index = /^\d+$/.test(until) ? Number(until) - 1 : this.steps.findIndex(({ as }) => as === until);
-    if (index < 0 || index >= this.steps.length) throw new Error(`until is the number of a step, 1 to ${this.steps.length}, or the name a step has in "as".`);
+  private untilIndex(steps = this.steps, until = this.start.until): number {
+    if (until === undefined) return steps.length;
+    const index = /^\d+$/.test(until) ? Number(until) - 1 : steps.findIndex(({ as }) => as === until);
+    if (index < 0 || index >= steps.length) throw new Error(`until is the number of a step, 1 to ${steps.length}, or the name a step has in "as".`);
     return index;
   }
 
   private go(allowSubmit?: number): void {
     this.state = "running";
+    this.asked = false;
     this.stopper = new AbortController();
     const { signal } = this.stopper;
     const last = this.untilIndex();
@@ -90,10 +107,14 @@ class Run {
       const runs: StepRun[] = [];
       const pauseBefore = (step: Step, index: number): boolean => {
         this.note(...runs.splice(0));
-        if (index > last) this.why = `after step ${last + 1}, as asked`;
-        else if (step.submits && !this.start.allowSubmits && index !== allowSubmit) this.why = `before step ${index + 1} (${this.describe(step)}), which submits. Check the page, then continue with allow_submits true`;
+        if (index > last) {
+          this.why = `after step ${last + 1}, as asked`;
+          this.asked = true;
+        }
+        else if (!(opens && index === 0) && this.mustAsk(index, allowSubmit)) this.why = this.askingFor(index);
         else {
           this.current = index;
+          if (step.submits) this.tried.add(index);
           return false;
         }
         return true;
@@ -109,17 +130,27 @@ class Run {
         if (page) this.note({ action: "the page now", result: page, failed: false, step: this.next + 1 });
       } else {
         this.state = "paused";
-        if (signal.aborted) this.why = `before step ${this.next + 1}, as asked`;
+        if (signal.aborted) {
+          this.why = `before step ${this.next + 1}, as asked`;
+          this.asked = true;
+        }
       }
     };
     const opens = this.next === 0 && isOpening({ action: this.steps[0].action, ...this.steps[0].fields });
+    if (opens && this.mustAsk(0, allowSubmit)) {
+      this.state = "paused";
+      this.why = this.askingFor(0);
+      return;
+    }
     if (opens) this.current = 0;
+    if (opens && this.steps[0].submits) this.tried.add(0);
     this.finished = (async () => {
       const url = opens ? String(fillStep(this.steps[0].fields, this.values, this.types).url) : undefined;
-      await this.host.hold(opens ? { browser: this.start.browser, url } : { refId: this.refId }, work, signal);
+      await this.host.hold(opens ? { browser: this.start.browser, url, ownTab: this.start.ownTab } : { refId: this.refId }, work, signal);
       if (this.state === "running") {
         this.state = "paused";
         this.why = `before step ${this.next + 1}, as asked`;
+        this.asked = true;
       }
       if (this.state === "done") this.save();
     })().catch((error) => {
@@ -130,8 +161,32 @@ class Run {
     });
   }
 
+  private mustAsk(index: number, allowed?: number): boolean {
+    return this.steps[index].submits === true && index !== allowed && (!this.start.allowSubmits || this.tried.has(index));
+  }
+
+  private askingFor(index: number): string {
+    const step = `before step ${index + 1} (${this.describe(this.steps[index])}), which submits`;
+    return this.tried.has(index) ? `${step} and was already tried, so it may have gone through. ${this.choices(index, this.steps.length)}` : `${step}. Check the page, then continue with ${this.words.allow}`;
+  }
+
+  private choices(index: number, length: number): string {
+    return `Check the page, then go on ${index + 2 <= length ? `with ${this.words.from(index + 2)} to skip it, or ` : ""}with ${this.words.from(index + 1)} to do it again`;
+  }
+
   private note(...runs: StepRun[]): void {
     this.unread.push(...runs.map((run) => ({ ...run, result: this.hidden(run.result) as StepResult })));
+  }
+
+  private async withoutStored(run: StepRun, inFull: boolean): Promise<StepRun> {
+    const { result } = run;
+    if (typeof result === "string" || typeof result.result_handle !== "string" || !inFull && this.secrets.length === 0) return run;
+    const { result_handle: handle, truncated: _, omitted_chars: __, next_offset: ___, ...rest } = result;
+    const field = STORED.find((name) => typeof rest[name] === "string")!;
+    const whole = await readStored(handle as string).then((text) => this.hidden(text) as string, () => undefined);
+    if (whole === undefined) return { ...run, result: { ...rest, truncated: true } };
+    await discardResult(handle as string);
+    return { ...run, result: { ...rest, ...inFull ? { [field]: whole } : await storedResult(field, whole) } };
   }
 
   private save(): void {
@@ -151,28 +206,23 @@ class Run {
   continue(options: { from?: number; until?: string; allowSubmits?: boolean }): void {
     if (this.state === "running") throw new Error(`${this.id} is still running.`);
     if (this.state === "done") throw new Error(`${this.id} is done. Start the workflow again for another run.`);
-    const { file } = this.start.workflow;
     const before = this.start;
-    if (file) this.start = { ...before, workflow: loadWorkflow(file) };
-    const steps = file ? this.prepare(this.start.workflow) : this.steps;
+    const { file } = before.workflow;
+    const start = { ...before, ...(file ? { workflow: loadWorkflow(file) } : {}), until: options.until, allowSubmits: options.allowSubmits ?? before.allowSubmits };
+    const steps = file ? this.prepare(start.workflow) : this.steps;
+    const same = (step: Step, other?: Step) => JSON.stringify(step) === JSON.stringify(other);
     const from = options.from === undefined ? this.next : options.from - 1;
-    const refuse = (why: string) => {
-      this.start = before;
-      return new Error(why);
-    };
-    if (from < 0 || from >= steps.length) throw refuse(`from is the number of a step, 1 to ${steps.length}.`);
-    if (options.from === undefined && this.steps.slice(0, this.next).some((step, index) => JSON.stringify(step) !== JSON.stringify(steps[index]))) throw refuse("The steps that already ran have changed in the file. Say which step to go on with in from.");
-    if (options.from === undefined && this.current === this.next && this.steps[this.next].submits) {
-      throw refuse(`Step ${this.next + 1} (${this.describe(this.steps[this.next])}) submits and was already tried, so it may have gone through. Check the page, then continue with from ${this.next + 2 <= steps.length ? `${this.next + 2} to skip it, or ` : ""}${this.next + 1} to do it again.`);
+    if (from < 0 || from >= steps.length) throw new Error(`from is the number of a step, 1 to ${steps.length}.`);
+    if (options.from === undefined && this.steps.slice(0, this.next).some((step, index) => !same(step, steps[index]))) throw new Error("The steps that already ran have changed in the file. Say which step to go on with in from.");
+    if (options.from === undefined && this.tried.has(from)) throw new Error(`Step ${from + 1} (${this.describe(steps[from])}) submits and was already tried, so it may have gone through. ${this.choices(from, steps.length)}.`);
+    if (this.refId === undefined && from > 0) throw new Error("This run has no open tab. Start the workflow again.");
+    this.untilIndex(steps, start.until);
+    if (steps.length !== this.steps.length || steps.some((step, index) => !same(step, this.steps[index]))) {
+      const submitted = [...this.tried].map((index) => this.steps[index]);
+      this.tried = new Set(steps.flatMap((step, index) => step.submits && (this.tried.has(index) || submitted.some((old) => same(step, old))) ? [index] : []));
     }
-    if (this.refId === undefined && from > 0) throw refuse("This run has no open tab. Start the workflow again.");
     this.steps = steps;
-    this.start = { ...this.start, until: options.until, allowSubmits: options.allowSubmits ?? before.allowSubmits };
-    try {
-      this.untilIndex();
-    } catch (error) {
-      throw refuse(message(error));
-    }
+    this.start = start;
     this.next = from;
     this.current = -1;
     this.why = "";
@@ -208,18 +258,22 @@ class Run {
 
   headline(): string {
     const { length } = this.steps;
-    if (this.state === "running") return `running step ${Math.max(this.current, this.next) + 1} of ${length}. Ask again with "run":"${this.id}"`;
+    if (this.state === "running") return `running step ${Math.max(this.current, this.next) + 1} of ${length}. ${this.words.ask(this.id)}`;
     if (this.state === "done") return `done, ${length} steps${this.why ? `; ${this.why}` : ""}`;
-    return `${this.state} ${this.why}${this.state === "failed" ? `. Fix the page or the step, then "run":"${this.id}","continue":true` : `. To go on: "run":"${this.id}","continue":true`}`;
+    return `${this.state} ${this.why}${this.state === "failed" ? `. Fix the page or the step, then ${this.words.goOn(this.id)}` : `. To go on: ${this.words.goOn(this.id)}`}`;
+  }
+
+  get ok(): boolean {
+    return this.state === "done" || this.state === "paused" && this.asked;
   }
 
   get failure(): string | undefined {
     return this.state === "failed" ? String(this.unread.filter((run) => run.failed).at(-1)?.result ?? this.why) : undefined;
   }
 
-  answer(): Promise<string> {
-    const runs = this.unread.splice(0);
-    return renderRuns([`run: ${this.id}`, ...(this.refId ? [`ref_id: ${this.refId}`] : []), `state: ${this.headline()}`], runs);
+  async answer(budget?: number): Promise<string> {
+    const tab = this.refId === undefined ? undefined : this.words.tab(this.refId);
+    return renderRuns([`run: ${this.id}`, ...(tab ? [tab] : []), `state: ${this.headline()}`], await Promise.all(this.unread.splice(0).map((run) => this.withoutStored(run, budget === Infinity))), budget);
   }
 }
 
@@ -231,7 +285,7 @@ class CaseRuns {
   private running?: Run;
   private over = false;
 
-  constructor(private readonly host: TabHost, private readonly cases: Array<Record<string, unknown>>, private readonly begin: (given: Record<string, unknown>) => Run, private readonly secret: Set<string>) {
+  constructor(private readonly host: TabHost, private readonly cases: Array<Record<string, unknown>>, private readonly begin: (given: Record<string, unknown>) => Run, private readonly secret: Set<string>, private readonly words: Words) {
     for (const given of cases) if (typeof given !== "object" || given === null || Array.isArray(given)) throw new Error("cases is a list of inputs, such as [{\"width\":390},{\"width\":1280}].");
     this.finished = this.all();
   }
@@ -239,6 +293,10 @@ class CaseRuns {
   get state(): State {
     if (!this.over) return "running";
     return this.done.every(({ run }) => run?.state === "done") ? "done" : "failed";
+  }
+
+  get ok(): boolean {
+    return this.state === "done";
   }
 
   private async all(): Promise<void> {
@@ -258,7 +316,7 @@ class CaseRuns {
   }
 
   continue(): never {
-    throw new Error("Continue one case by its own run id.");
+    throw new Error(this.words.caseOf);
   }
 
   stop(): void {
@@ -266,15 +324,15 @@ class CaseRuns {
     this.running?.stop();
   }
 
-  async answer(): Promise<string> {
+  async answer(_budget?: number): Promise<string> {
     const passed = this.done.filter(({ run }) => run?.state === "done").length;
     const lines = this.done.map(({ given, run, problem }, index) => {
       const shown = Object.fromEntries(Object.entries(given).filter(([name]) => !this.secret.has(name)));
       const named = run?.results() ?? {};
-      const end = problem ?? (run!.state === "done" ? "done" : `${run!.headline()}. ${run!.failure ?? ""} ${run!.refId ? `Its tab is open: ${run!.refId}` : ""}`);
+      const end = problem ?? (run!.state === "done" ? "done" : `${run!.headline()}. ${run!.failure ?? ""} ${run!.refId ? `${this.words.openTab(run!.refId)}` : ""}`);
       return `case ${index + 1} ${JSON.stringify(shown)}: ${end}${Object.keys(named).length > 0 ? ` ${JSON.stringify(named)}` : ""}`;
     });
-    const head = `state: ${this.state === "running" ? `running case ${this.done.length + 1} of ${this.cases.length}. Ask again with "run":"${this.id}"` : `${passed} of ${this.cases.length} cases done${this.done.length < this.cases.length ? `, ${this.cases.length - this.done.length} not run` : ""}`}`;
+    const head = `state: ${this.state === "running" ? `running case ${this.done.length + 1} of ${this.cases.length}. ${this.words.ask(this.id)}` : `${passed} of ${this.cases.length} cases done${this.done.length < this.cases.length ? `, ${this.cases.length - this.done.length} not run` : ""}`}`;
     return [`run: ${this.id}`, head, ...lines].join("\n");
   }
 }
@@ -282,21 +340,25 @@ class CaseRuns {
 export class Runs {
   private readonly known = new Map<string, Run | CaseRuns>();
 
-  constructor(private readonly host: TabHost, private readonly types: FieldTypes, private readonly answerMs = ANSWER_MS) {}
+  constructor(private readonly host: TabHost, private readonly types: FieldTypes, private readonly options: { answerMs?: number; budget?: number; words?: Words } = {}) {}
 
-  start(start: Start, signal?: AbortSignal): Promise<{ text: string; failed: boolean }> {
-    return this.wait(this.keep(new Run(this.host, this.types, start)), signal);
+  private get words(): Words {
+    return this.options.words ?? TOOL_WORDS;
   }
 
-  cases(start: Omit<Start, "given">, cases: Array<Record<string, unknown>>, shared: Record<string, unknown>, signal?: AbortSignal): Promise<{ text: string; failed: boolean }> {
+  begin(start: Start): Run {
+    return this.keep(new Run(this.host, this.types, start, this.words));
+  }
+
+  beginCases(start: Omit<Start, "given">, cases: Array<Record<string, unknown>>, shared: Record<string, unknown>): CaseRuns {
     if (cases.length === 0 || cases.length > MAX_CASES) throw new Error(`cases must hold 1 to ${MAX_CASES} sets of inputs.`);
     const secret = new Set(start.workflow.inputs.filter((input) => input.secret).map((input) => input.name));
-    return this.wait(this.keep(new CaseRuns(this.host, cases, (given) => this.keep(new Run(this.host, this.types, { ...start, given: { ...shared, ...given } })), secret)), signal);
+    return this.keep(new CaseRuns(this.host, cases, (given) => this.keep(new Run(this.host, this.types, { ...start, ownTab: true, given: { ...shared, ...given } }, this.words)), secret, this.words));
   }
 
   find(id: string): Run | CaseRuns {
     const run = this.known.get(id);
-    if (!run) throw new Error(`There is no run ${id}. Runs are kept until agent-hands restarts, the last ${KEPT_RUNS} of them.`);
+    if (!run) throw new Error(`There is no run ${id}. ${this.words.gone}`);
     return run;
   }
 
@@ -309,9 +371,10 @@ export class Runs {
     return run;
   }
 
-  async wait(run: Run | CaseRuns, signal?: AbortSignal): Promise<{ text: string; failed: boolean }> {
+  async wait(run: Run | CaseRuns, signal?: AbortSignal): Promise<Answer> {
     let timer: NodeJS.Timeout | undefined;
-    const enough = new Promise<void>((resolve) => { timer = setTimeout(resolve, this.answerMs); });
+    const { answerMs = ANSWER_MS, budget } = this.options;
+    const enough = new Promise<void>((resolve) => { if (Number.isFinite(answerMs)) timer = setTimeout(resolve, answerMs); });
     const cancelled = new Promise<void>((resolve) => {
       const stop = () => {
         run.stop();
@@ -324,6 +387,7 @@ export class Runs {
     });
     await Promise.race([run.finished, enough, cancelled]);
     clearTimeout(timer);
-    return { text: await run.answer(), failed: run.state === "failed" };
+    const { id, state, ok } = run;
+    return { id, state, ok, text: await run.answer(budget) };
   }
 }

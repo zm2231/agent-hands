@@ -46,6 +46,8 @@ export function print(command: Command, data: Data, session: string): string {
     case "start": return `✓ Browser started (${kind(data)})`;
     case "status": return data.launched ? `✓ Browser running (${kind(data)})` : "○ Browser not running";
     case "close": return data.closed ? "✓ Browser closed" : data.running ? `○ Session "${session}" was not open` : "○ Browser not running";
+    case "run": return data.text;
+    case "workflows": return list(data.workflows.map((entry: Data) => entry.problem ? `✗ ${entry.name}: ${entry.problem}` : `${entry.name}${entry.inputs.length > 0 ? ` (${entry.inputs.join(", ")})` : ""}, ${entry.steps} steps${entry.description ? `: ${entry.description}` : ""}`), `No workflows in ${data.folder}`);
     case "install": return "✓ Nothing to install: it runs on Google Chrome";
     default: return "✓ Done";
   }

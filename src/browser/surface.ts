@@ -9,14 +9,14 @@ import { connectExtension, type Channel } from "./cdp/extension.js";
 import { hasNativeMessagingHostManifest } from "./cdp/manifest.js";
 import { warnIfBrowserHostVersionDrift } from "./host-installer.js";
 import { readResult, discardResult } from "./artifacts.js";
-import { prepareSteps, renderSteps, runSteps, type Fields, type Perform, type StepResult, type StepRun } from "./batch.js";
+import { prepareSteps, renderSteps, runSteps, type Fields, type FieldTypes, type Perform, type StepResult, type StepRun } from "./batch.js";
 import { sanitizeError } from "../kernel/sanitize.js";
 import { validateArgs } from "../kernel/validate.js";
 import { checkName, HEADLESS_HINT, HeadlessBrowsers, parseHeadlessRef } from "./headless.js";
 import { helpAction } from "./help.js";
 import { checkNaming, checkWait, NAMING } from "./naming.js";
 import { parseKey } from "./keys.js";
-import { Runs } from "./runs.js";
+import { Runs, type Answer } from "./runs.js";
 import { UserChrome } from "./user-chrome.js";
 import { checkSavable, listWorkflows, loadWorkflow, parseWorkflow } from "./workflow-file.js";
 
@@ -351,26 +351,32 @@ async function holdUserTab(refId: string | undefined, url: string, signal: Abort
 const RUN_FIELDS = ["workflow", "run", "inputs", "secret", "cases", "until", "save_as", "description", "continue", "from", "allow_submits", "stop"];
 let runs: Runs | undefined;
 
+export function browserFields(): { schema: Record<string, unknown>; types: FieldTypes } {
+  const schema = createBrowserSurface().tools.find(({ name }) => name === "browser")!.inputSchema as Record<string, unknown>;
+  return { schema, types: Object.fromEntries(Object.entries(schema.properties as Record<string, { type?: string }>).map(([name, { type }]) => [name, type ?? ""])) };
+}
+
+export function checkStep(step: Fields, schema: Record<string, unknown>, inHeadless: boolean): { action: string; fields: Fields } {
+  const wrong = validateArgs(step, schema, REPLACED);
+  if (wrong) throw new Error(wrong);
+  return validateAction(step, inHeadless);
+}
+
 function runsFor(schema: Record<string, unknown>): Runs {
-  const properties = schema.properties as Record<string, { type?: string }>;
   return runs ??= new Runs({
     checkerFor(refId, browser) {
       if (refId !== undefined && refId.length > MAX_REF_ID) throw new Error("That ref_id is too long to be one from tabs or open.");
       const headlessRef = parseHeadlessRef(refId);
       const inHeadless = browser !== undefined || headlessRef !== null;
       if (inHeadless) checkName(browser ?? headlessRef!.name);
-      return (step) => {
-        const wrong = validateArgs(step, schema, REPLACED);
-        if (wrong) throw new Error(wrong);
-        return validateAction(step, inHeadless);
-      };
+      return (step) => checkStep(step, schema, inHeadless);
     },
     hold({ refId, browser, url }, work, signal) {
       if (browser !== undefined || parseHeadlessRef(refId)) return headless.batch(refId !== undefined ? { refId } : { name: browser!, fields: { url } }, work, signal);
       return holdUserTab(refId, String(url), signal, work);
     },
     close: (refId) => parseHeadlessRef(refId) ? headless.run("close", refId, {}) : ensureUserChrome().then((chrome) => chrome.run(tabNumber(refId), "close", {})),
-  }, Object.fromEntries(Object.entries(properties).map(([name, { type }]) => [name, type ?? ""])));
+  }, browserFields().types);
 }
 
 async function handleRun(args: Record<string, unknown>, schema: Record<string, unknown>, signal?: AbortSignal): Promise<{ text: string; failed: boolean }> {
@@ -389,7 +395,7 @@ async function handleRun(args: Record<string, unknown>, schema: Record<string, u
     if (args.stop === true) run.stop();
     else if (args.continue === true || from !== undefined) run.continue({ from, until, allowSubmits });
     else refuse(["until", "allow_submits"], "add \"continue\":true to go on.");
-    return all.wait(run, signal);
+    return finished(all.wait(run, signal));
   }
   refuse(["continue", "from", "stop"], "give the run they are for in run.");
   if ((steps === undefined) === (name === undefined)) throw new Error("Give steps, or the name of a saved workflow in workflow.");
@@ -403,7 +409,12 @@ async function handleRun(args: Record<string, unknown>, schema: Record<string, u
   }, "steps");
   const saveTo = saveAs === undefined ? undefined : checkSavable(saveAs, workflow.steps);
   const start = { workflow, refId, browser, until, allowSubmits: allowSubmits === true, saveTo };
-  return cases === undefined ? all.start({ ...start, given: inputs }, signal) : all.cases(start, cases, inputs, signal);
+  return finished(all.wait(cases === undefined ? all.begin({ ...start, given: inputs }) : all.beginCases(start, cases, inputs), signal));
+}
+
+async function finished(answer: Promise<Answer>): Promise<{ text: string; failed: boolean }> {
+  const { text, state } = await answer;
+  return { text, failed: state === "failed" };
 }
 
 async function handleBatch(args: Record<string, unknown>, schema: Record<string, unknown>, signal?: AbortSignal): Promise<{ text: string; failed: boolean }> {
@@ -415,11 +426,7 @@ async function handleBatch(args: Record<string, unknown>, schema: Record<string,
   const headlessRef = parseHeadlessRef(refId);
   const inHeadless = browser !== undefined || headlessRef !== null;
   if (inHeadless) checkName(browser ?? headlessRef!.name);
-  const steps = prepareSteps(args.steps as unknown[], refId !== undefined, (step) => {
-    const wrong = validateArgs(step, schema, REPLACED);
-    if (wrong) throw new Error(wrong);
-    return validateAction(step, inHeadless);
-  });
+  const steps = prepareSteps(args.steps as unknown[], refId !== undefined, (step) => checkStep(step, schema, inHeadless));
 
   const runs: StepRun[] = [];
   let tab = refId;

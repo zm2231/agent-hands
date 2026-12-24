@@ -172,9 +172,9 @@ export async function renderSteps(refId: string | undefined, steps: Step[], runs
   return renderRuns([...(refId ? [`ref_id: ${refId}`] : []), `result: ${summary(steps, runs, outOfTime, begun)}`], runs);
 }
 
-export async function renderRuns(head: string[], runs: StepRun[]): Promise<string> {
+export async function renderRuns(head: string[], runs: StepRun[], budget = STEPS_BUDGET_BYTES): Promise<string> {
   const sizes = runs.map(({ result }) => Buffer.byteLength(asText(result)));
-  const share = shareOf(sizes, STEPS_BUDGET_BYTES);
+  const share = shareOf(sizes, budget);
   const parts = await Promise.all(runs.map(async (run, index) =>
     `--- step ${run.step ?? index + 1}: ${run.action}${run.failed ? " FAILED" : ""}\n${sizes[index] <= share ? asText(run.result) : await cutTo(share, run)}`));
   return [...head, ...parts].join("\n");
