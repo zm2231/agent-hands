@@ -82,7 +82,7 @@ export const COMMANDS: Record<string, CommandSpec> = {
     {"action": "text", "selector": "#name", "as": "who"}
   ]}
 The agent-hands browser tool saves and runs the same files, and its steps are that tool's actions.
-Actions: open, navigate, click, type, press_key, select, hover, drag, upload, scroll, wait, pause, dialog, text, find, evaluate, screenshot, layout, resize, script.
+Actions: open, navigate, click, type, press_key, select, hover, drag, upload, scroll, wait, pause, dialog, text, find, evaluate, screenshot, layout, resize, emulate, script.
 Name an element with role and name, label, test_id or selector. "as" keeps a result for %{who} in later steps.
 
 --<input> <value>    a value for the workflow; --input <name>=<value> when the name is also an option here
@@ -124,6 +124,9 @@ A run goes on if this command is ended. It exits with 0 when the workflow is don
   "network get": { usage: "network get <id> [--secrets]", about: "Print one request with its headers and response body", group: SETUP, min: 1, flags: { "--secrets": "switch" }, more: "The id comes from network requests, such as r12. Cookies and tokens in headers are hidden unless you pass --secrets.\nA body that is not text is saved to a file." },
   "set viewport": { usage: "set viewport <width> <height>", about: "Resize the page", group: SETUP, min: 2 },
   "set headers": { usage: "set headers '<json>'", about: "Send these headers to every site", group: SETUP, min: 1, more: "To send a token to one site only, use open <url> --headers '<json>'." },
+  "set device": { usage: "set device <name|none>", about: "Act as a phone or tablet", group: SETUP, min: 1, max: 6, more: "Such as iPhone 15, Pixel 8 landscape or iPad Mini: its size, touch, pixel density and user agent. Reload the page for a site that decides by user agent. It is still Chrome, so it does not show Safari's own bugs." },
+  "set network": { usage: "set network <3g|slow 4g|fast 4g|offline|none>", about: "Slow the network down", group: SETUP, min: 1, max: 2 },
+  "set cpu": { usage: "set cpu <times slower>", about: "Slow the processor down, 1 to 20", group: SETUP, min: 1, max: 1 },
   "set offline": { usage: "set offline [on|off]", about: "Cut or restore the network", group: SETUP, max: 1 },
   "set geo": { usage: "set geo <latitude> <longitude>", about: "Set the location pages see", group: SETUP, min: 2 },
   "set media": { usage: "set media [dark|light] [reduced-motion]", about: "Set the color scheme and motion preference", group: SETUP, min: 1, max: 2 },

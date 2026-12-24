@@ -234,6 +234,11 @@ export class PageActions {
         const state = await this.tabs.resize({ ...at, width: fields.width as number, height: fields.height as number });
         return this.answer(state, { result: `Resized to ${fields.width} by ${fields.height}` });
       }
+      case "emulate": {
+        const { device, viewport, network, cpu, ...state } = await this.tabs.emulate({ ...at, device: fields.device as string | undefined, network: fields.network as string | undefined, cpu: fields.cpu as number | undefined });
+        const parts = [device && `${device}, ${viewport!.width} by ${viewport!.height}`, network && `network ${network}`, cpu && `processor ${cpu} times slower`].filter(Boolean);
+        return this.answer(state, { result: parts.length > 0 ? `Now: ${parts.join("; ")}` : "Back to a normal desktop page." });
+      }
       case "screenshot": {
         const before = fields.compare === undefined ? undefined : await earlierScreenshot(resolve(String(fields.from ?? ""), String(fields.compare)));
         const shot = await this.tabs.screenshot({ ...at, ...part, fullPage: fields.full_page === true, scale: "css" });

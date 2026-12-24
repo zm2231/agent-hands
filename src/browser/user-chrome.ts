@@ -97,7 +97,7 @@ export class UserChrome {
       try {
         refuseAfterStop();
       } catch (error) {
-        await this.letGo(tabId);
+        await this.letGo(tabId).catch(() => {});
         throw error;
       }
       clearTimeout(claimed.timer);
@@ -143,8 +143,9 @@ export class UserChrome {
     const claimed = this.claimed.get(tabId);
     if (!claimed) return;
     this.drop(tabId, claimed);
-    if (this.isOpen(claimed)) this.tabs.release({ owner: OWNER, tab: claimed.tab });
+    const reset = this.isOpen(claimed) ? await this.tabs.release({ owner: OWNER, tab: claimed.tab }).then(() => true, () => false) : true;
     await this.bridge.release(tabId);
+    if (!reset) throw new Error(`Tab ${tabId} is handed back, but it did not confirm that its phone settings are off. Reload it if it still looks like a phone or stays slow.`);
   }
 
   async close(): Promise<void> {
@@ -240,7 +241,7 @@ export class UserChrome {
   private rest(tabId: number, claimed: Claimed): void {
     clearTimeout(claimed.timer);
     if (this.claimed.get(tabId) !== claimed) return;
-    claimed.timer = setTimeout(() => void this.letGo(tabId).catch(() => {}), this.idleMs);
+    claimed.timer = setTimeout(() => void this.letGo(tabId).catch((error: Error) => console.error(`[browser] ${error.message}`)), this.idleMs);
     claimed.timer.unref();
   }
 }

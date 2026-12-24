@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, extname, join } from "node:path";
 import { Chrome, Output, Tabs, type Landed, type Reached, type TabState } from "@zmerchant/browser-tabs";
@@ -28,7 +28,7 @@ const KEPT = 500;
 const UNMATCHED = "nothing on the page matches ";
 const VIEWPORT = { width: 1280, height: 720 };
 const PLATFORM: Partial<Record<NodeJS.Platform, string>> = { darwin: "Macintosh; Intel Mac OS X 10_15_7", win32: "Windows NT 10.0; Win64; x64" };
-const BEFORE_A_PAGE = new Set(["open", "start", "tab new", "state load", "set viewport", "set headers", "set offline", "set geo", "set media", "network route", "network unroute", "cookies set", "dialog accept", "dialog dismiss"]);
+const BEFORE_A_PAGE = new Set(["open", "start", "tab new", "state load", "set viewport", "set device", "set network", "set cpu", "set headers", "set offline", "set geo", "set media", "network route", "network unroute", "cookies set", "dialog accept", "dialog dismiss"]);
 
 type Target = { ref: string } | { selector: string };
 type Data = Record<string, unknown>;
@@ -59,6 +59,7 @@ interface Session {
   context?: BrowserContext;
   state?: StorageState;
   viewport: { width: number; height: number };
+  emulated: { device?: string; network?: string; cpu?: number };
   answer?: { accept: boolean; text?: string };
   notes: string[];
   announced: Set<string>;
@@ -283,7 +284,7 @@ export class Sessions {
 
   private begin(name: string, launch: Launch, statePath?: string): Session {
     const session: Session = {
-      name, owner: `${name} ${randomUUID()}`, launch: { ...launch }, engine: this.engineFor(launch), viewport: { ...VIEWPORT },
+      name, owner: `${name} ${randomUUID()}`, launch: { ...launch }, engine: this.engineFor(launch), viewport: { ...VIEWPORT }, emulated: {},
       state: this.savedState(name, launch, statePath), notes: [], announced: new Set(), messages: [], errors: [], siteHeaders: new Map(), siteSessions: new Map(), calls: 0,
     };
     this.sessions.set(name, session);
@@ -442,8 +443,13 @@ export class Sessions {
 
   private async resize(session: Session): Promise<void> {
     const { width, height } = session.viewport;
+    const at = { owner: session.owner, tab: session.tab! };
+    if (Object.keys(session.emulated).length > 0) {
+      await session.engine.tabs.emulate({ ...at, ...session.emulated });
+      return void await session.engine.tabs.resize({ ...at, width, height });
+    }
     if (width === VIEWPORT.width && height === VIEWPORT.height && !session.context?.pages().some((page) => page.viewportSize()?.width !== width || page.viewportSize()?.height !== height)) return;
-    await session.engine.tabs.resize({ owner: session.owner, tab: session.tab!, width, height });
+    await session.engine.tabs.resize({ ...at, width, height });
   }
 
   private async current(session: Session): Promise<string> {
@@ -579,7 +585,11 @@ export class Sessions {
         const markedPath = path.replace(/(\.png)?$/i, "-changes.png");
         for (const written of before ? [path, markedPath] : []) if (isSameFile(written, String(command.compare))) throw new Error(`This would write over the picture to compare with, at ${written}. Save the new screenshot under another name.`);
         const type = /^\.jpe?g$/i.test(extname(path)) ? "jpeg" as const : "png" as const;
-        await use((page, element) => target ? element().screenshot({ path, type, timeout: LONG_MS }) : page.screenshot({ path, type, fullPage: command.full === true, timeout: LONG_MS }), { timeoutMs: LONG_MS + TIMEOUT_MS });
+        if (session.emulated.device) {
+          const { file } = await tabs.screenshot({ ...at, ...target, fullPage: command.full === true, type });
+          if (!file) throw new Error("A dialog is open, so no screenshot was taken. Answer it with: dialog accept, or dialog dismiss");
+          copyFileSync(file, path);
+        } else await use((page, element) => target ? element().screenshot({ path, type, timeout: LONG_MS }) : page.screenshot({ path, type, fullPage: command.full === true, timeout: LONG_MS }), { timeoutMs: LONG_MS + TIMEOUT_MS });
         if (before === undefined) return { path };
         return { path, ...await comparedWith(before, readFileSync(path), command.maxChanged as number | undefined, async (marked) => {
           writeFileSync(markedPath, marked);
@@ -654,6 +664,14 @@ export class Sessions {
         session.viewport = viewport;
         return viewport;
       }
+      case "set device": case "set network": case "set cpu": {
+        const { device, network, cpu } = command as { device?: string; network?: string; cpu?: number };
+        const { viewport, ...now } = await tabs.emulate({ ...at, device, network, cpu });
+        session.emulated = { ...session.emulated, ...(device === undefined ? {} : { device }), ...(network === undefined ? {} : { network }), ...(cpu === undefined ? {} : { cpu }) };
+        if (device !== undefined) session.viewport = viewport ?? { ...VIEWPORT };
+        if (device !== undefined && !viewport) await tabs.resize({ ...at, ...VIEWPORT });
+        return { device: now.device, network: now.network, cpu: now.cpu, ...(now.device ? { viewport: session.viewport } : {}) };
+      }
       case "set headers": await session.context!.setExtraHTTPHeaders(command.headers as Record<string, string>); return { set: true };
       case "set offline": await session.context!.setOffline(command.offline === true); return { offline: command.offline };
       case "set geo":
@@ -669,10 +687,15 @@ export class Sessions {
 
       case "tab list": return { tabs: (await tabs.list({ owner: session.owner })).tabs.map(({ tab: id, title, url }, index) => ({ index, title, url, active: id === session.tab })) };
       case "tab new": {
-        const opened = await this.openTab(session, command.url);
-        session.tab = opened.tab;
+        if (Object.keys(session.emulated).length === 0 || !command.url) {
+          const opened = await this.openTab(session, command.url);
+          session.tab = opened.tab;
+          await this.resize(session);
+          return reached(opened);
+        }
+        session.tab = (await this.openTab(session)).tab;
         await this.resize(session);
-        return reached(opened);
+        return reached(await tabs.navigate({ owner: session.owner, tab: session.tab, url: String(command.url) }));
       }
       case "tab switch": case "tab close": {
         const all = (await tabs.list({ owner: session.owner })).tabs;
