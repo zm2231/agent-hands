@@ -5,6 +5,7 @@ import { setTimeout as pause } from "node:timers/promises";
 import type { Download } from "@zmerchant/browser-tabs";
 import { WebSocketServer, type WebSocket } from "ws";
 import { connectExtension, type Channel, type HostMessage } from "./extension.js";
+import { FrontApp } from "./front-app.js";
 
 type Params = Record<string, unknown>;
 type Command = { id: number; method: string; params?: Params; sessionId?: string };
@@ -31,7 +32,7 @@ export class Bridge {
   private userAgent = "";
   onDownload?: (tabId: number, download: Download) => void;
 
-  private constructor(private readonly channel: Channel, private readonly server: WebSocketServer, readonly url: string) {
+  private constructor(private readonly channel: Channel, private readonly server: WebSocketServer, readonly url: string, private readonly frontApp: FrontApp) {
     // One message per turn, so that whatever a reply sets off is passed on before the event behind it.
     channel.listen((message) => void setImmediate(() => this.fromChrome(message)), () => void this.close());
     server.on("connection", (socket) => {
@@ -46,11 +47,11 @@ export class Bridge {
     return Bridge.over(await connectExtension(timeoutMs, signal));
   }
 
-  static async over(channel: Channel): Promise<Bridge> {
+  static async over(channel: Channel, frontApp = new FrontApp()): Promise<Bridge> {
     const path = `/${randomBytes(32).toString("hex")}`;
     const server = new WebSocketServer({ host: "127.0.0.1", port: 0, path });
     await once(server, "listening");
-    const bridge = new Bridge(channel, server, `ws://127.0.0.1:${(server.address() as AddressInfo).port}${path}`);
+    const bridge = new Bridge(channel, server, `ws://127.0.0.1:${(server.address() as AddressInfo).port}${path}`, frontApp);
     try {
       bridge.userAgent = String((await bridge.ask({ kind: "control", op: "version" })).userAgent);
       return bridge;
@@ -83,6 +84,7 @@ export class Bridge {
 
   async close(): Promise<void> {
     this.closed = true;
+    this.frontApp.stop();
     this.engine?.terminate();
     this.server.close();
     for (const { reject } of this.waiting.values()) reject(new Error(CLOSED));
@@ -160,6 +162,7 @@ export class Bridge {
       return;
     }
     if (message.kind === "opened") {
+      void this.frontApp.restore();
       const known = this.tabs.get(message.openerTabId!);
       const opener = known ? Promise.resolve(known) : this.attaching.get(message.openerTabId!);
       this.attach(message.tabId!, { opener }).catch(() => {});
@@ -181,6 +184,7 @@ export class Bridge {
   }
 
   private async fromEngine({ id, method, params = {}, sessionId }: Command): Promise<void> {
+    this.frontApp.watch();
     try {
       const own = !sessionId || sessionId === BROWSER_SESSION;
       const result = method === "Page.bringToFront" ? {} : own ? await this.browserCommand(method, params) : await this.ask({ kind: "cdp", sessionId: this.sessions.get(sessionId)?.sessionId ?? sessionId, method, params });
