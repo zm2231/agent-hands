@@ -10,6 +10,7 @@ import { PageActions } from "../browser/page-actions.js";
 import { Runs, type Words } from "../browser/runs.js";
 import { describeDownload } from "../browser/snapshot.js";
 import { browserFields, checkStep } from "../browser/surface.js";
+import { runNotifyCommand } from "../browser/tell-user.js";
 import { loadWorkflow } from "../browser/workflow-file.js";
 import type { Command, Launch } from "./args.js";
 import { withoutSecrets } from "./secrets.js";
@@ -131,7 +132,7 @@ export class Sessions {
       const run = runs.find(id);
       if (command.stop) run.stop();
       else if (command.continue || from !== undefined) run.continue({ from, until, allowSubmits });
-      answer = runs.wait(run);
+      answer = runs.wait(run, undefined, !command.continue && from === undefined);
     }
     const { id, state, ok, text } = await answer;
     const notes = this.runNotes.get(name) ?? [];
@@ -146,6 +147,7 @@ export class Sessions {
       return { name: refId.slice(0, cut), tab: refId.slice(cut + 1) };
     };
     return new Runs({
+      tellUser: async (_, need) => ({ told: await runNotifyCommand(need), clear() {} }),
       checkerFor: () => (step) => checkStep(step, schema, true),
       hold: async ({ refId, browser, url, ownTab }, work, signal) => {
         const { name, tab } = refId === undefined ? { name: browser!, tab: undefined } : at(refId);

@@ -8,6 +8,7 @@
     "debugger",
     "downloads",
     "nativeMessaging",
+    "notifications",
     "offscreen",
     "tabs",
     "webNavigation"

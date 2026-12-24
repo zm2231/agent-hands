@@ -16,6 +16,8 @@ const RECENT_FOCUS = 10;
 const POPUP_FOCUS_MS = 1000;
 const DOWNLOAD_MATCH_MS = 10_000;
 const DOWNLOAD_REPORT_MS = 1000;
+const NOTICE = "agent-hands-";
+const NOTICE_ICON = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
 let recentFocus = [];
 let nativePort;
 let nativeTimer;
@@ -235,6 +237,15 @@ async function handle(message) {
       send({ id: message.id, kind: "control", op: "closeTab", controllerId, ok: true, result: {} });
       return;
     }
+    if (message.kind === "control" && message.op === "notify") {
+      const tabId = Number(message.tabId);
+      if (tabOwners.get(tabId)?.controllerId !== controllerId) throw new Error("Only the controller that claimed a tab can ask for the user there.");
+      const id = `${NOTICE}${tabId}`;
+      if (message.need === undefined) await chrome.notifications.clear(id);
+      else await chrome.notifications.create(id, { type: "basic", iconUrl: NOTICE_ICON, title: "An agent needs you", message: String(message.need), contextMessage: "Click to open the tab", requireInteraction: true });
+      send({ id: message.id, kind: "control", op: "notify", controllerId, ok: true, result: {} });
+      return;
+    }
     if (message.kind === "control" && message.op === "detach") {
       const session = sessions.get(message.sessionId);
       if (session?.controllerId !== controllerId) throw new Error("Unknown or detached browser session.");
@@ -271,6 +282,12 @@ chrome.runtime.onConnect.addListener((port) => {
   if (port.name !== "agent-hands-offscreen") return;
   port.onMessage.addListener(() => void restored.then(connectNative));
   void restored.then(connectNative);
+});
+
+chrome.notifications.onClicked.addListener((id) => {
+  if (!id.startsWith(NOTICE)) return;
+  void chrome.notifications.clear(id);
+  void chrome.tabs.update(Number(id.slice(NOTICE.length)), { active: true }).then(({ windowId }) => chrome.windows.update(windowId, { focused: true })).catch(() => {});
 });
 
 chrome.downloads.onCreated.addListener(({ id, url, finalUrl }) => {

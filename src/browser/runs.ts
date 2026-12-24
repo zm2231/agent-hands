@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { basename, dirname, resolve } from "node:path";
+import { setTimeout as pause } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { discardResult, readStored, storedResult } from "./artifacts.js";
 import { fillStep, prepareSteps, renderRuns, runSteps, type Fields, type FieldTypes, type Perform, type Step, type StepResult, type StepRun } from "./batch.js";
@@ -12,6 +13,10 @@ const MAX_CASES = 50;
 const KEPT_RUNS = 30;
 const ANSWER_MS = 90_000;
 const STORED = ["text", "links", "console", "value", "html", "network", "raw", "output"];
+const CHECK_MS = 1_000;
+const CHECK_LIMIT_MS = 500;
+const ANSWER_IN_MS = 60 * 60_000;
+const LOST_CHECKS = 5;
 const PAGE_AFTER_FAILURE = { response_length: "short" };
 
 type Work = (refId: string, perform: Perform, opened?: StepResult) => Promise<void>;
@@ -21,9 +26,10 @@ export interface TabHost {
   checkerFor(refId: string | undefined, browser: string | undefined): (args: Fields) => { action: string; fields: Fields };
   hold(at: { refId?: string; browser?: string; url?: string; ownTab?: boolean }, work: Work, signal: AbortSignal): Promise<void>;
   close(refId: string): Promise<unknown>;
+  tellUser?(refId: string, need: string): Promise<{ told: boolean; clear(): void }>;
 }
 export interface Start { workflow: Workflow; given: Record<string, unknown>; refId?: string; browser?: string; until?: string; allowSubmits: boolean; saveTo?: string; ownTab?: boolean; args?: string[]; cwd?: string; env?: Record<string, string> }
-type State = "running" | "paused" | "failed" | "done";
+type State = "running" | "waiting" | "paused" | "failed" | "done";
 
 const TOOL_WORDS: Words = {
   ask: (id) => `Ask again with "run":"${id}"`,
@@ -37,6 +43,7 @@ const TOOL_WORDS: Words = {
 };
 
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
+const codeOf = (error: unknown): unknown => error instanceof Error ? (error as { code?: unknown }).code ?? codeOf(error.cause) : undefined;
 const newId = () => `run-${randomBytes(3).toString("hex")}`;
 const isOpening = (step: Fields) => step.action === "open" && step.url !== undefined;
 
@@ -75,6 +82,9 @@ class Run {
   state: State = "running";
   refId?: string;
   finished: Promise<void> = Promise.resolve();
+  needsUser: Promise<void> = Promise.resolve();
+  private askUser = () => {};
+  private need?: { text: string; told: boolean; until: number };
   private steps: Step[];
   private readonly values: Map<string, string>;
   private readonly secrets: string[];
@@ -122,6 +132,7 @@ class Run {
   private go(allowSubmit?: number): void {
     this.state = "running";
     this.asked = false;
+    this.needsUser = new Promise((resolve) => { this.askUser = resolve; });
     this.stopper = new AbortController();
     const { signal } = this.stopper;
     const last = this.untilIndex();
@@ -138,6 +149,10 @@ class Run {
         else if (!(opens && index === 0) && this.mustAsk(index, allowSubmit)) this.why = this.askingFor(index);
         else {
           this.current = index;
+          if (step.action === "pause") {
+            this.state = "waiting";
+            return true;
+          }
           if (step.submits) this.tried.add(index);
           return false;
         }
@@ -152,7 +167,7 @@ class Run {
         this.why = `at step ${this.next + 1} (${this.describe(this.steps[this.next])})`;
         const page = await perform("open", PAGE_AFTER_FAILURE).catch(() => undefined);
         if (page) this.note({ action: "the page now", result: page, failed: false, step: this.next + 1 });
-      } else {
+      } else if (this.state !== "waiting") {
         this.state = "paused";
         if (signal.aborted) {
           this.why = `before step ${this.next + 1}, as asked`;
@@ -171,6 +186,13 @@ class Run {
     this.finished = (async () => {
       const url = opens ? String(fillStep(this.steps[0].fields, this.values, this.types).url) : undefined;
       await this.host.hold(opens || this.refId === undefined ? { browser: this.start.browser, url, ownTab: this.start.ownTab } : { refId: this.refId }, work, signal);
+      while (this.state === "waiting") {
+        const answered = await this.untilAnswered(signal).finally(() => { this.state = "running"; });
+        if (!answered) break;
+        this.next++;
+        if (this.next >= this.steps.length) this.state = "done";
+        else await this.host.hold({ refId: this.refId }, work, signal);
+      }
       if (this.state === "running") {
         this.state = "paused";
         this.why = `before step ${this.next + 1}, as asked`;
@@ -183,6 +205,35 @@ class Run {
       this.why = `at step ${this.next + 1} (${this.describe(this.steps[this.next])})`;
       this.note({ action: this.steps[this.next].action, result: sanitizeError(message(error)), failed: true, step: this.next + 1 });
     });
+  }
+
+  private async untilAnswered(signal: AbortSignal): Promise<boolean> {
+    const { need, timeout_ms: limit = ANSWER_IN_MS, ...condition } = fillStep(this.steps[this.next].fields, this.values, this.types);
+    const text = this.hidden(need) as string;
+    const began = Date.now();
+    const until = began + Number(limit);
+    const { told, clear } = await this.host.tellUser?.(this.refId!, text).catch(() => undefined) ?? { told: false, clear: () => {} };
+    this.need = { text, told, until };
+    this.askUser();
+    try {
+      for (let lost = 0; Date.now() < until;) {
+        await pause(CHECK_MS, undefined, { signal }).catch(() => {});
+        if (signal.aborted) return false;
+        try {
+          await this.host.hold({ refId: this.refId }, async (_, perform) => { await perform("wait", { ...condition, timeout_ms: CHECK_LIMIT_MS }); }, signal);
+          this.note({ action: "pause", result: `Answered after ${Math.round((Date.now() - began) / 1000)} seconds.`, failed: false, step: this.next + 1 });
+          return true;
+        } catch (error) {
+          // A page that is loading or was signed in elsewhere can miss a check or two.
+          if (["timeout", "dialog_open"].includes(codeOf(error) as string)) lost = 0;
+          else if (++lost === LOST_CHECKS) throw error;
+        }
+      }
+      throw new Error(`The user did not do this in ${Math.round(Number(limit) / 60_000)} minutes: ${text}`);
+    } finally {
+      this.need = undefined;
+      clear();
+    }
   }
 
   private mustAsk(index: number, allowed?: number): boolean {
@@ -229,6 +280,7 @@ class Run {
 
   continue(options: { from?: number; until?: string; allowSubmits?: boolean }): void {
     if (this.state === "running") throw new Error(`${this.id} is still running.`);
+    if (this.state === "waiting") throw new Error(`${this.id} is waiting for the user, and goes on by itself. Stop it first to skip that step.`);
     if (this.state === "done") throw new Error(`${this.id} is done. Start the workflow again for another run.`);
     const before = this.start;
     const { file } = before.workflow;
@@ -283,13 +335,14 @@ class Run {
   headline(): string {
     const { length } = this.steps;
     if (this.state === "running") return `running step ${Math.max(this.current, this.next) + 1} of ${length}. ${this.words.ask(this.id)}`;
+    if (this.state === "waiting") return `waiting for the user at step ${this.next + 1} of ${length}${this.need ? `: ${this.need.text}. ${this.need.told ? "They have a notification" : "No notification could be shown, so tell them"}. It goes on by itself once that is done, until ${new Date(this.need.until).toISOString()}` : ""}. ${this.words.ask(this.id)}`;
     if (this.state === "done") return `done, ${length} steps${this.why ? `; ${this.why}` : ""}`;
     if (this.state === "failed" && this.tried.has(this.next)) return `failed ${this.why}. It submits, so it may have gone through. ${this.choices(this.next, length)}`;
     return `${this.state} ${this.why}${this.state === "failed" ? `. Fix the page or the step, then ${this.words.goOn(this.id)}` : `. To go on: ${this.words.goOn(this.id)}`}`;
   }
 
   get ok(): boolean {
-    return this.state === "done" || this.state === "paused" && this.asked;
+    return this.state === "done" || this.state === "waiting" || this.state === "paused" && this.asked;
   }
 
   get failure(): string | undefined {
@@ -391,12 +444,12 @@ export class Runs {
     this.known.set(run.id, run);
     for (const [id, old] of this.known) {
       if (this.known.size <= KEPT_RUNS) break;
-      if (old.state !== "running") this.known.delete(id);
+      if (old.state !== "running" && old.state !== "waiting") this.known.delete(id);
     }
     return run;
   }
 
-  async wait(run: Run | CaseRuns, signal?: AbortSignal): Promise<Answer> {
+  async wait(run: Run | CaseRuns, signal?: AbortSignal, forUser = false): Promise<Answer> {
     let timer: NodeJS.Timeout | undefined;
     const { answerMs = ANSWER_MS, budget } = this.options;
     const enough = new Promise<void>((resolve) => { if (Number.isFinite(answerMs)) timer = setTimeout(resolve, answerMs); });
@@ -410,7 +463,7 @@ export class Runs {
       void run.finished.finally(() => signal?.removeEventListener("abort", stop));
       void enough.then(() => signal?.removeEventListener("abort", stop));
     });
-    await Promise.race([run.finished, enough, cancelled]);
+    await Promise.race([run.finished, enough, cancelled, ...(!forUser && run instanceof Run ? [run.needsUser] : [])]);
     clearTimeout(timer);
     const { id, state, ok } = run;
     return { id, state, ok, text: await run.answer(budget) };
