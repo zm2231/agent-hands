@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.10.0](https://github.com/zm2231/agent-hands/compare/agent-hands-v0.9.1...agent-hands-v0.10.0) (2026-12-24)
+
+
+### Features
+
+* bridge the user's Chrome to the shared browser engine ([#68](https://github.com/zm2231/agent-hands/issues/68)) ([9a14156](https://github.com/zm2231/agent-hands/commit/9a14156b8f7b46de0385c7ceee754025b57f42c9))
+
+
+### Bug Fixes
+
+* close a session whose page never answers, and say what went wrong ([#72](https://github.com/zm2231/agent-hands/issues/72)) ([d67f5c3](https://github.com/zm2231/agent-hands/commit/d67f5c3e1331556b4b3b75ee07086c22b31ac7d6))
+* handle stuck pages in the user's own Chrome ([#74](https://github.com/zm2231/agent-hands/issues/74)) ([756efd2](https://github.com/zm2231/agent-hands/commit/756efd201dc7b453c924c0938fb073c5baf54a01))
+* keep the native host up when one agent leaves, stalls or sends too much ([#70](https://github.com/zm2231/agent-hands/issues/70)) ([626296f](https://github.com/zm2231/agent-hands/commit/626296f42b322996e5403fc18d4d70a4c84c0159))
+* leave a page that a script holds, and word errors plainly ([#73](https://github.com/zm2231/agent-hands/issues/73)) ([bfd3fdd](https://github.com/zm2231/agent-hands/commit/bfd3fdd5df954ea4faf13fcf4bc968520397b435))
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * @zmerchant/browser-tabs bumped from 0.1.1 to 0.1.2
+
 ## [0.9.1](https://github.com/zm2231/agent-hands/compare/agent-hands-v0.9.0...agent-hands-v0.9.1) (2026-12-23)
 
 
