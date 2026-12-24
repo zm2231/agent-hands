@@ -32,10 +32,12 @@ export function createServer(surfaces: SurfaceDescriptor[]): {
   // This ensures call-tool works even if list-tools was never called.
   const toolOwner = new Map<string, SurfaceDescriptor>();
   const toolSchemas = new Map<string, Record<string, unknown>>();
+  const replaced = new Map<string, Record<string, string>>();
   for (const surface of surfaces) {
     for (const tool of surface.tools) {
       toolOwner.set(tool.name, surface);
       toolSchemas.set(tool.name, tool.inputSchema);
+      if (tool.replaced) replaced.set(tool.name, tool.replaced);
     }
   }
 
@@ -115,7 +117,7 @@ export function createServer(surfaces: SurfaceDescriptor[]): {
 
     const schema = toolSchemas.get(name);
     if (schema) {
-      const err = validateArgs(rawArgs ?? {}, schema);
+      const err = validateArgs(rawArgs ?? {}, schema, replaced.get(name));
       if (err) {
         return {
           content: [{ type: "text" as const, text: err }],

@@ -2,7 +2,8 @@
 
 export function validateArgs(
   args: Record<string, unknown>,
-  schema: Record<string, unknown>
+  schema: Record<string, unknown>,
+  replaced: Record<string, string> = {}
 ): string | null {
   if (typeof args !== "object" || args === null || Array.isArray(args)) {
     return "Arguments must be a JSON object.";
@@ -17,7 +18,8 @@ export function validateArgs(
     const allowed = new Set(Object.keys(properties));
     const unknown = Object.keys(args).filter((k) => !allowed.has(k));
     if (unknown.length > 0) {
-      return `Unknown argument(s): ${unknown.join(", ")}`;
+      const instead = unknown.filter((key) => Object.hasOwn(replaced, key)).map((key) => ` ${replaced[key]}`);
+      return `Unknown argument(s): ${unknown.join(", ")}${instead.length > 0 ? `.${instead.join("")}` : ""}`;
     }
   }
 

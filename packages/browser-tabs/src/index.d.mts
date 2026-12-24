@@ -69,10 +69,18 @@ export class Chrome implements BrowserSource {
   close(): Promise<void>;
 }
 
+/** Joins a running browser at its DevTools address. Every owner shares its one context. */
+export function connect(url: string): Promise<{ browser: PlaywrightBrowser; context: BrowserContext; source: BrowserSource }>;
+
 export class Tabs {
   /** `context` gives the Playwright options for an owner's context, and `prepare` runs on it before its first tab opens. A dialog `answer` returns a reply for is answered at once instead of staying open. */
   constructor(options: { browser: BrowserSource; output: Output; context?: (owner: string) => BrowserContextOptions; prepare?: (owner: string, context: BrowserContext) => void | Promise<void>; answer?: (owner: string, dialog: { type: string; message: string }) => { accept: boolean; text?: string } | undefined });
   open(params: { owner: string; url?: string }): Promise<Reached>;
+  /** Takes over a page that is already open, such as one of the user's own. */
+  claim(params: { owner: string; page: Page }): Promise<TabState>;
+  page(params: OwnedTab): Page;
+  /** Drops a tab and leaves its page open. */
+  release(params: OwnedTab): void;
   navigate(params: OwnedTab & { url: string }): Promise<Reached>;
   snapshot(params: Limited & Part & { depth?: number; interactive?: boolean }): Promise<TabState & Paged & { snapshot?: string }>;
   text(params: Limited & Part & { scroll?: boolean }): Promise<TabState & Paged & { text?: string; loaded?: { complete: boolean; idle: boolean; scrollHeight: number } }>;
@@ -80,7 +88,8 @@ export class Tabs {
   /** With `json`, `result` is JSON, so a string comes back quoted. For a value JSON has no form for, such as undefined or a function, it is the bare word `undefined`. */
   evaluate(params: Limited & { expression: string; ref?: string; timeoutMs?: number; json?: boolean }): Promise<TabState & Paged & { result?: string }>;
   console(params: Limited & { errors?: boolean; clear?: boolean }): Promise<TabState & Paged & { console: string; entries: number; dropped?: number }>;
-  screenshot(params: OwnedTab & Part & { fullPage?: boolean }): Promise<TabState & { file?: string; bytes?: number; width?: number; height?: number }>;
+  /** `scale` css gives one image pixel per CSS pixel on a high-density screen. */
+  screenshot(params: OwnedTab & Part & { fullPage?: boolean; scale?: 'css' | 'device' }): Promise<TabState & { file?: string; bytes?: number; width?: number; height?: number }>;
   scroll(params: OwnedTab & { to?: 'top' | 'bottom'; by?: number; ref?: string; idle?: boolean }): Promise<TabState & { moved?: boolean; inView?: boolean; scroller?: 'page' | 'element'; scrollTop?: number; scrollHeight?: number; clientHeight?: number; atEnd?: boolean; idle?: boolean }>;
   act(params: Action): Promise<Outcome>;
   /** Runs `work` on the Playwright page with act's dialog and error handling. `refs` must still match. With `settle`, it returns once the page has settled. With `leaves`, a script that holds the page is stopped first. */

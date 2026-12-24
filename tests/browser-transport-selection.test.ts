@@ -1,18 +1,19 @@
 import { describe, expect, it, vi } from "vitest";
-import { selectRootConnection } from "../src/browser/surface.js";
-import type { CDPClient } from "../src/browser/cdp/types.js";
+import { selectChannel } from "../src/browser/surface.js";
+import type { Channel } from "../src/browser/cdp/extension.js";
 
-const tcpClient = {} as CDPClient;
-const extensionClient = {} as CDPClient;
+const channel = (): Channel => ({ send() {}, listen() {}, async close() {} });
+const tcpChannel = channel();
+const extensionChannel = channel();
 
-function deps(hasManifest: boolean, connectExtension: (timeoutMs: number) => Promise<{ client: CDPClient; close(): Promise<void> }>) {
+function deps(hasManifest: boolean, connectExtension: (timeoutMs: number) => Promise<Channel>) {
   let tcpCalls = 0;
   return {
     hasManifest: async () => hasManifest,
     connectExtension,
     connectTcp: async () => {
       tcpCalls += 1;
-      return tcpClient;
+      return tcpChannel;
     },
     tcpCalls: () => tcpCalls,
   };
@@ -23,12 +24,12 @@ describe("browser transport selection", () => {
     let extensionCalls = 0;
     const d = deps(false, async () => {
       extensionCalls += 1;
-      return { client: extensionClient, close: async () => {} };
+      return extensionChannel;
     });
 
-    const selected = await selectRootConnection(undefined, d);
+    const selected = await selectChannel(undefined, d);
 
-    expect(selected.client).toBe(tcpClient);
+    expect(selected).toBe(tcpChannel);
     expect(extensionCalls).toBe(0);
     expect(d.tcpCalls()).toBe(1);
   });
@@ -37,12 +38,12 @@ describe("browser transport selection", () => {
     let timeout = 0;
     const d = deps(true, async (value) => {
       timeout = value;
-      return { client: extensionClient, close: async () => {} };
+      return extensionChannel;
     });
 
-    const selected = await selectRootConnection(undefined, d);
+    const selected = await selectChannel(undefined, d);
 
-    expect(selected.client).toBe(extensionClient);
+    expect(selected).toBe(extensionChannel);
     expect(timeout).toBe(3000);
     expect(d.tcpCalls()).toBe(0);
   });
@@ -50,17 +51,17 @@ describe("browser transport selection", () => {
   it("selects the extension after a pending maximum-backoff reconnect", async () => {
     vi.useFakeTimers();
     const d = deps(true, (timeout) => new Promise((resolve, reject) => {
-      const timer = setTimeout(() => resolve({ client: extensionClient, close: async () => {} }), 2000);
+      const timer = setTimeout(() => resolve(extensionChannel), 2000);
       setTimeout(() => {
         clearTimeout(timer);
         reject(new Error("auto probe expired"));
       }, timeout);
     }));
 
-    const selected = selectRootConnection(undefined, d);
+    const selected = selectChannel(undefined, d);
     await vi.advanceTimersByTimeAsync(2000);
 
-    await expect(selected).resolves.toMatchObject({ client: extensionClient });
+    await expect(selected).resolves.toBe(extensionChannel);
     expect(d.tcpCalls()).toBe(0);
     vi.useRealTimers();
   });
@@ -70,9 +71,9 @@ describe("browser transport selection", () => {
       throw new Error("extension unavailable");
     });
 
-    const selected = await selectRootConnection(undefined, d);
+    const selected = await selectChannel(undefined, d);
 
-    expect(selected.client).toBe(tcpClient);
+    expect(selected).toBe(tcpChannel);
     expect(d.tcpCalls()).toBe(1);
   });
 
@@ -84,7 +85,7 @@ describe("browser transport selection", () => {
       throw new Error("no debugging port");
     };
 
-    await expect(selectRootConnection(undefined, d)).rejects.toThrow(/extension unavailable.*no debugging port/);
+    await expect(selectChannel(undefined, d)).rejects.toThrow(/extension unavailable.*no debugging port/);
   });
 
   it("does not fall back from a forced extension connection", async () => {
@@ -94,7 +95,7 @@ describe("browser transport selection", () => {
       throw new Error("extension unavailable");
     });
 
-    await expect(selectRootConnection("extension", d)).rejects.toThrow("extension unavailable");
+    await expect(selectChannel("extension", d)).rejects.toThrow("extension unavailable");
     expect(timeout).toBe(60000);
     expect(d.tcpCalls()).toBe(0);
   });
@@ -103,12 +104,12 @@ describe("browser transport selection", () => {
     let extensionCalls = 0;
     const d = deps(true, async () => {
       extensionCalls += 1;
-      return { client: extensionClient, close: async () => {} };
+      return extensionChannel;
     });
 
-    const selected = await selectRootConnection("tcp", d);
+    const selected = await selectChannel("tcp", d);
 
-    expect(selected.client).toBe(tcpClient);
+    expect(selected).toBe(tcpChannel);
     expect(extensionCalls).toBe(0);
     expect(d.tcpCalls()).toBe(1);
   });

@@ -3,7 +3,7 @@ import { once } from "node:events";
 import type { AddressInfo } from "node:net";
 import { setTimeout as pause } from "node:timers/promises";
 import { WebSocketServer, type WebSocket } from "ws";
-import { attachFrames, connectBroker, encode, type Broker, type HostMessage } from "./extension.js";
+import { connectExtension, type Channel, type HostMessage } from "./extension.js";
 
 type Params = Record<string, unknown>;
 type Command = { id: number; method: string; params?: Params; sessionId?: string };
@@ -29,9 +29,9 @@ export class Bridge {
   private closed = false;
   private userAgent = "";
 
-  private constructor(private readonly broker: Broker, private readonly server: WebSocketServer, readonly url: string) {
+  private constructor(private readonly channel: Channel, private readonly server: WebSocketServer, readonly url: string) {
     // One message per turn, so that whatever a reply sets off is passed on before the event behind it.
-    attachFrames(broker.socket, (message) => void setImmediate(() => this.fromChrome(message)), () => void this.close());
+    channel.listen((message) => void setImmediate(() => this.fromChrome(message)), () => void this.close());
     server.on("connection", (socket) => {
       if (this.engine) return socket.close();
       this.engine = socket;
@@ -41,11 +41,14 @@ export class Bridge {
   }
 
   static async start(timeoutMs?: number, signal?: AbortSignal): Promise<Bridge> {
-    const broker = await connectBroker(timeoutMs, signal);
+    return Bridge.over(await connectExtension(timeoutMs, signal));
+  }
+
+  static async over(channel: Channel): Promise<Bridge> {
     const path = `/${randomBytes(32).toString("hex")}`;
     const server = new WebSocketServer({ host: "127.0.0.1", port: 0, path });
     await once(server, "listening");
-    const bridge = new Bridge(broker, server, `ws://127.0.0.1:${(server.address() as AddressInfo).port}${path}`);
+    const bridge = new Bridge(channel, server, `ws://127.0.0.1:${(server.address() as AddressInfo).port}${path}`);
     try {
       bridge.userAgent = String((await bridge.ask({ kind: "control", op: "version" })).userAgent);
       return bridge;
@@ -60,6 +63,17 @@ export class Bridge {
     return (await this.attach(tabId)).info.targetId;
   }
 
+  tabIdOf(targetId: string): number | undefined {
+    return [...this.tabs.values()].find(({ info }) => info.targetId === targetId)?.tabId;
+  }
+
+  async release(tabId: number): Promise<void> {
+    const tab = this.tabs.get(tabId);
+    if (!tab) return;
+    this.forget(tab);
+    await this.ask({ kind: "control", op: "detach", sessionId: tab.sessionId });
+  }
+
   async list(): Promise<Array<{ tabId: number; title: string; url: string }>> {
     const { tabs } = await this.ask({ kind: "control", op: "listTabs" });
     return tabs as Array<{ tabId: number; title: string; url: string }>;
@@ -71,16 +85,20 @@ export class Bridge {
     this.server.close();
     for (const { reject } of this.waiting.values()) reject(new Error(CLOSED));
     this.waiting.clear();
-    await this.broker.close();
+    await this.channel.close();
   }
 
   private ask(message: HostMessage): Promise<Params> {
     const id = ++this.nextId;
     return new Promise((resolve, reject) => {
       if (this.closed) throw new Error(CLOSED);
-      const frame = encode({ ...message, id, controllerId: this.broker.controllerId });
       this.waiting.set(id, { resolve, reject });
-      this.broker.socket.write(frame);
+      try {
+        this.channel.send({ ...message, id });
+      } catch (error) {
+        this.waiting.delete(id);
+        throw error;
+      }
     });
   }
 

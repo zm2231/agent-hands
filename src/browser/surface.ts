@@ -2,58 +2,26 @@
 
 import { cut } from "../kernel/cut.js";
 import type { SurfaceDescriptor, ToolDefinition, ToolResult, CallContext, SurfaceStatus, ContentBlock } from "../kernel/types.js";
+import { Bridge } from "./cdp/bridge.js";
+import { connectDebugPort } from "./cdp/debug-port.js";
 import { discoverEndpoint } from "./cdp/discovery.js";
-import { createCDPClient } from "./cdp/websocket.js";
-import { createExtensionConnection } from "./cdp/extension.js";
+import { connectExtension, type Channel } from "./cdp/extension.js";
 import { hasNativeMessagingHostManifest } from "./cdp/manifest.js";
 import { warnIfBrowserHostVersionDrift } from "./host-installer.js";
-import type { CDPClient } from "./cdp/types.js";
-import type { IdCounter } from "./element-refs.js";
-import { TabBridge } from "./tab-bridge.js";
-import { KeyedQueue } from "./keyed-queue.js";
-import { readPage, renderSnapshot, showPage, takeSnapshot } from "./snapshot.js";
-import { settle } from "./actions/settle.js";
-import { storedResult, readResult, discardResult } from "./artifacts.js";
+import { readResult, discardResult } from "./artifacts.js";
 import { prepareSteps, renderSteps, runSteps, type Perform, type StepResult, type StepRun } from "./batch.js";
 import { sanitizeError } from "../kernel/sanitize.js";
 import { validateArgs } from "../kernel/validate.js";
 import { checkName, HEADLESS_HINT, HeadlessBrowsers, parseHeadlessRef } from "./headless.js";
-import {
-  clickAction, typeAction, pressKeyAction, parseKey, closeTabAction, screenshotAction, navigateAction,
-  evaluateAction, htmlAction, networkAction, rawAction,
-  loadAllAction, helpAction,
-} from "./actions/index.js";
+import { helpAction } from "./help.js";
+import { parseKey } from "./keys.js";
+import { UserChrome } from "./user-chrome.js";
 
 const OUTPUT_BUDGET_BYTES = 38_000;
-const MIN_TARGET_PREFIX_LENGTH = 8;
 const HANDLE_RE = /^[a-f0-9-]{36}$/;
 
-const USER_FIELDS: Record<string, Set<string>> = {
-  help: new Set([]),
-  start: new Set([]),
-  tabs: new Set(["query", "offset"]),
+const TAB_FIELDS: Record<string, Set<string>> = {
   open: new Set(["ref_id", "url", "since", "lineno", "response_length"]),
-  find: new Set(["ref_id", "pattern", "lineno", "response_length"]),
-  click: new Set(["ref_id", "id", "selector", "x", "y", "observe"]),
-  type: new Set(["ref_id", "id", "text", "observe"]),
-  press_key: new Set(["ref_id", "id", "key", "observe"]),
-  close: new Set(["ref_id"]),
-  screenshot: new Set(["ref_id", "id", "selector"]),
-  html: new Set(["ref_id", "id", "selector"]),
-  navigate: new Set(["ref_id", "url"]),
-  evaluate: new Set(["ref_id", "expression"]),
-  network: new Set(["ref_id"]),
-  load_all: new Set(["ref_id", "selector", "interval_ms", "observe"]),
-  raw: new Set(["ref_id", "method", "params"]),
-  read_result: new Set(["handle", "offset"]),
-  discard_result: new Set(["handle"]),
-  stop: new Set(["ref_id"]),
-};
-
-const HEADLESS_FIELDS: Record<string, Set<string>> = {
-  start: new Set(["browser"]),
-  tabs: new Set(["browser", "offset"]),
-  open: new Set(["browser", "ref_id", "url", "since", "lineno", "response_length"]),
   find: new Set(["ref_id", "pattern", "lineno", "response_length"]),
   text: new Set(["ref_id", "ref", "selector"]),
   links: new Set(["ref_id", "ref", "selector"]),
@@ -74,35 +42,55 @@ const HEADLESS_FIELDS: Record<string, Set<string>> = {
   evaluate: new Set(["ref_id", "ref", "expression", "timeout_ms"]),
   console: new Set(["ref_id", "errors", "clear"]),
   network: new Set(["ref_id"]),
+  load_all: new Set(["ref_id", "selector", "interval_ms", "observe"]),
+  raw: new Set(["ref_id", "method", "params"]),
   close: new Set(["ref_id"]),
+};
+
+const USER_FIELDS: Record<string, Set<string>> = {
+  ...TAB_FIELDS,
+  help: new Set([]),
+  start: new Set([]),
+  tabs: new Set(["query", "offset"]),
+  read_result: new Set(["handle", "offset"]),
+  discard_result: new Set(["handle"]),
+  stop: new Set(["ref_id"]),
+};
+
+const HEADLESS_FIELDS: Record<string, Set<string>> = {
+  ...TAB_FIELDS,
+  start: new Set(["browser"]),
+  tabs: new Set(["browser", "offset"]),
+  open: new Set([...TAB_FIELDS.open, "browser"]),
   stop: new Set(["browser"]),
 };
 
+const REPLACED = { id: 'Elements are named by ref now, such as "ref":"e12", from open or find.' };
+
 const headless = new HeadlessBrowsers();
 
-// Session state.
-let rootCDP: CDPClient | null = null;
-let extensionConnection: Awaited<ReturnType<typeof createExtensionConnection>> | null = null;
-const bridges = new Map<string, TabBridge>(); // targetId -> TabBridge
-const idCounters = new Map<string, IdCounter>();
-const tabQueue = new KeyedQueue();
+let userChrome: UserChrome | null = null;
 
 const MAX_REF_ID = 100;
+const EXTENSION_TIMEOUT_MS = 60_000;
 const AUTO_EXTENSION_TIMEOUT_MS = 3_000;
 const STOP_PENDING_MS = 2_000;
 
-type RootConnection = { client: CDPClient; extensionConnection: Awaited<ReturnType<typeof createExtensionConnection>> | null };
-type RootConnectionDeps = {
+type ChannelDeps = {
   hasManifest(): Promise<boolean>;
-  connectExtension(timeoutMs: number, signal?: AbortSignal): ReturnType<typeof createExtensionConnection>;
-  connectTcp(signal?: AbortSignal): Promise<CDPClient>;
+  connectExtension(timeoutMs: number, signal?: AbortSignal): Promise<Channel>;
+  connectTcp(signal?: AbortSignal): Promise<Channel>;
 };
 
-const defaultRootConnectionDeps: RootConnectionDeps = {
+const defaultChannelDeps: ChannelDeps = {
   hasManifest: hasNativeMessagingHostManifest,
-  connectExtension: createExtensionConnection,
+  async connectExtension(timeoutMs, signal) {
+    const channel = await connectExtension(timeoutMs, signal);
+    await warnIfBrowserHostVersionDrift();
+    return channel;
+  },
   async connectTcp(signal) {
-    return createCDPClient(await discoverEndpoint(), signal);
+    return connectDebugPort(await discoverEndpoint(), signal);
   },
 };
 
@@ -110,84 +98,65 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-export async function selectRootConnection(
-  mode: string | undefined,
-  deps: RootConnectionDeps = defaultRootConnectionDeps,
-  signal?: AbortSignal,
-): Promise<RootConnection> {
-  if (mode === "tcp") return { client: await deps.connectTcp(signal), extensionConnection: null };
-  if (mode === "extension") {
-    const connection = await deps.connectExtension(60_000, signal);
-    return { client: connection.client, extensionConnection: connection };
-  }
+export async function selectChannel(mode: string | undefined, deps: ChannelDeps = defaultChannelDeps, signal?: AbortSignal): Promise<Channel> {
+  if (mode === "tcp") return deps.connectTcp(signal);
+  if (mode === "extension") return deps.connectExtension(EXTENSION_TIMEOUT_MS, signal);
   if (mode !== undefined) throw new Error("AGENT_HANDS_BROWSER_TRANSPORT must be tcp or extension.");
-  if (!await deps.hasManifest()) return { client: await deps.connectTcp(signal), extensionConnection: null };
+  if (!await deps.hasManifest()) return deps.connectTcp(signal);
   try {
-    const connection = await deps.connectExtension(AUTO_EXTENSION_TIMEOUT_MS, signal);
-    return { client: connection.client, extensionConnection: connection };
+    return await deps.connectExtension(AUTO_EXTENSION_TIMEOUT_MS, signal);
   } catch (extensionError) {
     signal?.throwIfAborted();
     try {
-      return { client: await deps.connectTcp(signal), extensionConnection: null };
+      return await deps.connectTcp(signal);
     } catch (tcpError) {
       throw new Error(`The Chrome extension did not connect: ${errorMessage(extensionError)} The remote-debugging fallback also failed: ${errorMessage(tcpError)}`, { cause: extensionError });
     }
   }
 }
 
-type PendingRoot = { controller: AbortController; work: Promise<CDPClient>; client: Promise<CDPClient> };
-let pendingRoot: PendingRoot | null = null;
+type PendingChrome = { controller: AbortController; work: Promise<UserChrome>; chrome: Promise<UserChrome> };
+let pendingChrome: PendingChrome | null = null;
 
-export async function ensureRoot(connect: (signal: AbortSignal) => Promise<RootConnection> = connectDefaultRoot): Promise<CDPClient> {
-  if (rootCDP) return rootCDP;
-  if (pendingRoot) return pendingRoot.client;
+export async function ensureUserChrome(connect: (signal: AbortSignal) => Promise<Channel> = connectDefaultChannel): Promise<UserChrome> {
+  if (userChrome) return userChrome;
+  if (pendingChrome) return pendingChrome.chrome;
   const controller = new AbortController();
   const { signal } = controller;
-  const work = connect(signal).then(async (connected) => {
+  const work = connect(signal).then(async (channel) => {
+    const close = () => void channel.close();
+    signal.addEventListener("abort", close, { once: true });
+    if (signal.aborted) close();
+    const chrome: UserChrome = await UserChrome.connect(await Bridge.over(channel), {
+      disconnected: () => { if (userChrome === chrome) userChrome = null; },
+    });
     if (signal.aborted) {
-      try {
-        await connected.extensionConnection?.close();
-      } finally {
-        connected.client.close();
-      }
+      await chrome.close();
       throw signal.reason;
     }
-    adoptRoot(connected);
-    if (connected.extensionConnection) await warnIfBrowserHostVersionDrift();
-    return connected.client;
+    signal.removeEventListener("abort", close);
+    userChrome = chrome;
+    return chrome;
   });
   const stopped = new Promise<never>((_, reject) => {
     signal.addEventListener("abort", () => reject(signal.reason), { once: true });
   });
-  const pending: PendingRoot = { controller, work, client: Promise.race([work, stopped]) };
-  pendingRoot = pending;
+  const pending: PendingChrome = { controller, work, chrome: Promise.race([work, stopped]) };
+  pendingChrome = pending;
   try {
-    return await pending.client;
+    return await pending.chrome;
   } finally {
-    if (pendingRoot === pending) pendingRoot = null;
+    if (pendingChrome === pending) pendingChrome = null;
   }
 }
 
-async function connectDefaultRoot(signal: AbortSignal): Promise<RootConnection> {
+async function connectDefaultChannel(signal: AbortSignal): Promise<Channel> {
   try {
-    return await selectRootConnection(process.env.AGENT_HANDS_BROWSER_TRANSPORT, defaultRootConnectionDeps, signal);
+    return await selectChannel(process.env.AGENT_HANDS_BROWSER_TRANSPORT, defaultChannelDeps, signal);
   } catch (error) {
     if (signal.aborted) throw error;
     throw new Error(`${errorMessage(error)} ${HEADLESS_HINT}`, { cause: error });
   }
-}
-
-function adoptRoot({ client, extensionConnection: connection }: RootConnection): void {
-  rootCDP = client;
-  extensionConnection = connection;
-  client.on("close", () => {
-    void connection?.close();
-    if (rootCDP !== client) return;
-    rootCDP = null;
-    extensionConnection = null;
-    for (const b of bridges.values()) b.close();
-    bridges.clear();
-  });
 }
 
 export async function closeBrowsers(): Promise<void> {
@@ -195,21 +164,13 @@ export async function closeBrowsers(): Promise<void> {
 }
 
 export async function closeBrowserConnection(): Promise<void> {
-  const cdp = rootCDP;
-  const connection = extensionConnection;
-  const pending = pendingRoot;
-  pendingRoot = null;
-  rootCDP = null;
-  extensionConnection = null;
-  for (const bridge of bridges.values()) bridge.close();
-  bridges.clear();
+  const chrome = userChrome;
+  const pending = pendingChrome;
+  pendingChrome = null;
+  userChrome = null;
   pending?.controller.abort(new Error("The browser connection was stopped while it was starting."));
-  try {
-    await connection?.close();
-  } finally {
-    cdp?.close();
-    if (pending) await settledWithin(pending.work, STOP_PENDING_MS);
-  }
+  await chrome?.close();
+  if (pending) await settledWithin(pending.work, STOP_PENDING_MS);
 }
 
 async function settledWithin(work: Promise<unknown>, ms: number): Promise<void> {
@@ -219,95 +180,9 @@ async function settledWithin(work: Promise<unknown>, ms: number): Promise<void> 
   clearTimeout(timer);
 }
 
-async function getPages(cdp: CDPClient): Promise<Array<{ targetId: string; title: string; url: string }>> {
-  const result = await cdp.send("Target.getTargets");
-  const targets = (result.targetInfos as any[]) ?? [];
-  const open = new Set(targets.map((t: any) => t.targetId));
-  for (const targetId of idCounters.keys()) if (!open.has(targetId)) idCounters.delete(targetId);
-  return targets
-    .filter((t: any) => t.type === "page" && !t.url?.startsWith("chrome://"))
-    .map((t: any) => ({ targetId: t.targetId, title: t.title ?? "", url: t.url ?? "" }));
-}
-
-const EXTENSION_TAB_ID = /^\d+$/;
-
-export function computeRefId(targetId: string, allTargetIds: string[]): string {
-  if (EXTENSION_TAB_ID.test(targetId)) return targetId;
-  let len = MIN_TARGET_PREFIX_LENGTH;
-  while (len < targetId.length) {
-    const prefix = targetId.slice(0, len);
-    if (allTargetIds.filter((id) => id.startsWith(prefix)).length === 1) break;
-    len++;
-  }
-  return targetId.slice(0, len);
-}
-
-export function resolveTargetId(refId: string, pages: Array<{ targetId: string }>): string {
-  const exact = pages.find((p) => p.targetId === refId);
-  if (exact) return exact.targetId;
-  const matches = pages.filter((p) => !EXTENSION_TAB_ID.test(p.targetId) && p.targetId.startsWith(refId));
-  if (matches.length === 0) throw new Error(`No target matching prefix ${refId}. Call tabs to see open tabs.`);
-  if (matches.length > 1) throw new Error(`Ambiguous prefix ${refId}. Use more characters.`);
-  return matches[0].targetId;
-}
-
-const bridgeInflight = new Map<string, Promise<TabBridge>>();
-
-async function ensureBridge(cdp: CDPClient, targetId: string): Promise<TabBridge> {
-  const existing = bridges.get(targetId);
-  if (existing && !existing.isClosed) {
-    existing.resetIdle();
-    return existing;
-  }
-
-  // If there's an in-flight creation for this target, wait for it.
-  const inflight = bridgeInflight.get(targetId);
-  if (inflight) return inflight;
-
-  const creating = (async () => {
-    const result = await cdp.send("Target.attachToTarget", { targetId, flatten: true });
-    const sessionId = result.sessionId as string;
-
-    const ids = idCounters.get(targetId) ?? { next: 1 };
-    idCounters.set(targetId, ids);
-    const bridge = new TabBridge(targetId, sessionId, cdp, () => {
-      // Only delete if this bridge is still the current one.
-      if (bridges.get(targetId) === bridge) {
-        bridges.delete(targetId);
-      }
-    }, ids, tabQueue);
-
-    const destroyHandler = (params: Record<string, unknown>) => {
-      if (params.targetId === targetId) {
-        idCounters.delete(targetId);
-        bridge.close();
-      }
-    };
-    cdp.on("Target.targetDestroyed", destroyHandler);
-
-    const detachHandler = (params: Record<string, unknown>, sid?: string) => {
-      if (sid === sessionId || params.sessionId === sessionId) {
-        bridge.close();
-      }
-    };
-    cdp.on("Target.detachedFromTarget", detachHandler);
-
-    // Register listener removal so close() cleans up regardless of reason.
-    bridge.addCleanup(() => {
-      cdp.off("Target.targetDestroyed", destroyHandler);
-      cdp.off("Target.detachedFromTarget", detachHandler);
-    });
-
-    bridges.set(targetId, bridge);
-    return bridge;
-  })();
-
-  bridgeInflight.set(targetId, creating);
-  try {
-    return await creating;
-  } finally {
-    bridgeInflight.delete(targetId);
-  }
+function tabNumber(refId: string): number {
+  if (!/^\d+$/.test(refId)) throw new Error(`No tab ${cut(refId, MAX_REF_ID)}. Call tabs to see open tabs.`);
+  return Number(refId);
 }
 
 function validateAction(args: Record<string, unknown>, inHeadless: boolean): { action: string; fields: Record<string, unknown> } {
@@ -334,9 +209,8 @@ function validateAction(args: Record<string, unknown>, inHeadless: boolean): { a
     }
   }
   if (unknown.length > 0) {
-    const wrongId = inHeadless && unknown.includes("id") ? ' Headless pages use ref, such as "ref":"e12".'
-      : !inHeadless && unknown.includes("ref") ? " In the user's Chrome use id, the number in [n]." : "";
-    throw new Error(`unknown ${action} field(s): ${unknown.join(", ")}.${wrongId}`);
+    const instead = unknown.includes("id") ? ` ${REPLACED.id}` : "";
+    throw new Error(`unknown ${action} field(s): ${unknown.join(", ")}.${instead}`);
   }
   return { action, fields };
 }
@@ -389,7 +263,6 @@ async function handleSingleAction(
   const { action, fields } = validateAction(args, inHeadless);
   if (inHeadless) return handleHeadless(action, fields, signal);
 
-  // Actions that don't need CDP / ref_id.
   if (action === "help") return helpAction();
 
   if (action === "read_result") {
@@ -408,7 +281,7 @@ async function handleSingleAction(
 
   if (action === "start") {
     try {
-      await ensureRoot();
+      await ensureUserChrome();
       return { result: "Browser already attached." };
     } catch (e: unknown) {
       if (process.env.AGENT_HANDS_BROWSER_TRANSPORT === "extension") throw e;
@@ -421,201 +294,46 @@ async function handleSingleAction(
 
   if (action === "stop" && !fields.ref_id) {
     await closeBrowserConnection();
-    return { result: "All tab bridges closed." };
+    return { result: "Let go of every tab. They stay open." };
   }
 
-  // All remaining actions need CDP.
-  const cdp = await ensureRoot();
+  const chrome = await ensureUserChrome();
 
   if (action === "tabs") {
-    const pages = await getPages(cdp);
-    const allIds = pages.map((p) => p.targetId);
-    const query = fields.query as string | undefined;
-    let filtered = pages;
-    if (query) {
-      const lower = query.toLowerCase();
-      filtered = pages.filter(
-        (p) => p.title.toLowerCase().includes(lower) || p.url.toLowerCase().includes(lower)
-      );
-    }
+    const query = (fields.query as string | undefined)?.toLowerCase();
+    const tabs = (await chrome.list()).filter(({ title, url }) => !query || title.toLowerCase().includes(query) || url.toLowerCase().includes(query));
     const names = headless.list();
-    return fitTabs(filtered.map((p) => ({
-      ref_id: computeRefId(p.targetId, allIds),
-      title: cut(p.title, 500),
-      url: cut(p.url, 8000),
-    })), fields.offset, names.length ? { headless_browsers: names } : {});
+    return fitTabs(tabs.map(({ tabId, title, url }) => ({ ref_id: String(tabId), title: cut(title, 500), url: cut(url, 8000) })), fields.offset, names.length ? { headless_browsers: names } : {});
   }
 
   if (action === "stop") {
     const refId = fields.ref_id as string;
-    const targetId = resolveTargetId(refId, await getPages(cdp));
-    bridges.get(targetId)?.close();
-    return { ref_id: refId, result: "Tab bridge closed." };
+    await chrome.release(tabNumber(refId));
+    return { ref_id: refId, result: "Let go of the tab. It stays open." };
   }
-
-  // Tab-scoped actions.
-  const pages = await getPages(cdp);
-  const allIds = pages.map((p) => p.targetId);
 
   if (action === "open" && fields.url && !fields.ref_id) {
-    return openUserTab(cdp, fields.url as string, allIds, signal, (bridge, refId) => performInTab(cdp, bridge, refId, action, fields, signal));
+    return chrome.open(fields.url as string, signal, (_, tab, landed) => chrome.actions.page(tab, fields, undefined, landed));
   }
 
-  const refId = requireRefId(fields, action);
-  const targetId = resolveTargetId(refId, pages);
-  const computedRefId = computeRefId(targetId, allIds);
+  const tabId = tabNumber(requireRefId(fields, action));
+  if (action === "open" && fields.url) throw new Error("To open a url in this tab use navigate. To open another tab use open with a url and no ref_id.");
   if (action === "press_key") {
     if (typeof fields.key !== "string" || !fields.key) throw new Error("press_key requires a key.");
     parseKey(fields.key);
   }
-  const bridge = await ensureBridge(cdp, targetId);
-
-  return bridge.enqueue(() => {
-    signal?.throwIfAborted();
-    return performInTab(cdp, bridge, computedRefId, action, fields, signal);
-  });
-}
-
-async function openUserTab<T>(cdp: CDPClient, url: string, allIds: string[], signal: AbortSignal | undefined, work: (bridge: TabBridge, refId: string) => Promise<T>): Promise<T> {
-  signal?.throwIfAborted();
-  const targetId = (await cdp.send("Target.createTarget", { url })).targetId as string;
-  const refId = computeRefId(targetId, [...allIds, targetId]);
-  let handedOver = false;
-  try {
-    signal?.throwIfAborted();
-    const bridge = await ensureBridge(cdp, targetId);
-    return await bridge.enqueue(async () => {
-      // Wait for load.
-      await new Promise((r) => setTimeout(r, 1000));
-      signal?.throwIfAborted();
-      handedOver = true;
-      return work(bridge, refId);
-    });
-  } catch (error) {
-    if (handedOver) throw error;
-    const closed = await cdp.send("Target.closeTarget", { targetId }).then(() => true, () => false);
-    throw closed ? error : new Error(`${errorMessage(error)} The new tab ${refId} may still be open.`, { cause: error });
-  }
-}
-
-async function performInTab(
-  cdp: CDPClient,
-  bridge: TabBridge,
-  computedRefId: string,
-  action: string,
-  fields: Record<string, unknown>,
-  signal?: AbortSignal
-): Promise<Record<string, unknown> | string> {
-  if (bridge.isClosed) throw new Error("The connection to this tab was closed before this ran.");
-  if (fields.observe !== true) return actInTab(cdp, bridge, computedRefId, action, fields, signal);
-  if (signal?.aborted) throw new Error("Request aborted.");
-  const { history, elementRefs, sessionId } = bridge;
-  if (!history.latest) history.add((await readPage(cdp, sessionId, elementRefs)).lines);
-  const since = history.latest;
-  const outcome = await actInTab(cdp, bridge, computedRefId, action, fields, signal) as Record<string, unknown>;
-  try {
-    const settled = await settle(cdp, sessionId, signal);
-    const page = await readPage(cdp, sessionId, elementRefs);
-    return renderSnapshot(showPage(computedRefId, page, { history, since, landed: { result: String(outcome.result), ...(settled ? {} : { settled: false }) } }));
-  } catch (error) {
-    return { ...outcome, changes: `The page could not be read afterwards: ${errorMessage(error)}` };
-  }
-}
-
-async function actInTab(
-  cdp: CDPClient,
-  bridge: TabBridge,
-  computedRefId: string,
-  action: string,
-  fields: Record<string, unknown>,
-  signal?: AbortSignal
-): Promise<Record<string, unknown> | string> {
-  if (signal?.aborted) throw new Error("Request aborted.");
-  switch (action) {
-    case "open": {
-      const snapshot = await takeSnapshot(cdp, bridge.sessionId, computedRefId, bridge.elementRefs, {
-        history: bridge.history,
-        since: fields.since as string | undefined,
-        lineno: fields.lineno as number | undefined,
-        responseLength: fields.response_length as string | undefined,
-      });
-      return renderSnapshot(snapshot);
-    }
-    case "find": {
-      const snapshot = await takeSnapshot(cdp, bridge.sessionId, computedRefId, bridge.elementRefs, {
-        history: bridge.history,
-        pattern: fields.pattern as string,
-        lineno: fields.lineno as number | undefined,
-        responseLength: fields.response_length as string | undefined,
-      });
-      return renderSnapshot(snapshot);
-    }
-    case "click": {
-      const result = await clickAction(cdp, bridge.sessionId, bridge.elementRefs, fields);
-      return { ref_id: computedRefId, result };
-    }
-    case "type": {
-      if (typeof fields.text !== "string" || !fields.text) throw new Error("type requires non-empty text.");
-      const result = await typeAction(cdp, bridge.sessionId, bridge.elementRefs, fields);
-      return { ref_id: computedRefId, result };
-    }
-    case "press_key": {
-      const result = await pressKeyAction(cdp, bridge.sessionId, bridge.elementRefs, fields);
-      return { ref_id: computedRefId, result };
-    }
-    case "screenshot": {
-      return screenshotAction(cdp, bridge.sessionId, bridge.elementRefs, computedRefId, fields);
-    }
-    case "html": {
-      const raw = await htmlAction(cdp, bridge.sessionId, bridge.elementRefs, fields);
-      return { ref_id: computedRefId, ...await storedResult("html", raw) };
-    }
-    case "navigate": {
-      const result = await navigateAction(cdp, bridge.sessionId, fields, signal);
-      return { ref_id: computedRefId, result };
-    }
-    case "evaluate": {
-      const raw = await evaluateAction(cdp, bridge.sessionId, fields);
-      return { ref_id: computedRefId, ...await storedResult("value", raw) };
-    }
-    case "network": {
-      const raw = await networkAction(cdp, bridge.sessionId);
-      return { ref_id: computedRefId, ...await storedResult("network", raw) };
-    }
-    case "raw": {
-      const raw = await rawAction(cdp, bridge.sessionId, fields);
-      return { ref_id: computedRefId, ...await storedResult("raw", raw) };
-    }
-    case "load_all": {
-      if (typeof fields.selector !== "string" || !fields.selector) throw new Error("load_all requires a selector.");
-      const result = await loadAllAction(cdp, bridge.sessionId, fields, signal);
-      return { ref_id: computedRefId, result };
-    }
-    case "close": {
-      try {
-        const result = await closeTabAction(cdp, bridge.sessionId, async () => (await getPages(cdp)).some((p) => p.targetId === bridge.targetId));
-        return { ref_id: computedRefId, result };
-      } finally {
-        bridge.close();
-      }
-    }
-    default:
-      throw new Error(`Unhandled action: ${action}`);
-  }
+  return chrome.run(tabId, action, fields, signal);
 }
 
 type BatchWork = (refId: string, perform: Perform, opened?: StepResult) => Promise<void>;
 
 async function holdUserTab(refId: string | undefined, url: string, signal: AbortSignal | undefined, work: BatchWork): Promise<void> {
-  const cdp = await ensureRoot();
-  const pages = await getPages(cdp);
-  const allIds = pages.map((p) => p.targetId);
-  const run = (bridge: TabBridge, ref: string, opened?: StepResult) =>
-    work(ref, (action, fields) => performInTab(cdp, bridge, ref, action, fields, signal), opened);
-  if (refId === undefined) return openUserTab(cdp, url, allIds, signal, (bridge, ref) => run(bridge, ref, { result: `Opened ${cut(url, 300)}` }));
-  const targetId = resolveTargetId(refId, pages);
-  const bridge = await ensureBridge(cdp, targetId);
-  return bridge.enqueue(() => run(bridge, computeRefId(targetId, allIds)));
+  const chrome = await ensureUserChrome();
+  const run = (tabId: number, tab: string, opened?: StepResult) =>
+    work(String(tabId), (action, fields) => chrome.perform(tabId, tab, action, fields, signal), opened);
+  if (refId === undefined) return chrome.open(url, signal, async (tabId, tab, landed) => run(tabId, tab, await chrome.actions.landed(landed, `Opened ${cut(url, 300)}`)));
+  const tabId = tabNumber(refId);
+  return chrome.hold(tabId, (tab) => run(tabId, tab));
 }
 
 async function handleBatch(args: Record<string, unknown>, schema: Record<string, unknown>, signal?: AbortSignal): Promise<{ text: string; failed: boolean }> {
@@ -626,7 +344,7 @@ async function handleBatch(args: Record<string, unknown>, schema: Record<string,
   const inHeadless = browser !== undefined || headlessRef !== null;
   if (inHeadless) checkName(browser ?? headlessRef!.name);
   const steps = prepareSteps(args.steps as unknown[], refId !== undefined, (step) => {
-    const wrong = validateArgs(step, schema);
+    const wrong = validateArgs(step, schema, REPLACED);
     if (wrong) throw new Error(wrong);
     return validateAction(step, inHeadless);
   });
@@ -687,8 +405,7 @@ export function createBrowserSurface(): SurfaceDescriptor {
         url: { type: "string" },
         query: { type: "string" },
         pattern: { type: "string" },
-        id: { type: "integer", description: "Element number in the user's Chrome." },
-        ref: { type: "string", description: "Element ref in a headless browser, such as e12." },
+        ref: { type: "string", description: "Element ref from open or find, such as e12." },
         selector: { type: "string" },
         x: { type: "number" },
         y: { type: "number" },
@@ -727,6 +444,7 @@ export function createBrowserSurface(): SurfaceDescriptor {
       idempotentHint: false,
       openWorldHint: false,
     },
+    replaced: REPLACED,
   };
 
   const batchTool: ToolDefinition = {
@@ -797,8 +515,8 @@ export function createBrowserSurface(): SurfaceDescriptor {
 
     status() {
       return {
-        attached: rootCDP != null,
-        activeBridges: bridges.size,
+        attached: userChrome != null,
+        claimedTabs: userChrome?.claims ?? 0,
         headlessBrowsers: headless.list(),
       };
     },

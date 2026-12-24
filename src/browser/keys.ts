@@ -1,7 +1,3 @@
-import type { CDPClient } from "../cdp/types.js";
-import type { ElementRefs } from "../element-refs.js";
-import { resolveElement, releaseObject } from "./element-resolve.js";
-
 interface KeyDef {
   key: string;
   code: string;
@@ -67,34 +63,8 @@ export function parseKey(spec: string): ParsedKey {
   throw new Error(`Unknown key "${name}". Use a single character or a named key such as Enter, Tab, Escape, ArrowDown.`);
 }
 
-export async function pressKeyAction(
-  cdp: CDPClient,
-  sessionId: string,
-  elementRefs: ElementRefs,
-  args: Record<string, unknown>
-): Promise<string> {
-  const { def, modifiers } = parseKey(args.key as string);
-  const id = args.id as number | undefined;
-
-  if (id != null) {
-    const { objectId } = await resolveElement(cdp, sessionId, elementRefs, id);
-    try {
-      const focused = await cdp.send("Runtime.callFunctionOn", {
-        objectId,
-        functionDeclaration:
-          'function(){this.scrollIntoView({block:"center",inline:"center"});this.focus({preventScroll:true});return document.activeElement===this}',
-        returnByValue: true,
-      }, sessionId);
-      if ((focused.result as any)?.value !== true) throw new Error("Could not focus element");
-    } finally {
-      await releaseObject(cdp, sessionId, objectId);
-    }
-  }
-
-  const text = modifiers & (2 | 4) ? undefined : def.text;
-  const base = { key: def.key, code: def.code, windowsVirtualKeyCode: def.keyCode, modifiers };
-  await cdp.send("Input.dispatchKeyEvent", { ...base, type: text ? "keyDown" : "rawKeyDown", text }, sessionId);
-  await cdp.send("Input.dispatchKeyEvent", { ...base, type: "keyUp" }, sessionId);
-
-  return `Pressed ${args.key as string}${id != null ? ` in element ${id}` : ""}`;
+export function playwrightKey(key: string): string {
+  const { def, modifiers } = parseKey(key);
+  const held = ["Alt", "Control", "Meta", "Shift"].filter((_, bit) => modifiers & (1 << bit));
+  return [...held, def.key === " " ? "Space" : def.key].join("+");
 }

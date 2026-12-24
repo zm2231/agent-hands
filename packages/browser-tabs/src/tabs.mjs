@@ -9,6 +9,7 @@ const URL_BYTES = 2 << 10;
 const TITLE_BYTES = 512;
 const MESSAGE_BYTES = 1 << 10;
 const ACTION_TIMEOUT_MS = 10_000;
+const REDRAW_MS = 300;
 const NAVIGATE_TIMEOUT_MS = 30_000;
 const MAX_WAIT_MS = 30_000;
 const IDLE_MS = 5_000;
@@ -247,6 +248,21 @@ export class Tabs {
     const tab = this.adopt(owner, page, Promise.resolve(session));
     await tab.attached;
     return url ? this.reached(tab, await this.goto(tab, url)) : this.describe(tab);
+  }
+
+  async claim({ owner, page }) {
+    const known = [...this.tabs.values()].find(tab => tab.owner === owner && tab.page === page);
+    const tab = known ?? this.adopt(owner, page, page.context().newCDPSession(page));
+    await tab.attached;
+    return this.describe(tab);
+  }
+
+  page(params) {
+    return this.tab(params).page;
+  }
+
+  release(params) {
+    this.drop(this.tab(params));
   }
 
   adopt(owner, page, attaching) {
@@ -846,9 +862,8 @@ export class Tabs {
       await this.guarded(tab, async () => {
         await this.present(tab, params.ref);
         const part = this.root(tab, params);
-        image = part
-          ? await part.screenshot({ timeout: ACTION_TIMEOUT_MS })
-          : await tab.page.screenshot({ fullPage: Boolean(params.fullPage), timeout: ACTION_TIMEOUT_MS });
+        const options = { scale: params.scale, timeout: ACTION_TIMEOUT_MS };
+        image = await this.drawn(tab, part ? part.screenshot(options) : tab.page.screenshot({ ...options, fullPage: Boolean(params.fullPage) }));
       });
     } catch (error) {
       throw this.explain(tab, error);
@@ -857,6 +872,24 @@ export class Tabs {
     if (tab.dialog || image === undefined) return out;
     const file = this.keep(tab, 'png', image);
     return { ...out, file, bytes: image.length, width: image.readUInt32BE(16), height: image.readUInt32BE(20) };
+  }
+
+  // On Linux, Chrome can leave a screenshot of a tab that is not in front waiting for a frame it never draws.
+  // Asking for another makes it draw one.
+  async drawn(tab, shot) {
+    let session;
+    const nudge = setInterval(async () => {
+      try {
+        session ??= tab.page.context().newCDPSession(tab.page);
+        await (await session).send('Page.captureScreenshot', { format: 'jpeg', quality: 1, clip: { x: 0, y: 0, width: 1, height: 1, scale: 1 } });
+      } catch {}
+    }, REDRAW_MS);
+    try {
+      return await shot;
+    } finally {
+      clearInterval(nudge);
+      session?.then(open => open.detach()).catch(() => {});
+    }
   }
 
   async act(params) {

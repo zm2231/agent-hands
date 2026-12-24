@@ -3,8 +3,9 @@ import { connect, createServer, type AddressInfo, type Socket } from "node:net";
 import { mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { attachFrames, createExtensionConnection } from "../src/browser/cdp/extension.js";
-import { closeBrowserConnection, ensureRoot, selectRootConnection } from "../src/browser/surface.js";
+import { Bridge } from "../src/browser/cdp/bridge.js";
+import { attachFrames, connectExtension } from "../src/browser/cdp/extension.js";
+import { closeBrowserConnection, ensureUserChrome, selectChannel } from "../src/browser/surface.js";
 
 function frame(value: unknown): Buffer {
   const body = Buffer.from(JSON.stringify(value));
@@ -50,7 +51,10 @@ describe("extension broker transport", () => {
     const sockets: Socket[] = [];
     const server = createServer((socket) => {
       sockets.push(socket);
-      frames(socket, (message) => { if (message.kind === "auth") socket.write(frame({ kind: "auth", controllerId: message.controllerId, ok: true })); });
+      frames(socket, (message) => {
+        if (message.kind === "auth") socket.write(frame({ kind: "auth", controllerId: message.controllerId, ok: true }));
+        if (message.op === "version") socket.write(frame({ id: message.id, ok: true, result: { userAgent: "Chrome/143.0.0.0" } }));
+      });
     });
     cleanups.push(() => new Promise<void>((resolve) => { server.close(() => resolve()); for (const socket of sockets) socket.destroy(); }));
     await new Promise<void>((resolve) => server.listen(path, resolve));
@@ -59,11 +63,9 @@ describe("extension broker transport", () => {
     process.on("unhandledRejection", onRejection);
     cleanups.push(() => { process.off("unhandledRejection", onRejection); });
     cleanups.push(() => closeBrowserConnection().catch(() => {}));
-    const client = await ensureRoot(async (signal) => {
-      const connection = await createExtensionConnection(1_000, signal);
-      return { client: connection.client, extensionConnection: connection };
-    });
-    return { client, controllers, rejections, broker: sockets[0] };
+    const channel = await connectExtension(1_000);
+    await ensureUserChrome(async () => channel);
+    return { channel, controllers, rejections, broker: sockets[0] };
   }
 
   it.each(["stop", "broker exit"])("removes its token without an unhandled rejection after %s", async (cause) => {
@@ -94,16 +96,15 @@ describe("extension broker transport", () => {
   });
 
   it("stops within a bound when the broker no longer reads", async () => {
-    const { client, controllers, broker } = await connectToFakeBroker();
+    const { channel, controllers, broker } = await connectToFakeBroker();
     broker.pause();
-    const unanswered = Array.from({ length: 20 }, () => client.send("Runtime.evaluate", { expression: "x".repeat(900_000) }, "s1").catch(() => {}));
+    for (let id = 1_000; id < 1_020; id++) channel.send({ id, kind: "cdp", method: "Runtime.evaluate", params: { expression: "x".repeat(900_000) }, sessionId: "s1" });
 
     const began = Date.now();
     await closeBrowserConnection();
 
     expect(Date.now() - began).toBeLessThan(2_000);
     expect(await readdir(controllers)).toEqual([]);
-    await Promise.all(unanswered);
   });
 
   it("routes two controllers independently and releases only the closing controller", async () => {
@@ -119,19 +120,19 @@ describe("extension broker transport", () => {
         active.add(controllerId);
         socket.write(frame({ kind: "auth", controllerId, ok: true }));
       } else if (message.op === "disconnect") active.delete(controllerId);
-      else socket.write(frame({ id: message.id, kind: message.kind, op: message.op, controllerId, ok: true, result: message.op === "listTabs" ? { tabs: [{ tabId: controllerId.length, title: controllerId, url: "https://example.test" }] } : {} }));
+      else socket.write(frame({ id: message.id, kind: message.kind, op: message.op, controllerId, ok: true, result: message.op === "version" ? { userAgent: "Chrome/143.0.0.0" } : message.op === "listTabs" ? { tabs: [{ tabId: controllerId.length, title: controllerId, url: "https://example.test" }] } : {} }));
     }));
     cleanups.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
     await new Promise<void>((resolve) => server.listen(path, resolve));
-    const first = await createExtensionConnection();
-    const second = await createExtensionConnection();
-    expect((await first.client.send("Target.getTargets")).targetInfos).toHaveLength(1);
-    expect((await second.client.send("Target.getTargets")).targetInfos).toHaveLength(1);
+    const first = await Bridge.start();
+    const second = await Bridge.start();
+    expect(await first.list()).toHaveLength(1);
+    expect(await second.list()).toHaveLength(1);
     expect(active.size).toBe(2);
     await first.close();
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(active.size).toBe(1);
-    await expect(second.client.send("Target.getTargets")).resolves.toMatchObject({ targetInfos: [{ url: "https://example.test" }] });
+    await expect(second.list()).resolves.toMatchObject([{ url: "https://example.test" }]);
     await second.close();
   });
 
@@ -159,7 +160,7 @@ describe("extension broker transport", () => {
     process.env.AGENT_HANDS_BROWSER_BROKER_SOCKET = join(directory, "missing.sock");
     process.env.AGENT_HANDS_BROWSER_CONTROLLER_DIR = join(directory, "controllers");
     cleanups.push(() => rm(directory, { recursive: true, force: true }));
-    await expect(createExtensionConnection(20)).rejects.toThrow(/may not be running.*at least one window open in the profile that has the extension.*reload the extension/);
+    await expect(connectExtension(20)).rejects.toThrow(/may not be running.*at least one window open in the profile that has the extension.*reload the extension/);
   });
 
   it("explains an unreachable extension in auto mode when the TCP fallback also fails", async () => {
@@ -167,9 +168,9 @@ describe("extension broker transport", () => {
     process.env.AGENT_HANDS_BROWSER_BROKER_SOCKET = join(directory, "missing.sock");
     process.env.AGENT_HANDS_BROWSER_CONTROLLER_DIR = join(directory, "controllers");
     cleanups.push(() => rm(directory, { recursive: true, force: true }));
-    await expect(selectRootConnection(undefined, {
+    await expect(selectChannel(undefined, {
       hasManifest: async () => true,
-      connectExtension: () => createExtensionConnection(20),
+      connectExtension: () => connectExtension(20),
       connectTcp: async () => { throw new Error("no debugging port"); },
     })).rejects.toThrow(/at least one window open.*no debugging port/);
   });
@@ -184,7 +185,7 @@ describe("extension broker transport", () => {
       if (message.kind === "auth") socket.write(frame({ kind: "auth", controllerId: message.controllerId, ok: true }));
     }));
     cleanups.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
-    const connecting = createExtensionConnection(500);
+    const connecting = connectExtension(500);
     await new Promise((resolve) => setTimeout(resolve, 50));
     await new Promise<void>((resolve) => server.listen(path, resolve));
     const connection = await connecting;
