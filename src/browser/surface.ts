@@ -14,9 +14,10 @@ import { sanitizeError } from "../kernel/sanitize.js";
 import { validateArgs } from "../kernel/validate.js";
 import { checkName, HEADLESS_HINT, HeadlessBrowsers, parseHeadlessRef } from "./headless.js";
 import { helpAction } from "./help.js";
-import { checkNaming, checkScreenshot, checkWait, NAMING } from "./naming.js";
+import { checkNaming, checkPause, checkScreenshot, checkWait, NAMING } from "./naming.js";
 import { parseKey } from "./keys.js";
 import { Runs, type Answer } from "./runs.js";
+import { offerWindow, runNotifyCommand } from "./tell-user.js";
 import { UserChrome } from "./user-chrome.js";
 import { checkSavable, listWorkflows, loadWorkflow, parseWorkflow } from "./workflow-file.js";
 
@@ -39,6 +40,7 @@ const TAB_FIELDS: Record<string, Set<string>> = {
   drag: new Set(["ref_id", ...ELEMENT, "target", "observe"]),
   upload: new Set(["ref_id", ...ELEMENT, "files", "observe"]),
   scroll: new Set(["ref_id", ...ELEMENT, "to", "by"]),
+  pause: new Set(["ref_id", "need", ...ELEMENT, "text", "url", "expression", "timeout_ms"]),
   wait: new Set(["ref_id", ...ELEMENT, "text", "url", "expression", "ms", "timeout_ms"]),
   dialog: new Set(["ref_id", "accept", "text", "observe"]),
   resize: new Set(["ref_id", "width", "height"]),
@@ -226,7 +228,8 @@ function validateAction(args: Record<string, unknown>, inHeadless: boolean): { a
     throw new Error(`unknown ${action} field(s): ${unknown.join(", ")}. ${instead}${action} takes ${taken.join(", ") || "no fields"}.`);
   }
   checkNaming(fields);
-  if (action === "wait") checkWait(fields);
+  if (action === "wait" || action === "pause") checkWait(fields);
+  if (action === "pause") checkPause(fields);
   if (action === "screenshot") checkScreenshot(fields);
   return { action, fields };
 }
@@ -382,6 +385,11 @@ function runsFor(schema: Record<string, unknown>): Runs {
       return holdUserTab(refId, url ?? BLANK, signal, work);
     },
     close: (refId) => parseHeadlessRef(refId) ? headless.run("close", refId, {}) : ensureUserChrome().then((chrome) => chrome.run(tabNumber(refId), "close", {})),
+    async tellUser(refId, need) {
+      if (parseHeadlessRef(refId)) return offerWindow(headless, refId, need);
+      const [clear, sent] = await Promise.all([ensureUserChrome().then((chrome) => chrome.tellUser(tabNumber(refId), need)).catch(() => undefined), runNotifyCommand(need)]);
+      return { told: clear !== undefined || sent, clear: clear ?? (() => {}) };
+    },
   }, browserFields().types);
 }
 
@@ -401,7 +409,7 @@ async function handleRun(args: Record<string, unknown>, schema: Record<string, u
     if (args.stop === true) run.stop();
     else if (args.continue === true || from !== undefined) run.continue({ from, until, allowSubmits });
     else refuse(["until", "allow_submits"], "add \"continue\":true to go on.");
-    return finished(all.wait(run, signal));
+    return finished(all.wait(run, signal, args.continue !== true && from === undefined));
   }
   refuse(["continue", "from", "stop"], "give the run they are for in run.");
   if ((steps === undefined) === (name === undefined)) throw new Error("Give steps, or the name of a saved workflow in workflow.");
@@ -424,7 +432,7 @@ async function finished(answer: Promise<Answer>): Promise<{ text: string; failed
 }
 
 async function handleBatch(args: Record<string, unknown>, schema: Record<string, unknown>, signal?: AbortSignal): Promise<{ text: string; failed: boolean }> {
-  if (RUN_FIELDS.some((field) => args[field] !== undefined) || (args.steps as Fields[] | undefined)?.some?.((step) => step?.submits !== undefined || step?.action === "script")) return handleRun(args, schema, signal);
+  if (RUN_FIELDS.some((field) => args[field] !== undefined) || (args.steps as Fields[] | undefined)?.some?.((step) => step?.submits !== undefined || step?.action === "script" || step?.action === "pause")) return handleRun(args, schema, signal);
   if (args.steps === undefined) throw new Error("Missing required argument: steps, or workflow with the name of a saved one.");
   const { browser, ref_id: refId, continue_on_error: continueOnError } = args as { browser?: string; ref_id?: string; continue_on_error?: boolean };
   if (browser !== undefined && refId !== undefined) throw new Error("Give browser or ref_id, not both: a ref_id already says which browser it is in.");
@@ -502,6 +510,7 @@ export function createBrowserSurface(): SurfaceDescriptor {
         text: { type: "string" },
         key: { type: "string" },
         expression: { type: "string" },
+        need: { type: "string", description: "With pause: what the user should do, such as Sign in to GitHub. They read it in a notification." },
         method: { type: "string" },
         params: { type: "object" },
         handle: { type: "string" },
@@ -610,6 +619,11 @@ export function createBrowserSurface(): SurfaceDescriptor {
       try {
         if (toolName === batchTool.name) {
           const { text, failed } = await handleBatch(args, browserTool.inputSchema, ctx.signal);
+          return { content: [{ type: "text", text }], isError: failed, errorsCleaned: true };
+        }
+        if (args.action === "pause") {
+          const { ref_id: refId, ...step } = args;
+          const { text, failed } = await handleRun({ ref_id: requireRefId(args, "pause"), steps: [step] }, browserTool.inputSchema, ctx.signal);
           return { content: [{ type: "text", text }], isError: failed, errorsCleaned: true };
         }
         const result = await handleSingleAction(args, ctx.signal);

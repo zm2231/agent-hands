@@ -81,7 +81,7 @@ export const COMMANDS: Record<string, CommandSpec> = {
     {"action": "text", "selector": "#name", "as": "who"}
   ]}
 The agent-hands browser tool saves and runs the same files, and its steps are that tool's actions.
-Actions: open, navigate, click, type, press_key, select, hover, drag, upload, scroll, wait, dialog, text, find, evaluate, screenshot, resize, script.
+Actions: open, navigate, click, type, press_key, select, hover, drag, upload, scroll, wait, pause, dialog, text, find, evaluate, screenshot, resize, script.
 Name an element with role and name, label, test_id or selector. "as" keeps a result for %{who} in later steps.
 
 --<input> <value>    a value for the workflow; --input <name>=<value> when the name is also an option here
@@ -93,6 +93,11 @@ run --from <step>    go on from this step
 run --stop           stop the run after its current step
 run                  wait for the run and show what happened since
 --run <id>           another run than the session's last
+
+For what only the user can do, such as a login or a 2FA code, use a pause step:
+  {"action":"pause","need":"Sign in to GitHub","url":"/dashboard"}
+The answer is "waiting" with a link to give the user. It opens the page in a window on this computer,
+and its login comes back here. Then "run" waits until the text, url or element appears.
 
 A script is a .mjs, .js, .ts or .py file, or one of the project's own Playwright tests:
   z-agent-browser run check.mjs -- --size 390

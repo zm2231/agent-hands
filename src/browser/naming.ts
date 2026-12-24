@@ -25,6 +25,14 @@ export function checkScreenshot({ compare, max_changed: most }: Fields): void {
   checkMost(most);
 }
 
+const PAUSE_MOST_MS = 24 * 60 * 60_000;
+
+export function checkPause(fields: Fields): void {
+  if (typeof fields.need !== "string" || !fields.need.trim()) throw new Error('pause needs need, what the user should do, such as "need":"Sign in to GitHub".');
+  if (![...WAYS, "text", "url", "expression"].some((way) => fields[way] !== undefined)) throw new Error("pause needs what shows that it is done: text, url, an element or an expression.");
+  if (fields.timeout_ms !== undefined && !(Number(fields.timeout_ms) > 0 && Number(fields.timeout_ms) <= PAUSE_MOST_MS)) throw new Error("A pause can wait up to 24 hours: timeout_ms is 1 to 86400000.");
+}
+
 export function bySelector(fields: Fields): Fields {
   const { role, name, label, test_id: testId, exact, ...rest } = fields;
   const match = exact === true ? "s" : "i";

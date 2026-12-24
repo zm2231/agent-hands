@@ -11,6 +11,8 @@ import { Runs, type Words } from "../browser/runs.js";
 import { describeDownload } from "../browser/snapshot.js";
 import { browserFields, checkStep } from "../browser/surface.js";
 import { comparedWith, earlierScreenshot } from "../browser/compare-images.js";
+import { offerWindow } from "../browser/tell-user.js";
+import { UserWindow } from "../browser/user-window.js";
 import { loadWorkflow } from "../browser/workflow-file.js";
 import type { Command, Launch } from "./args.js";
 import { withoutSecrets } from "./secrets.js";
@@ -137,7 +139,7 @@ export class Sessions {
       const run = runs.find(id);
       if (command.stop) run.stop();
       else if (command.continue || from !== undefined) run.continue({ from, until, allowSubmits });
-      answer = runs.wait(run);
+      answer = runs.wait(run, undefined, !command.continue && from === undefined);
     }
     const { id, state, ok, text } = await answer;
     const notes = this.runNotes.get(name) ?? [];
@@ -152,6 +154,12 @@ export class Sessions {
       return { name: refId.slice(0, cut), tab: refId.slice(cut + 1) };
     };
     return new Runs({
+      tellUser: async (refId, need) => {
+        const { name, tab } = at(refId);
+        const session = this.sessions.get(name);
+        if (!session) throw new Error(`Session "${name}" is closed.`);
+        return offerWindow({ offerWindow: () => UserWindow.offer(session.engine.tabs.page({ owner: session.owner, tab }), { executablePath: session.launch.executablePath }) }, refId, need);
+      },
       checkerFor: () => (step) => checkStep(step, schema, true),
       hold: async ({ refId, browser, url, ownTab }, work, signal) => {
         const { name, tab } = refId === undefined ? { name: browser!, tab: undefined } : at(refId);

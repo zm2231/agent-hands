@@ -189,6 +189,7 @@ z-agent-browser run sign-in --email a@b.c --password "$TEST_PASSWORD"
 - `until` stops after a step, given by number or its `as` name, and leaves the page open.
 - A step that fails stops the run and the answer shows the page. Fix the page or the file, then go on with `"run": "<id>", "continue": true`, or `run --continue` in the shell.
 - Mark a step that sends, buys, posts or deletes with `"submits": true`. The run pauses before it unless you pass `allow_submits`. A step that was tried once is not repeated unless you go on `from` that very step.
+- For what only you can do, such as a login or a 2FA code, a step or a single call can be `{"action":"pause","need":"Sign in to GitHub","url":"/dashboard"}`. The agent gets "waiting" at once and goes on when that text, address or element appears, for up to 1 hour unless `timeout_ms` says otherwise. In your Chrome you get a notification that opens the tab. A private browser has no window, so the agent gives you a link that opens the page in one on this computer; once you are done, its cookies and storage go back to the private browser and the window closes.
 - `cases` runs a workflow once for each set of inputs, such as `[{"width":390},{"width":1280}]`, each in its own tab, and answers with one line per case.
 - A run may take longer than one call. After 90 seconds the call answers with the run's id, and `"run": "<id>"` waits for the rest.
 - A secret input is never written to the file and shows as `%{password}` in answers.
@@ -282,6 +283,7 @@ Or in your MCP config:
 | Variable | Default | What it does |
 |---|---|---|
 | `AGENT_HANDS_SURFACES` | `desktop,browser` | Which surfaces to enable |
+| `AGENT_HANDS_NOTIFY_COMMAND` | none | A shell command run when an agent pauses for you, with what it needs as its last argument and the link to the window, if there is one, in `AGENT_HANDS_LINK` |
 | `AGENT_HANDS_KEEP_FRONT_APP` | on | macOS: when a page in your Chrome opens a tab and Chrome comes forward, put the app you were in back in front. `0` turns it off |
 | `AGENT_HANDS_BROWSER_TRANSPORT` | auto | Browser transport: auto-detect extension then TCP, `tcp` (debug port), or `extension` (required unpacked MV3 extension + native host) |
 | `CDP_HOST` | `127.0.0.1` | Chrome debug host |
