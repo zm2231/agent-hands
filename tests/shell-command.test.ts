@@ -94,6 +94,23 @@ describe.concurrent("the z-agent-browser command", { timeout: 60_000 }, () => {
     }
   });
 
+  it("compares screenshots, and never writes over the earlier one", async () => {
+    const { home, ok, run } = shell();
+    await ok("open", base);
+    await ok("screenshot", "before.png");
+    symlinkSync(join(home, "before.png"), join(home, "link.png"));
+    const earlier = readFileSync(join(home, "before.png"));
+    expect(await ok("screenshot", "now.png", "--compare", "before.png", "--max-changed", "0")).toContain("Nothing changed");
+    for (const name of ["before.png", "link.png"]) expect((await run("screenshot", name, "--compare", "before.png")).err).toContain("would write over the picture");
+    writeFileSync(join(home, "now-changes.png"), earlier);
+    expect((await run("screenshot", "now.png", "--compare", "now-changes.png")).err).toContain("would write over the picture");
+    expect(readFileSync(join(home, "before.png")).equals(earlier)).toBe(true);
+    await ok("eval", "document.body.style.background = 'rgb(240, 250, 255)'");
+    expect(await ok("screenshot", "later.png", "--compare", "before.png")).toMatch(/% changed\. Marked: .*later-changes\.png\n  \d+x\d+ at 0,0/);
+    expect((await run("screenshot", "later.png", "--compare", "before.png", "--max-changed", "5"))).toMatchObject({ code: 1, err: expect.stringContaining("more than 5%") });
+    await ok("close");
+  });
+
   it("tests a page from open to close and leaves nothing running", async () => {
     const { home, ok, run, background, chromeOf, end } = shell();
     expect(await ok("status")).toBe("○ Browser not running");

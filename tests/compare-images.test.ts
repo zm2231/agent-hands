@@ -56,7 +56,7 @@ describe("comparing screenshots", () => {
   it("holds the limit to the exact share, and refuses one that is no percentage", async () => {
     const after = image(100, 1000, { x: 0, y: 0, width: 4, height: 251 });
     const check = (most: number) => comparedWith(image(100, 1000), after, most, async () => "/marked.png");
-    await expect(check(1)).rejects.toThrow("1% of the picture changed, more than 1%");
+    await expect(check(1)).rejects.toThrow("1.004% of the picture changed, more than 1%");
     expect(await check(1.004)).toMatchObject({ changed_percent: 1, marked_file: "/marked.png" });
     await expect(check(101)).rejects.toThrow("0 to 100");
   });
@@ -64,6 +64,7 @@ describe("comparing screenshots", () => {
   it("explains a missing file, one that is not a PNG, and one that is too large", async () => {
     await expect(earlierScreenshot(join(dir, "none.png"))).rejects.toThrow("There is no screenshot to compare with");
     await expect(earlierScreenshot(saved("text.png", "hello"))).rejects.toThrow("is not a PNG image");
+    expect(() => compareImages(image(10_000, 1_000), image(1_000, 10_000))).toThrow("too large to compare");
     const huge = image(1, 1);
     huge.writeUInt32BE(100_000, 16);
     huge.writeUInt32BE(100_000, 20);

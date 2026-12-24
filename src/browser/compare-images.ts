@@ -76,8 +76,9 @@ export async function earlierScreenshot(path: string): Promise<Buffer> {
   return data;
 }
 
-function checkSize(image: Buffer, name: string): void {
-  const [width, height] = [image.readUInt32BE(16), image.readUInt32BE(20)];
+const sizeOf = (image: Buffer) => [image.readUInt32BE(16), image.readUInt32BE(20)];
+
+function checkSize(image: Buffer, name: string, [width, height] = sizeOf(image)): void {
   if (width * height > MOST_PIXELS) throw new Error(`${name} is ${width}x${height}, too large to compare. Compare one element or the part in view.`);
 }
 
@@ -92,6 +93,8 @@ export function checkMost(most: unknown): void {
 
 export function compareImages(beforeData: Buffer, afterData: Buffer): Comparison & { share: number; marked?: Buffer } {
   checkSize(afterData, "The new screenshot");
+  const [old, now] = [sizeOf(beforeData), sizeOf(afterData)];
+  checkSize(afterData, "The area of both pictures together", [Math.max(old[0], now[0]), Math.max(old[1], now[1])]);
   const [before, after] = [PNG.sync.read(beforeData), PNG.sync.read(afterData)];
   const [width, height] = [Math.max(before.width, after.width), Math.max(before.height, after.height)];
   const sizes = before.width === after.width && before.height === after.height ? {} : { before_size: `${before.width}x${before.height}`, after_size: `${after.width}x${after.height}` };
@@ -133,7 +136,7 @@ export async function comparedWith(before: Buffer, image: Buffer, most: number |
   const file = marked && await save(marked);
   if (most !== undefined && share > most) {
     const { x, y, width, height } = found.areas[0];
-    throw new Error(`${found.changed_percent}% of the picture changed, more than ${most}%. The largest of ${found.areas.length + (found.more_areas ?? 0)} changed areas is ${width}x${height} at ${x},${y}. Marked picture: ${file}`);
+    throw new Error(`${Number(share.toPrecision(6))}% of the picture changed, more than ${most}%. The largest of ${found.areas.length + (found.more_areas ?? 0)} changed areas is ${width}x${height} at ${x},${y}. Marked picture: ${file}`);
   }
   return { ...found, ...(file ? { marked_file: file } : {}) };
 }
