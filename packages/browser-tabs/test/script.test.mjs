@@ -213,6 +213,13 @@ test('work that nobody awaits is finished before the script ends', async () => {
   assert.equal(await page.inputValue('#name'), 'late');
 });
 
+test('un-awaited work through another copy of Playwright is finished too', async () => {
+  const elsewhere = createRequire(import.meta.url).resolve('playwright-core').replace(/index\.js$/, 'index.mjs');
+  const file = write('project/loose.mjs', `import { chromium } from '${elsewhere}';
+(async () => { const mine = await (await chromium.launch()).newPage(); await mine.waitForTimeout(500); console.log('late', await mine.title()); })();`);
+  assert.equal((await run(file)).output, 'late Shop');
+});
+
 test('a line that cannot be stopped at is refused before anything runs', async () => {
   const file = write('plain/lines.mjs', "console.log('ran');\nconst text = `a\nb`;\nif (text)\n  console.log(\n    'more');\nfunction plain() {\n  return 1;\n}\nplain();\n");
   for (const line of [3, 5, 6, 8, 99]) await assert.rejects(run(file, { untilLine: line }), /cannot stop at line/, String(line));
@@ -222,16 +229,23 @@ test('a line that cannot be stopped at is refused before anything runs', async (
 
 test('stopping in a later test runs only that test, in the open page', async () => {
   const file = write('project/cjs/two.spec.cjs', `const { test } = require('@playwright/test');
-test('one', async ({ page }) => { await page.goto('${base}'); await page.getByLabel('Name').fill('first'); });
-test('two', async ({ page }) => {
+const check = test;
+check('one', async ({ page }) => { await page.goto('${base}'); await page.getByLabel('Name').fill('first'); });
+check('two', async ({ page }) => {
   await page.goto('${base}');
   await page.getByLabel('Name').fill('second');
   await page.getByRole('button', { name: 'Greet' }).click();
 });`);
-  const ran = await run(file, { untilLine: 6 });
+  const ran = await run(file, { untilLine: 7 });
+  assert.doesNotMatch(ran.output, /one/);
   assert.equal(ran.ended, 'stopped', ran.output);
   assert.equal(await page.getByLabel('Name').inputValue(), 'second');
   assert.equal(await out(), '');
+});
+
+test('a script with an enum is still checked before it runs', async () => {
+  const file = write('enum.spec.ts', "import { test } from '@playwright/test';\nenum Size { S }\n/*\n nothing\n*/\ntest('a', async () => { console.log(Size.S); });\n");
+  await assert.rejects(run(file, { untilLine: 4 }), /inside a comment/);
 });
 
 test('output over the limit says that some was dropped', async () => {

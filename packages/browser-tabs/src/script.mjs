@@ -1,17 +1,19 @@
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
+import os from 'node:os';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { relay } from './relay.mjs';
-import { testAt, whyNot } from './script-line.mjs';
+import { whyNot } from './script-line.mjs';
 
 const NODE = fileURLToPath(new URL('script-node.mjs', import.meta.url));
 const PYTHON = fileURLToPath(new URL('script-python.py', import.meta.url));
 const TEST = /\.(spec|test)\.[cm]?[jt]sx?$/;
 const KEPT_CHARS = 1 << 20;
 const END_MS = 3000;
+const LIST_MS = 60_000;
 const bound = new WeakMap();
 
 const refused = message => Object.assign(new Error(message), { code: 'invalid' });
@@ -24,7 +26,30 @@ function upFrom(file, names) {
   }
 }
 
-function commandFor({ file, args, cwd, env, line, joinable }) {
+async function testAt({ cli, named, file, line, args, cwd, env }) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'script-tests-'));
+  const list = path.join(dir, 'tests.json');
+  try {
+    const said = await new Promise(resolve => {
+      execFile(process.execPath, [cli, 'test', named, '--list', '--reporter=json', ...args], { cwd, env: { ...env, PLAYWRIGHT_JSON_OUTPUT_NAME: list }, timeout: LIST_MS, maxBuffer: KEPT_CHARS * 16 }, (_, out, err) => resolve(out + err));
+    });
+    if (!fs.existsSync(list)) throw refused(`Playwright could not list the tests in ${path.basename(file)}: ${said.trim().slice(-2000)}`);
+    const { suites = [], errors = [], config } = JSON.parse(fs.readFileSync(list, 'utf8'));
+    const lines = [];
+    const collect = suite => {
+      for (const one of suite.specs ?? []) if (path.resolve(config.rootDir, one.file) === file) lines.push(one.line);
+      for (const one of suite.suites ?? []) collect(one);
+    };
+    suites.forEach(collect);
+    if (lines.length === 0) throw refused(`Playwright found no test in ${path.basename(file)}: ${errors.map(({ message }) => message).join(' ').slice(0, 2000)}`);
+    const above = lines.filter(one => one <= line);
+    return above.length > 0 ? Math.max(...above) : Math.min(...lines);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+async function commandFor({ file, args, cwd, env, line, joinable }) {
   if (file.endsWith('.py')) {
     if (!joinable) throw refused("in the user's Chrome a script is JavaScript; Python scripts run in a private browser");
     const python = upFrom(file, ['.venv/bin/python', 'venv/bin/python']) ?? (env.VIRTUAL_ENV ? path.join(env.VIRTUAL_ENV, 'bin/python') : 'python3');
@@ -40,10 +65,11 @@ function commandFor({ file, args, cwd, env, line, joinable }) {
     throw refused(`@playwright/test is not installed for ${file}`);
   }
   const config = upFrom(file, ['ts', 'js', 'mjs', 'cjs', 'mts', 'cts'].map(kind => `playwright.config.${kind}`));
-  const at = line && testAt(line, fs.readFileSync(file, 'utf8'));
   const named = file.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const folder = config ? path.dirname(config) : path.dirname(file);
+  const at = line && await testAt({ cli, named: `${named}$`, file, line, args, cwd: folder, env });
   return {
-    command: process.execPath, test: true, cwd: config ? path.dirname(config) : path.dirname(file),
+    command: process.execPath, test: true, cwd: folder,
     argv: [cli, 'test', `${named}$${at ? `:${at}` : ''}`, '--workers=1', '--retries=0', '--reporter=line', '--timeout=0', ...args],
   };
 }
@@ -69,9 +95,9 @@ async function shared(browser) {
 export async function runScript({ page, address, file: named, args = [], untilLine, timeoutMs, signal, cwd = process.cwd(), env: base = process.env }) {
   if (!fs.existsSync(named)) throw refused(`there is no script at ${named}`);
   const file = fs.realpathSync(named);
-  const { command, argv, test = false, cwd: folder } = commandFor({ file, args, cwd, env: base, line: untilLine, joinable: Boolean(address) });
   const problem = untilLine && !file.endsWith('.py') && whyNot(untilLine, fs.readFileSync(file, 'utf8'));
   if (problem) throw refused(`${path.basename(file)} cannot stop at line ${untilLine}: ${problem}. Nothing was run`);
+  const { command, argv, test = false, cwd: folder } = await commandFor({ file, args, cwd, env: base, line: untilLine, joinable: Boolean(address) });
   const cdp = await page.context().newCDPSession(page);
   const { targetInfo } = await cdp.send('Target.getTargetInfo');
   await cdp.detach();

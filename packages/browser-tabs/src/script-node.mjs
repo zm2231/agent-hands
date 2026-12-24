@@ -24,12 +24,20 @@ const found = PLAYWRIGHTS.flatMap(name => {
 const mine = relay && found[0] ? found[0] : own('playwright-core');
 const launchers = new Set();
 const sessions = new Map();
+const joined = [];
+let joining = 0;
 
 // Each copy of Playwright that the script loads joins on its own, since one copy's
 // expect does not know another copy's page.
 const opened = async (chromium = mine.chromium) => {
   const known = await sessions.get(chromium);
-  if (!known?.browser.isConnected()) sessions.set(chromium, join(chromium));
+  if (!known?.browser.isConnected()) {
+    joining++;
+    sessions.set(chromium, join(chromium).then(one => {
+      joined.push(one);
+      return one;
+    }).finally(() => { joining--; }));
+  }
   return sessions.get(chromium);
 };
 
@@ -190,8 +198,8 @@ if (!test) {
     if (value !== undefined) console.log(typeof value === 'string' ? value : JSON.stringify(value));
   }
   // An async main nobody awaits is still running here, and only its calls show it.
-  const calls = page._connection?._callbacks;
-  const busy = () => calls?.size > 0 || waiting() || process.getActiveResourcesInfo().some(kind => /^(Immediate|FSReq|Process|TCPConnect|HTTP)/.test(kind));
-  for (let quiet = 0; quiet < 3 && browser.isConnected(); quiet = busy() ? 0 : quiet + 1) await new Promise(resolve => setTimeout(resolve, 20));
-  for (const joined of sessions.values()) await (await joined).browser.close();
+  const connected = () => joining > 0 || joined.some(one => one.browser.isConnected());
+  const busy = () => joining > 0 || joined.some(one => one.page._connection?._callbacks?.size > 0) || waiting() || process.getActiveResourcesInfo().some(kind => /^(Immediate|FSReq|Process|TCPConnect|HTTP)/.test(kind));
+  for (let quiet = 0; quiet < 3 && connected(); quiet = busy() ? 0 : quiet + 1) await new Promise(resolve => setTimeout(resolve, 20));
+  for (const one of joined) await one.browser.close();
 }
