@@ -70,6 +70,7 @@ describe.concurrent("the z-agent-browser command", { timeout: 60_000 }, () => {
     away = at(other);
     shop = await serve("shop", (url, response, request) => {
       if (url === "/api") return void response.end(JSON.stringify({ cookie: request.headers.cookie }));
+      if (url === "/report") return void response.writeHead(200, { "content-disposition": 'attachment; filename="report.csv"' }).end("a,b");
       if (url === "/broken") return void response.writeHead(500).end("no");
       if (url === "/form") {
         response.writeHead(200, { "content-type": "text/html", "set-cookie": "sid=42" });
@@ -263,6 +264,19 @@ await browser.close();
     expect(await ok("network", "get", id, "--secrets")).toContain("Bearer hush");
     expect(JSON.stringify(await run("network", "get", "r999"))).toContain("no request r999");
     await end();
+  });
+
+  it("says where a downloaded file is, and lists it later", async () => {
+    const { ok, run, end } = shell();
+    await ok("open", base);
+    await ok("eval", `document.body.innerHTML = '<a href="/report">Get it</a>'`);
+    const { out, err } = await run("click", "text=Get it");
+    const file = /report\.csv \(3 bytes\) is in (\S+)/.exec(out + err)?.[1];
+    expect(readFileSync(file!, "utf8")).toBe("a,b");
+    expect(await ok("downloads")).toContain(file);
+    expect(JSON.stringify(await run("downloads", "d0"))).toContain("no download d0");
+    await end();
+    expect(existsSync(file!)).toBe(false);
   });
 
   it("sends --headers to that site only, through redirects, new tabs and routes", async () => {
