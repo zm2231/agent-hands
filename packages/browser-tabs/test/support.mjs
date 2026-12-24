@@ -19,10 +19,10 @@ class TestBrowser {
   }
 }
 
-export function startHost(t) {
+export function startHost(t, options) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'browser-tabs-'));
   const browser = new TestBrowser();
-  const tabs = new Tabs({ browser, output: new Output(path.join(dir, 'out')) });
+  const tabs = new Tabs({ browser, output: new Output(path.join(dir, 'out')), ...options });
   browser.disconnected = () => tabs.forget();
   t.after(async () => {
     await browser.browser?.close();
@@ -68,9 +68,9 @@ async function serve(t, pages) {
   return `http://127.0.0.1:${server.address().port}`;
 }
 
-export async function open(t, pages) {
+export async function open(t, pages, options) {
   const url = await serve(t, pages);
-  const host = startHost(t);
+  const host = startHost(t, options);
   const { tab } = await host.tabs.open({ owner, url: `${url}/` });
   return {
     url,

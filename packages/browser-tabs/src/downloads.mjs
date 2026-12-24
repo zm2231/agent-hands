@@ -13,7 +13,7 @@ function fileName(suggested) {
 }
 
 export class Downloads {
-  constructor(page, dir) {
+  constructor(page, dir, limits) {
     this.entries = [];
     this.count = 0;
     const started = download => {
@@ -21,7 +21,7 @@ export class Downloads {
       if (!folder) return;
       const entry = { id: `d${randomBytes(4).toString('hex')}`, name: fileName(download.suggestedFilename()), url: download.url(), state: 'running' };
       this.add(entry);
-      entry.finished = this.save(entry, download, folder);
+      entry.finished = this.keep(entry, download, folder, limits());
     };
     page.on('download', started);
     this.stop = () => page.off('download', started);
@@ -47,6 +47,12 @@ export class Downloads {
     this.entries.push(entry);
     this.count++;
     if (this.entries.length > KEPT) this.entries.shift();
+  }
+
+  async keep(entry, download, dir, limits) {
+    if (limits === false) Object.assign(entry, { state: 'failed', limit: 'off', error: 'downloads are turned off here' });
+    else if (limits) await limits.save(entry, download);
+    else await this.save(entry, download, dir);
   }
 
   async save(entry, download, dir) {
