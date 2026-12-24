@@ -13,6 +13,7 @@ const URL_BYTES = 2 << 10;
 const TITLE_BYTES = 512;
 const MESSAGE_BYTES = 1 << 10;
 const ACTION_TIMEOUT_MS = 10_000;
+const FILM_CLICK_MS = 2_000;
 const REDRAW_MS = 300;
 const NAVIGATE_TIMEOUT_MS = 30_000;
 const MAX_WAIT_MS = 30_000;
@@ -1131,16 +1132,15 @@ export class Tabs {
     frames.push({ at: 0, image: first });
     const begun = Date.now();
     let refused;
-    const clicked = this.root(tab, params) ? this.perform(tab, { ...params, kind: 'click' }).catch(error => { refused = error; }) : undefined;
+    const clicked = this.root(tab, params) ? this.perform(tab, { ...params, kind: 'click' }, FILM_CLICK_MS).catch(error => { refused = error; }) : undefined;
     for (let index = 1; index < count && !refused && !film.over; index++) {
       await new Promise(resolve => setTimeout(resolve, begun + ms * index / (count - 1) - Date.now()));
       if (film.over || refused) break;
-      const image = await picture().catch(() => null);
+      const image = await picture().catch(error => { if (error.code === 'timeout') throw error; });
       if (image && !film.over) frames.push({ at: Date.now() - begun, image });
     }
     await clicked;
     if (refused) throw refused;
-    if (frames.length === 1) throw failure('action_failed', 'the page could not be pictured after the first moment; take a screenshot to see it now');
   }
 
   // On Linux, Chrome can leave a screenshot of a tab that is not in front waiting for a frame it never draws.
@@ -1196,9 +1196,8 @@ export class Tabs {
     }
   }
 
-  async perform(tab, params) {
+  async perform(tab, params, timeout = ACTION_TIMEOUT_MS) {
     const { kind, target, text, key, values, files, x, y } = params;
-    const timeout = ACTION_TIMEOUT_MS;
     const named = this.root(tab, params);
     const element = () => named ?? this.locate(tab);
     const at = Number.isFinite(x) && Number.isFinite(y);
