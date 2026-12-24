@@ -9,7 +9,7 @@ function inspect(target?: Element): Layout {
   const MOST = 40;
   const SLACK = 1;
   const TINY = 4;
-  const STYLES = ["display", "position", "z-index", "color", "background-color", "font-family", "font-size", "font-weight", "line-height", "text-align", "margin", "padding", "border", "border-radius", "opacity", "overflow", "transform"];
+  const STYLES = ["display", "position", "z-index", "color", "background-color", "font-family", "font-size", "font-weight", "line-height", "text-align", "margin", "padding", "border", "border-radius", "opacity", "overflow", "transform", "pointer-events"];
   const CLICKABLE = "a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=checkbox],[role=tab],[role=menuitem],[role=switch],[onclick]";
   const root = document.documentElement;
   const parentOf = (element: Element): Element | null => element.assignedSlot ?? element.parentElement ?? (element.getRootNode() as ShadowRoot).host ?? null;
@@ -35,7 +35,9 @@ function inspect(target?: Element): Layout {
   const nameOf = (element: Element) => `${element.tagName.toLowerCase()}${words(element) ? ` "${words(element)}"` : ""}`;
   const selectorOf = (element: Element): string => {
     const parts: string[] = [];
+    let host: Element | null = null;
     for (let at: Element | null = element; at && at !== root; at = at.parentElement) {
+      host = (at.getRootNode() as ShadowRoot).host ?? null;
       const tag = at.tagName.toLowerCase();
       if (at.id && (at.getRootNode() as Document).querySelectorAll(`#${CSS.escape(at.id)}`).length === 1) {
         parts.unshift(`#${CSS.escape(at.id)}`);
@@ -44,7 +46,7 @@ function inspect(target?: Element): Layout {
       const same = at.parentElement ? [...at.parentElement.children].filter((other) => other.tagName === at!.tagName) : [];
       parts.unshift(same.length > 1 ? `${tag}:nth-of-type(${same.indexOf(at) + 1})` : tag);
     }
-    return parts.join(" > ");
+    return `${host ? `${selectorOf(host)} ` : ""}${parts.join(" > ")}`;
   };
   const boxOf = (element: Element) => {
     const { x, y, width, height } = element.getBoundingClientRect();
@@ -53,37 +55,69 @@ function inspect(target?: Element): Layout {
   const problems: Problem[] = [];
   const report = (problem: string, element: Element, detail?: string) => problems.push({ problem, element: nameOf(element), selector: selectorOf(element), box: boxOf(element), ...(detail ? { detail } : {}) });
   const shortened: string[] = [];
-  const textBox = (element: Element) => {
-    const boxes: DOMRect[] = [];
-    for (const node of element.childNodes) {
-      if (node.nodeType !== Node.TEXT_NODE || node.textContent!.trim() === "") continue;
-      let holder: Element | null = (node as Text).assignedSlot;
-      while (holder && getComputedStyle(holder).display === "contents") holder = parentOf(holder);
-      if (holder && (!shown(holder) || holder.clientWidth <= TINY || holder.clientHeight <= TINY)) continue;
-      const range = document.createRange();
-      range.selectNodeContents(node);
-      boxes.push(...[...range.getClientRects()].filter(({ width, height }) => width > 0 && height > 0));
+  const cuts = (value: string) => value === "hidden" || value === "clip";
+  const clippers = (element: Element) => {
+    const found: Array<{ box: DOMRect; style: CSSStyleDeclaration; element: Element; x: boolean; y: boolean }> = [];
+    let [x, y] = [true, true];
+    let position = getComputedStyle(element).position;
+    for (let at = parentOf(element); at && at !== document.body && at !== root && position !== "fixed"; at = parentOf(at)) {
+      const style = getComputedStyle(at);
+      if (style.display === "contents" || position === "absolute" && style.position === "static" && style.transform === "none") continue;
+      position = style.position;
+      if (x && cuts(style.overflowX) || y && cuts(style.overflowY)) found.push({ box: at.getBoundingClientRect(), style, element: at, x: x && cuts(style.overflowX), y: y && cuts(style.overflowY) });
+      x &&= !["auto", "scroll"].includes(style.overflowX);
+      y &&= !["auto", "scroll"].includes(style.overflowY);
     }
-    return boxes.length === 0 ? undefined : { left: Math.min(...boxes.map((box) => box.left)), right: Math.max(...boxes.map((box) => box.right)), bottom: Math.max(...boxes.map((box) => box.bottom)), line: Math.min(...boxes.map((box) => box.height)) };
+    return found;
+  };
+  const texts = (elements: Element[]) => {
+    const found = new Map<Element, DOMRect[]>();
+    for (const element of elements) {
+      for (const node of element.childNodes) {
+        if (node.nodeType !== Node.TEXT_NODE || node.textContent!.trim() === "") continue;
+        let holder: Element | null = (node as Text).assignedSlot ?? element;
+        while (holder && ["inline", "contents"].includes(getComputedStyle(holder).display)) holder = parentOf(holder);
+        if (!holder || !shown(holder) || holder.clientWidth <= TINY || holder.clientHeight <= TINY) continue;
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        const boxes = found.get(holder) ?? [];
+        for (const box of range.getClientRects()) if (box.width > 0 && box.height > 0) boxes.push(box);
+        if (boxes.length > 0) found.set(holder, boxes);
+      }
+    }
+    return found;
+  };
+  const isSlide = (element: Element, clipper: Element) => {
+    for (let at: Element | null = element; at && at !== clipper; at = parentOf(at)) {
+      const { tagName, className } = at;
+      if ([...at.parentElement?.children ?? []].some((other) => other !== at && other.tagName === tagName && other.className === className)) return true;
+    }
+    return false;
   };
 
-  const checkText = (element: Element) => {
-    if (element.clientWidth <= TINY || element.clientHeight <= TINY) return;
-    const text = textBox(element);
-    if (!text) return;
+  const checkText = (element: Element, lines: DOMRect[]) => {
+    let [left, right, top, bottom, line] = [Infinity, -Infinity, Infinity, -Infinity, Infinity];
+    for (const box of lines) [left, right, top, bottom, line] = [Math.min(left, box.left), Math.max(right, box.right), Math.min(top, box.top), Math.max(bottom, box.bottom), Math.min(line, box.height)];
+    const past = (box: DOMRect) => {
+      const wide = Math.round(Math.max(right - box.right, box.left - left));
+      const tall = Math.round(bottom - box.bottom);
+      return { wide, tall, tooWide: wide > SLACK, tooTall: tall > line / 3 };
+    };
     const style = getComputedStyle(element);
-    const box = element.getBoundingClientRect();
-    const wide = Math.round(Math.max(text.right - box.right, box.left - text.left));
-    const tall = Math.round(text.bottom - box.bottom);
-    const cuts = (value: string) => value === "hidden" || value === "clip";
-    const [tooWide, tooTall] = [wide > SLACK, tall > text.line / 3];
-    if (tooWide && cuts(style.overflowX) || tooTall && cuts(style.overflowY)) {
-      const meant = tooWide ? style.textOverflow === "ellipsis" : style.getPropertyValue("-webkit-line-clamp") !== "none";
+    const own = { box: element.getBoundingClientRect(), style, element, x: cuts(style.overflowX), y: cuts(style.overflowY) };
+    for (const clipper of [own, ...clippers(element)]) {
+      const { box } = clipper;
+      if (box.width <= TINY || box.height <= TINY || left >= box.right - SLACK || right <= box.left + SLACK || top >= box.bottom - SLACK || bottom <= box.top + SLACK) return;
+      const { wide, tall, tooWide, tooTall } = past(box);
+      const across = clipper.x && tooWide && (clipper === own || !isSlide(element, clipper.element));
+      if (!across && !(clipper.y && tooTall)) continue;
+      const meant = across ? clipper === own && clipper.style.textOverflow === "ellipsis" : clipper.style.getPropertyValue("-webkit-line-clamp") !== "none";
       if (meant) shortened.push(selectorOf(element));
-      else report("text is cut off", element, tooWide ? `${wide}px of its width is hidden` : `${tall}px of its height is hidden`);
-    } else if (tooWide && style.overflowX === "visible" || tooTall && style.overflowY === "visible") {
-      report("text runs out of its box", element, tooWide ? `${wide}px too wide` : `${tall}px too tall`);
+      else report("text is cut off", element, `${across ? `${wide}px of its width` : `${tall}px of its height`} is hidden${clipper === own ? "" : ` by ${selectorOf(clipper.element)}`}`);
+      return;
     }
+    const { wide, tall, tooTall } = past(own.box);
+    if (wide > line / 4 && style.overflowX === "visible" || tooTall && style.overflowY === "visible") report("text runs out of its box", element, wide > line / 4 ? `${wide}px too wide` : `${tall}px too tall`);
   };
 
   const hitAt = (x: number, y: number): Element | null => {
@@ -95,14 +129,33 @@ function inspect(target?: Element): Layout {
     }
     return hit;
   };
-  const coverOf = (element: Element): Element | null => {
-    const { left, top, right, bottom } = element.getBoundingClientRect();
-    const [x, y] = [(Math.max(left, 0) + Math.min(right, innerWidth)) / 2, (Math.max(top, 0) + Math.min(bottom, innerHeight)) / 2];
-    const hit = hitAt(x, y);
-    if (!hit || within(hit, element) || within(element, hit)) return null;
-    const label = hit.closest("label");
-    return label && label.control === element ? null : hit;
+  const clipped = (element: Element) => {
+    for (let at: Element | null = element; at; at = parentOf(at)) if (getComputedStyle(at).clipPath !== "none") return true;
+    return false;
   };
+  const coverOf = (element: Element): Element | null => {
+    let { left, top, right, bottom } = [...element.getClientRects()].reduce((most, box) => box.width * box.height > most.width * most.height ? box : most);
+    for (const { box, x, y } of clippers(element)) {
+      if (x) [left, right] = [Math.max(left, box.left), Math.min(right, box.right)];
+      if (y) [top, bottom] = [Math.max(top, box.top), Math.min(bottom, box.bottom)];
+    }
+    [left, top, right, bottom] = [Math.max(left, 0), Math.max(top, 0), Math.min(right, innerWidth), Math.min(bottom, innerHeight)];
+    if (right - left <= SLACK || bottom - top <= SLACK) return null;
+    const over = (across: number, down: number) => {
+      const hit = hitAt(left + (right - left) * across, top + (bottom - top) * down);
+      return !hit || within(hit, element) || (hit.closest("label") as HTMLLabelElement | null)?.control === element ? null : hit;
+    };
+    const middle = over(0.5, 0.5);
+    if (middle && within(element, middle)) return clipped(element) ? null : middle;
+    if (middle) return middle;
+    const hides = (hit: Element) => {
+      const box = hit.getBoundingClientRect();
+      const [width, height] = [Math.min(right, box.right) - Math.max(left, box.left), Math.min(bottom, box.bottom) - Math.max(top, box.top)];
+      return width > 0 && height > 0 && width * height > (right - left) * (bottom - top) * 0.4;
+    };
+    return [over(0.25, 0.25), over(0.75, 0.25), over(0.25, 0.75), over(0.75, 0.75)].find((hit) => hit !== null && !within(element, hit) && hides(hit)) ?? null;
+  };
+  const centre = (element: Element) => element.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
   const bring = (element: Element) => {
     const { left, top, right, bottom } = element.getBoundingClientRect();
     let seen = left >= 0 && top >= 0 && right <= innerWidth && bottom <= innerHeight;
@@ -111,29 +164,56 @@ function inspect(target?: Element): Layout {
       const box = at.getBoundingClientRect();
       seen = getComputedStyle(at).overflow === "visible" || left >= box.left && top >= box.top && right <= box.right && bottom <= box.bottom;
     }
-    if (!seen) element.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+    if (!seen) centre(element);
+  };
+  const settledCover = (element: Element) => {
+    bring(element);
+    if (!coverOf(element)) return null;
+    centre(element);
+    return coverOf(element);
+  };
+
+  const start = [scrollX, scrollY];
+  const moved = new Map<Element, [number, number]>();
+  const remember = (element: Element) => {
+    for (let at = parentOf(element); at; at = parentOf(at)) if (!moved.has(at) && (at.scrollWidth > at.clientWidth || at.scrollHeight > at.clientHeight)) moved.set(at, [at.scrollLeft, at.scrollTop]);
+  };
+  const putBack = () => {
+    for (const [element, [left, top]] of moved) element.scrollTo({ left, top, behavior: "instant" });
+    scrollTo({ left: start[0], top: start[1], behavior: "instant" });
   };
 
   const page = { width: root.scrollWidth, height: root.scrollHeight, view: `${innerWidth}x${innerHeight}` };
   if (target) {
-    bring(target);
-    const box = target.getBoundingClientRect();
+    const at = target.getBoundingClientRect();
     const style = getComputedStyle(target);
-    if (!shown(target)) problems.push({ problem: "not visible", detail: box.width <= 1 || box.height <= 1 ? "it has no size" : "hidden by its styles or an ancestor's" });
+    const about = { element: nameOf(target), box: boxOf(target), in_view: at.bottom > 0 && at.right > 0 && at.top < innerHeight && at.left < innerWidth, styles: Object.fromEntries(STYLES.map((name) => [name, style.getPropertyValue(name)])), page };
+    if (!shown(target)) problems.push({ problem: "not visible", detail: at.width <= 1 || at.height <= 1 ? "it has no size" : "hidden by its styles or an ancestor's" });
     else {
-      checkText(target);
-      const cover = coverOf(target);
-      if (cover) problems.push({ problem: "covered", detail: `by ${nameOf(cover)}, ${selectorOf(cover)}` });
-      if (box.right > root.clientWidth + SLACK || box.left < -SLACK) problems.push({ problem: "wider than the view", detail: `it spans ${Math.round(box.left)} to ${Math.round(box.right)} of ${root.clientWidth}px` });
+      remember(target);
+      try {
+        bring(target);
+        for (const [element, lines] of texts([target, ...target.querySelectorAll("*")].filter(shown))) checkText(element, lines);
+        const cover = style.pointerEvents === "none" ? null : settledCover(target);
+        if (cover) problems.push({ problem: "covered", detail: `by ${nameOf(cover)}, ${selectorOf(cover)}` });
+        const box = target.getBoundingClientRect();
+        if (box.right > root.clientWidth + SLACK || box.left < -SLACK) problems.push({ problem: "wider than the view", detail: `it spans ${Math.round(box.left)} to ${Math.round(box.right)} of ${root.clientWidth}px` });
+      } finally {
+        putBack();
+      }
     }
-    const inView = box.bottom > 0 && box.right > 0 && box.top < innerHeight && box.left < innerWidth;
-    return { element: nameOf(target), box: boxOf(target), in_view: inView, styles: Object.fromEntries(STYLES.map((name) => [name, style.getPropertyValue(name)])), page, problems, ...(shortened.length ? { shortened } : {}) };
+    return { ...about, problems, ...(shortened.length ? { shortened } : {}) };
   }
 
   collect(document);
   const visible = all.filter((element) => !["SCRIPT", "STYLE", "HEAD", "BR"].includes(element.tagName) && shown(element));
   if (root.scrollWidth > root.clientWidth + SLACK && getComputedStyle(root).overflowX !== "hidden") {
-    const past = (element: Element | null) => element !== null && element !== root && element !== document.body && element.getBoundingClientRect().right + scrollX > root.clientWidth + SLACK;
+    const leftward = getComputedStyle(root).direction === "rtl" || getComputedStyle(document.body).direction === "rtl";
+    const past = (element: Element | null) => {
+      if (element === null || element === root || element === document.body) return false;
+      const { left, right } = element.getBoundingClientRect();
+      return leftward ? left + scrollX < -SLACK : right + scrollX > root.clientWidth + SLACK;
+    };
     const contained = (element: Element) => {
       for (let at = parentOf(element); at && at !== document.body && at !== root; at = parentOf(at)) if (getComputedStyle(at).overflowX !== "visible") return true;
       return false;
@@ -143,19 +223,23 @@ function inspect(target?: Element): Layout {
     if (causes.length === 0) problems.push({ problem: "the page scrolls sideways", detail: by });
     for (const element of causes) report("makes the page scroll sideways", element, by);
   }
-  visible.forEach(checkText);
+  for (const [element, lines] of texts(visible)) checkText(element, lines);
 
-  const start = [scrollX, scrollY];
-  const moved = new Map<Element, [number, number]>();
+  const modal = visible.filter((element) => element.matches("dialog:modal, [aria-modal=true]")).at(-1);
   const covered = new Map<Element, Element[]>();
-  for (const element of visible.filter((one) => one.matches(CLICKABLE) && getComputedStyle(one).pointerEvents !== "none")) {
-    for (let at = parentOf(element); at; at = parentOf(at)) if (!moved.has(at) && (at.scrollWidth > at.clientWidth || at.scrollHeight > at.clientHeight)) moved.set(at, [at.scrollLeft, at.scrollTop]);
-    bring(element);
-    const cover = coverOf(element);
-    if (cover) covered.set(cover, [...covered.get(cover) ?? [], element]);
+  try {
+    for (const element of visible) {
+      if (!element.matches(CLICKABLE) || element.closest("[inert]") || getComputedStyle(element).pointerEvents === "none" || modal && !within(element, modal)) continue;
+      remember(element);
+      const cover = settledCover(element);
+      if (!cover) continue;
+      const under = covered.get(cover);
+      if (under) under.push(element);
+      else covered.set(cover, [element]);
+    }
+  } finally {
+    putBack();
   }
-  for (const [element, [left, top]] of moved) element.scrollTo({ left, top, behavior: "instant" });
-  scrollTo({ left: start[0], top: start[1], behavior: "instant" });
   for (const [cover, under] of covered) report("covered, so it cannot be clicked", under[0], `by ${nameOf(cover)}, ${selectorOf(cover)}${under.length > 1 ? `, as are ${under.length - 1} more` : ""}`);
 
   const frames = all.filter((element) => element.tagName === "IFRAME" && shown(element)).length;

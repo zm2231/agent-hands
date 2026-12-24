@@ -27,7 +27,7 @@ export function print(command: Command, data: Data, session: string): string {
       ...(data.areas ?? []).map((area: Data) => `  ${area.width}x${area.height} at ${area.x},${area.y}`),
       ...(data.more_areas ? [`  and ${data.more_areas} smaller areas`] : []),
     ].join("\n");
-    case "layout": return data.done ? "✓ Done" : [
+    case "layout": return [
       ...(data.element ? [`${data.element}, ${data.box}`, ...Object.entries(data.styles).map(([name, value]) => `  ${name}: ${value}`)] : []),
       ...(data.problems.length === 0 ? ["✓ No layout problems"] : data.problems.map(({ problem, element, selector, box, detail }: Data) => `✗ ${problem}${element ? `: ${element}, ${box}\n  ${selector}` : ""}${detail ? `\n  ${detail}` : ""}`)),
       ...(data.shortened ? [`Shortened with … on purpose: ${data.shortened.join(", ")}`] : []),

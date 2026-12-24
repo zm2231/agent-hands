@@ -570,7 +570,8 @@ export class Sessions {
       }
       case "layout": {
         const { result } = await tabs.evaluate({ ...at, ...target, limit: LIMIT, expression: layoutScript, json: true });
-        return result === undefined ? { done: true } : { ...checkedLayout(JSON.parse(result), command.strict === true) };
+        if (result === undefined) throw new Error("A dialog is open, so the layout cannot be read. Answer it with: dialog accept, or dialog dismiss");
+        return { ...checkedLayout(JSON.parse(result), command.strict === true) };
       }
       case "screenshot": {
         const path = typeof command.path === "string" ? command.path : join(tmpdir(), `z-agent-browser-${session.name}-${Date.now()}.png`);
