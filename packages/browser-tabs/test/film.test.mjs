@@ -58,6 +58,11 @@ test('a film waits until its element can be clicked, survives a page change, rep
   await new Promise(resolve => setTimeout(resolve, 1000));
   assert.equal(await page.evaluate(() => window.clicks ?? 0), 0);
 
+  let taken = 0;
+  const session = { send: async method => { taken += method === 'Page.captureScreenshot'; return { result: { value: { width: 100, height: 100, ratio: 1 } } }; } };
+  await assert.rejects(tabs.filmed(tabs.tab(at), session, {}, { ms: 100, count: 2, frames: [], over: true }), /film is over/);
+  assert.equal(taken, 0);
+
   let ended = false;
   tabs.tab(at).picturing = new Promise(resolve => setTimeout(resolve, 400)).then(() => { ended = true; tabs.tab(at).picturing = null; });
   assert.equal((await tabs.use(at, async own => { await own.screenshot(); return ended; })).value, true);

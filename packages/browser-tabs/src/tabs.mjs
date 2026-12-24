@@ -1125,6 +1125,7 @@ export class Tabs {
     const { width, height, ratio } = result.value;
     const scale = Math.min(FRAME.width / width, FRAME.height / height, 1) / ratio;
     const capture = async () => {
+      if (film.over) throw failure('timeout', 'the film is over');
       const { result: scroll } = await session.send('Runtime.evaluate', { expression: '({ x: scrollX, y: scrollY })', returnByValue: true });
       return Buffer.from((await session.send('Page.captureScreenshot', { format: 'png', clip: { ...scroll.value, width, height, scale } })).data, 'base64');
     };
