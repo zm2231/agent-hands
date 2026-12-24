@@ -1,6 +1,7 @@
 import { comparedWith, earlierScreenshot } from "./compare-images.js";
 import { filmStrip } from "./film.js";
-import { checkedLayout, layoutScript } from "./layout.js";
+import { checked, layoutScript, type Layout } from "./layout.js";
+import { accessibilityScript, speedScript, type Accessibility, type Speed } from "./page-checks.js";
 import { bySelector, describeElement } from "./naming.js";
 import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
@@ -277,7 +278,12 @@ export class PageActions {
       case "layout": {
         const { result, ...state } = await this.tabs.evaluate({ ...at, ...part, limit: WHOLE_RESULT_BYTES, expression: layoutScript, json: true });
         if (result === undefined) throw blockedBy(state, "the layout cannot be read");
-        return { ref_id: refId, ...checkedLayout(JSON.parse(result), fields.strict === true) };
+        return { ref_id: refId, ...checked("layout", JSON.parse(result) as Layout, fields.strict === true) };
+      }
+      case "accessibility": case "speed": {
+        const { result, ...state } = await this.tabs.evaluate({ ...at, ...part, limit: WHOLE_RESULT_BYTES, expression: action === "speed" ? speedScript : accessibilityScript(), json: true });
+        if (result === undefined) throw blockedBy(state, "the page cannot be checked");
+        return { ref_id: refId, ...checked(action, JSON.parse(result) as Accessibility | Speed, fields.strict === true) };
       }
       case "script": {
         const file = String(fields.file);
