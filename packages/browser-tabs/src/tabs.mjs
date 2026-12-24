@@ -275,8 +275,9 @@ export class Tabs {
   }
 
   release(params) {
-    this.drop(this.tab(params));
-    this.tab(params).requests.stop();
+    const tab = this.tab(params);
+    this.drop(tab);
+    tab.requests.stop();
   }
 
   adopt(owner, page, attaching) {
