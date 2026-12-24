@@ -124,7 +124,7 @@ describe("in the user's Chrome", { timeout: 30_000 }, () => {
     expect(text).toContain("Ready");
   });
 
-  const timedOutOpen = "result: 0 of 2 steps done; out of time during step 1 (open), so no tab was kept; 1 not run";
+  const timedOutOpen = "result: 0 of 2 steps done; out of time during step 1 (open), so its tab closes if it still opens; 1 not run";
 
   it("creates no tab once time has run out", async () => {
     await closeBrowserConnection();
@@ -176,6 +176,37 @@ describe("in the user's Chrome", { timeout: 30_000 }, () => {
     expect(text).toContain("result: 1 of 3 steps done; failed: step 2 (evaluate); 1 not run\n");
     await ensureUserChrome(connect);
     expect((await direct({ ref_id: ref, steps: [evaluate("window.order.join()")] })).text).toContain('"zero"');
+  });
+
+  it("does not act on a tab that was let go while it was still being claimed", async () => {
+    await single({ action: "stop", ref_id: ref });
+    const release = holding("attach");
+    const click = single({ ...evaluate("window.late = 1"), ref_id: ref });
+    const queued = single({ ...evaluate("window.late = 2"), ref_id: ref });
+    await vi.waitFor(() => expect(sent).toContain("attach"));
+    await single({ action: "stop", ref_id: ref });
+    release();
+    for (const result of await Promise.all([click, queued])) {
+      expect(result.isError).toBe(true);
+      expect((result.content[0] as { text: string }).text).toContain("let go before this ran");
+    }
+    await vi.waitFor(() => expect(sent.at(-1)).toBe("detach"));
+    during = () => {};
+    expect((await direct({ ref_id: ref, steps: [evaluate("String(window.late)")] })).text).toContain('"undefined"');
+  });
+
+  it("names the new tab when its page opened but could not be read", async () => {
+    let navigated = false;
+    during = ({ method, params }) => {
+      navigated ||= method === "Page.navigate";
+      if (navigated && /ariaSnapshot|incrementalAriaSnapshot/i.test(JSON.stringify(params ?? {}))) throw new Error("read refused");
+    };
+    const result = await single({ action: "open", url: PAGE });
+    const { text } = result.content[0] as { text: string };
+    expect(result.isError, text).toBe(true);
+    const open = /The page is open as ref_id (\d+)\./.exec(text)![1];
+    during = () => {};
+    expect((await direct({ ref_id: open, steps: [evaluate("document.title")] })).text).toContain("Work");
   });
 
   it("closes a new tab it could not attach to", async () => {
@@ -362,7 +393,7 @@ describe("in a headless browser", { timeout: 60_000 }, () => {
     });
     try {
       const { text, failed } = await direct({ browser: `late-${method}`, steps: [{ action: "open", url: base }, { action: "evaluate", expression: "1" }] }, AbortSignal.timeout(1500));
-      expect({ text, failed }).toEqual({ text: "result: 0 of 2 steps done; out of time during step 1 (open), so no tab was kept; 1 not run", failed: true });
+      expect({ text, failed }).toEqual({ text: "result: 0 of 2 steps done; out of time during step 1 (open), so its tab closes if it still opens; 1 not run", failed: true });
       release();
       await vi.waitFor(async () => {
         const list = await surface.handle("browser", { action: "tabs", browser: `late-${method}` }, {} as Context).catch((error) => ({ content: [{ text: String(error) }], isError: true }));

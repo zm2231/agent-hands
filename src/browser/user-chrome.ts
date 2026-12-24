@@ -26,6 +26,7 @@ export class UserChrome {
   private readonly numbers = new Map<string, number>();
   private readonly targets = new WeakMap<Page, Promise<string>>();
   private readonly queue = new KeyedQueue();
+  private readonly stops = new Map<number, number>();
 
   private constructor(private readonly bridge: Bridge, private readonly context: Context, private readonly tabs: Tabs, private readonly dir: string, private readonly idleMs: number) {
     this.actions = new PageActions(tabs, OWNER, (tab) => this.refOf(tab));
@@ -69,8 +70,19 @@ export class UserChrome {
   }
 
   hold<T>(tabId: number, work: (tab: string) => Promise<T>): Promise<T> {
+    const stops = this.stops.get(tabId);
+    const refuseAfterStop = () => {
+      if (this.stops.get(tabId) !== stops) throw new Error("The tab was let go before this ran.");
+    };
     return this.queue.run(String(tabId), async () => {
+      refuseAfterStop();
       const claimed = await this.claim(tabId);
+      try {
+        refuseAfterStop();
+      } catch (error) {
+        await this.letGo(tabId);
+        throw error;
+      }
       clearTimeout(claimed.timer);
       try {
         return await work(claimed.tab);
@@ -84,18 +96,21 @@ export class UserChrome {
   async open<T>(url: string, signal: AbortSignal | undefined, work: (tabId: number, tab: string, landed: Landed) => Promise<T>): Promise<T> {
     signal?.throwIfAborted();
     const { tab } = await this.tabs.open({ owner: OWNER });
-    let handedOver = false;
+    let handedOver: number | undefined;
     try {
       const tabId = Number(await this.refOf(tab));
       return await this.hold(tabId, async () => {
         signal?.throwIfAborted();
         const landed = await this.tabs.navigate({ owner: OWNER, tab, url });
         signal?.throwIfAborted();
-        handedOver = true;
+        handedOver = tabId;
         return work(tabId, tab, landed);
       });
     } catch (error) {
-      if (handedOver) throw error;
+      if (handedOver !== undefined) {
+        if (this.numbers.get(tab) !== handedOver) throw error;
+        throw new Error(`${(error as Error).message.replaceAll(tab, String(handedOver))} The page is open as ref_id ${handedOver}.`, { cause: error });
+      }
       const closed = await this.tabs.close({ owner: OWNER, tab }).then(() => true, () => false);
       const message = withAdvice((error as Error).message, url);
       throw new Error(closed ? message : `${message} The new tab may still be open.`, { cause: error });
@@ -103,6 +118,11 @@ export class UserChrome {
   }
 
   async release(tabId: number): Promise<void> {
+    this.stops.set(tabId, (this.stops.get(tabId) ?? 0) + 1);
+    await this.letGo(tabId);
+  }
+
+  private async letGo(tabId: number): Promise<void> {
     const claimed = this.claimed.get(tabId);
     if (!claimed) return;
     this.drop(tabId, claimed);
@@ -126,8 +146,13 @@ export class UserChrome {
     if (known && this.isOpen(known)) return known;
     if (known) this.drop(tabId, known);
     const targetId = await this.bridge.claim(tabId);
-    const { tab } = await this.tabs.claim({ owner: OWNER, page: await this.pageOf(targetId) });
-    return this.keep(tabId, tab);
+    try {
+      const { tab } = await this.tabs.claim({ owner: OWNER, page: await this.pageOf(targetId) });
+      return this.keep(tabId, tab);
+    } catch (error) {
+      await this.bridge.release(tabId).catch(() => {});
+      throw error;
+    }
   }
 
   private keep(tabId: number, tab: string): Claimed {
@@ -186,7 +211,7 @@ export class UserChrome {
   private rest(tabId: number, claimed: Claimed): void {
     clearTimeout(claimed.timer);
     if (this.claimed.get(tabId) !== claimed) return;
-    claimed.timer = setTimeout(() => void this.release(tabId).catch(() => {}), this.idleMs);
+    claimed.timer = setTimeout(() => void this.letGo(tabId).catch(() => {}), this.idleMs);
     claimed.timer.unref();
   }
 }

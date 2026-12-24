@@ -54,6 +54,17 @@ describe("the user's Chrome on the engine", { timeout: 30_000 }, () => {
     expect((await chrome.list()).map((tab) => tab.tabId)).not.toContain(popup);
   });
 
+  it("lets go of a tab it claimed but could not use", async () => {
+    const tabId = await mine();
+    await chrome.release(tabId);
+    const broken = vi.spyOn(chrome as unknown as { pageOf(): Promise<never> }, "pageOf").mockRejectedValueOnce(new Error("not in time"));
+    await expect(chrome.run(tabId, "open", {})).rejects.toThrow("not in time");
+    broken.mockRestore();
+    const other = await UserChrome.connect(await Bridge.start(20_000));
+    expect(await other.run(tabId, "text", { selector: "h1" })).toMatchObject({ text: "Shop" });
+    await other.close();
+  });
+
   it("lets a tab go and takes it back", async () => {
     const tabId = await mine();
     await chrome.run(tabId, "open", {});

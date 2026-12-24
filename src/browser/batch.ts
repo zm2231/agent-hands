@@ -116,7 +116,7 @@ function summary(steps: Step[], runs: StepRun[], outOfTime: boolean, begun: bool
   const parts = [done];
   if (failed.length > 0) parts.push(`failed: step ${failed.join(", ")}`);
   const opening = !begun && steps[0].action === "open" && steps[0].fields.url !== undefined;
-  if (outOfTime && opening) parts.push("out of time during step 1 (open), so no tab was kept");
+  if (outOfTime && opening) parts.push("out of time during step 1 (open), so its tab closes if it still opens");
   else if (outOfTime && !begun) parts.push("out of time waiting for other calls in this tab");
   else if (outOfTime && runs.length < steps.length) parts.push(`out of time during step ${runs.length + 1} (${steps[runs.length].action}), which may still finish`);
   const rest = steps.length - runs.length - (outOfTime && (begun || opening) ? 1 : 0);
