@@ -14,7 +14,11 @@ export async function startExtensionChrome(url: string) {
   const env = { AGENT_HANDS_BROWSER_BROKER_SOCKET: join(dir, "s"), AGENT_HANDS_BROWSER_CONTROLLER_DIR: join(dir, "c") };
   const hosts = join(dir, "p", "NativeMessagingHosts");
   const launcher = join(dir, "host.sh");
+  const downloads = join(dir, "downloads");
   await mkdir(hosts, { recursive: true });
+  await mkdir(downloads);
+  await mkdir(join(dir, "p", "Default"));
+  await writeFile(join(dir, "p", "Default", "Preferences"), JSON.stringify({ download: { default_directory: downloads, prompt_for_download: false } }));
   await writeFile(launcher, `#!/bin/sh\n${Object.entries(env).map(([key, value]) => `export ${key}='${value}'`).join("\n")}\nexec '${process.execPath}' '${root}/host/native-host.mjs'\n`, { mode: 0o755 });
   await writeFile(join(hosts, "com.zmerchant.agenthands.json"), JSON.stringify({ name: "com.zmerchant.agenthands", description: "test", path: launcher, type: "stdio", allowed_origins: ["chrome-extension://mbikofionjpmibfbijbpgninjpepblae/"] }));
   const chrome = spawn(executable, ["--headless=new", "--no-first-run", "--no-default-browser-check", ...(process.env.CI ? ["--no-sandbox"] : []), `--user-data-dir=${join(dir, "p")}`, "--remote-debugging-pipe", "--remote-debugging-port=0", "--enable-unsafe-extension-debugging", url], { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"] });

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createContext, runInContext } from "node:vm";
@@ -16,6 +16,7 @@ async function load() {
   const tabs = new Map<number, Message>([[1, { id: 1, windowId: 10, active: true }], [2, { id: 2, windowId: 10, active: false }]]);
   const windows: Message[] = [{ id: 10, focused: true }];
   const did: string[] = [];
+  const files: Message[] = [];
   const expire: Array<() => void> = [];
   const posted: Message[] = [];
   const port = { onMessage: event(), onDisconnect: event(), postMessage: (message: Message) => posted.push(JSON.parse(JSON.stringify(message))) };
@@ -39,10 +40,11 @@ async function load() {
       onActivated: event(), onRemoved: event(),
     },
     windows: { getAll: async () => windows, update: async (id: number, { focused }: Message) => { did.push(`focus ${id} ${focused}`); }, onRemoved: event(), onFocusChanged: event() },
-    webNavigation: { onCreatedNavigationTarget: event() },
+    webNavigation: { onCreatedNavigationTarget: event(), onCommitted: event() },
+    downloads: { search: async ({ id }: Message) => files.filter((file) => file.id === id), onCreated: event(), onChanged: event() },
   };
   let uuid = 0;
-  runInContext(await readFile(join(import.meta.dirname, "../extension/background.js"), "utf8"), createContext({ chrome, navigator: { userAgent: "Mozilla/5.0 (Macintosh) Chrome/143.0.0.0" }, crypto: { randomUUID: () => `s${++uuid}` }, setTimeout: (run: () => void, ms: number) => { if (ms === 1000) expire.push(run); return 1; }, clearTimeout() {} }));
+  runInContext(await readFile(join(import.meta.dirname, "../extension/background.js"), "utf8"), createContext({ chrome, Date, navigator: { userAgent: "Mozilla/5.0 (Macintosh) Chrome/143.0.0.0" }, crypto: { randomUUID: () => `s${++uuid}` }, setTimeout: (run: () => void, ms: number) => { if (ms === 1000) expire.push(run); return 1; }, clearTimeout() {} }));
   await settle();
   let id = 0;
   const ask = async (controllerId: string, message: Message) => {
@@ -51,7 +53,17 @@ async function load() {
     await settle();
     return posted.find((reply) => reply.id === mine)!;
   };
-  return { chrome, tabs, did, posted, ask, expire, port };
+  const download = async (url: string) => {
+    const file: Message = { id: files.length + 1, url, finalUrl: url, state: "in_progress", filename: "/d/a.csv", fileSize: 3 };
+    files.push(file);
+    chrome.downloads.onCreated.fire(file);
+    await settle();
+    file.state = "complete";
+    chrome.downloads.onChanged.fire({ id: file.id, state: { current: "complete" } });
+    await settle();
+    return posted.filter(({ kind, params }) => kind === "download" && params.id === String(file.id));
+  };
+  return { chrome, tabs, did, posted, ask, expire, port, download };
 }
 
 describe("the extension's bridge messages", () => {
@@ -85,6 +97,46 @@ describe("the extension's bridge messages", () => {
     expect(await ask("b", { kind: "cdp", sessionId: "frame", method: "Page.enable" })).toMatchObject({ ok: false });
     await ask("a", { kind: "control", op: "detach", sessionId: "s1" });
     expect(await ask("a", { kind: "cdp", sessionId: "frame", method: "Page.enable" })).toMatchObject({ ok: false });
+  });
+
+  it("reports the downloads its tab starts, and never the user's own", async () => {
+    const { chrome, ask, download, posted } = page;
+    const url = "http://x/a.csv";
+    await ask("a", { kind: "control", op: "attach", tabId: 2, frames: true });
+    chrome.debugger.onEvent.fire({ tabId: 2 }, "Page.downloadWillBegin", { url });
+    expect(await download(url)).toMatchObject([{ tabId: 2, params: { state: "running" } }, { controllerId: "a", params: { state: "done", file: "/d/a.csv", bytes: 3, name: "a.csv" } }]);
+    expect(await download(url)).toEqual([]);
+
+    chrome.webNavigation.onCreatedNavigationTarget.fire({ sourceTabId: 2, tabId: 3, url });
+    expect(await download("http://x/other")).toEqual([]);
+    chrome.tabs.onRemoved.fire(3);
+    expect(await download(url)).toMatchObject([{ tabId: 2 }, { tabId: 2 }]);
+
+    chrome.webNavigation.onCreatedNavigationTarget.fire({ sourceTabId: 2, tabId: 4, url });
+    chrome.debugger.onEvent.fire({ tabId: 4 }, "Page.downloadWillBegin", { url });
+    expect(await download(url)).toMatchObject([{ tabId: 2 }, { tabId: 2 }]);
+    chrome.tabs.onRemoved.fire(4);
+    expect(await download(url)).toEqual([]);
+
+    chrome.webNavigation.onCreatedNavigationTarget.fire({ sourceTabId: 2, tabId: 5, url });
+    expect(await download(url)).toEqual([]);
+    const now = Date.now();
+    vi.spyOn(Date, "now").mockReturnValue(now + 2000);
+    const before = posted.length;
+    chrome.tabs.onRemoved.fire(5);
+    await settle();
+    vi.restoreAllMocks();
+    expect(posted.slice(before).filter(({ kind }) => kind === "download")).toEqual([]);
+  });
+
+  it("does not take a download of the user's for that of a page opened in a new tab", async () => {
+    const { chrome, ask, download } = page;
+    const url = "http://x/page";
+    await ask("a", { kind: "control", op: "attach", tabId: 2, frames: true });
+    chrome.webNavigation.onCreatedNavigationTarget.fire({ sourceTabId: 2, tabId: 3, url });
+    chrome.webNavigation.onCommitted.fire({ tabId: 3, frameId: 0 });
+    chrome.tabs.onRemoved.fire(3);
+    expect(await download(url)).toEqual([]);
   });
 
   it("lets one controller claim a tab when two ask at once, and only its owner close it", async () => {

@@ -70,6 +70,7 @@ describe.concurrent("the z-agent-browser command", { timeout: 60_000 }, () => {
     away = at(other);
     shop = await serve("shop", (url, response, request) => {
       if (url === "/api") return void response.end(JSON.stringify({ cookie: request.headers.cookie }));
+      if (url === "/report") return void response.writeHead(200, { "content-disposition": 'attachment; filename="report.csv"' }).end("a,b");
       if (url === "/broken") return void response.writeHead(500).end("no");
       if (url === "/form") {
         response.writeHead(200, { "content-type": "text/html", "set-cookie": "sid=42" });
@@ -247,6 +248,35 @@ await browser.close();
     child.kill("SIGKILL");
     await vi.waitFor(async () => expect(await ok("run")).toContain("state: done, 3 steps"), 15_000);
     await end();
+  });
+
+  it("lists requests with ids and prints one with its body, keeping tokens hidden", async () => {
+    const { ok, run, end } = shell();
+    await ok("network", "route", "**/stock", "--body", '{"left":3}');
+    await ok("open", base);
+    await ok("eval", 'fetch("/stock", { headers: { Authorization: "Bearer hush" } }).then((r) => r.text())');
+    const listed = await ok("network", "requests", "--filter", "/stock");
+    expect(listed).toMatch(/^r\d+  200  GET  fetch  /);
+    const id = listed.split(" ")[0];
+    const shown = await ok("network", "get", id);
+    expect(shown).toContain('Response body:\n{"left":3}');
+    expect(shown).toContain("(hidden, 11 characters)");
+    expect(await ok("network", "get", id, "--secrets")).toContain("Bearer hush");
+    expect(JSON.stringify(await run("network", "get", "r999"))).toContain("no request r999");
+    await end();
+  });
+
+  it("says where a downloaded file is, and lists it later", async () => {
+    const { ok, run, end } = shell();
+    await ok("open", base);
+    await ok("eval", `document.body.innerHTML = '<a href="/report">Get it</a>'`);
+    const { out, err } = await run("click", "text=Get it");
+    const file = /report\.csv \(3 bytes\) is in (\S+)/.exec(out + err)?.[1];
+    expect(readFileSync(file!, "utf8")).toBe("a,b");
+    expect(await ok("downloads")).toContain(file);
+    expect(JSON.stringify(await run("downloads", "d0"))).toContain("no download d0");
+    await end();
+    expect(existsSync(file!)).toBe(false);
   });
 
   it("sends --headers to that site only, through redirects, new tabs and routes", async () => {

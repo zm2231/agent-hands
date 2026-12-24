@@ -25,7 +25,9 @@ export interface Paged {
 }
 
 /** `settled` is present and false when the page was still changing or loading after two seconds. `opened` lists the first ten tabs the page opened, and `openedMore` counts the rest. */
-export type Landed = TabState & { settled?: false; opened?: Array<{ tab: string; url: string }>; openedMore?: number };
+export type Landed = TabState & { settled?: false; opened?: Array<{ tab: string; url: string }>; openedMore?: number; downloads?: Download[] };
+/** `file` and `bytes` are present once `state` is done, and `error` when it failed. */
+export type Download = { id: string; name: string; url: string; state: 'running' | 'done' | 'failed'; file?: string; bytes?: number; error?: string };
 /** `status` is present when the server answered the page with an HTTP error, 400 or above. */
 export type Reached = Landed & { status?: number };
 export type Outcome = (Landed & { closed?: undefined }) | { tab: string; closed: true };
@@ -88,6 +90,14 @@ export class Tabs {
   /** With `json`, `result` is JSON, so a string comes back quoted. For a value JSON has no form for, such as undefined or a function, it is the bare word `undefined`. */
   evaluate(params: Limited & { expression: string; ref?: string; selector?: string; timeoutMs?: number; json?: boolean }): Promise<TabState & Paged & { result?: string }>;
   console(params: Limited & { errors?: boolean; clear?: boolean }): Promise<TabState & Paged & { console: string; entries: number; dropped?: number }>;
+  /** The page's latest 500 requests since this tab was opened or claimed, one per line with its id. `failed` keeps those that failed or were answered with an error. */
+  requests(params: Limited & { filter?: string; failed?: boolean; clear?: boolean }): Promise<TabState & Paged & { requests: string; entries: number; dropped?: number }>;
+  /** One request with its headers and response body. Cookie, authorization and token headers show only their length unless `secrets` is true. A body that is not text is only in `file`, and `missing` says why there is none. */
+  /** Tells a tab of a download its browser saved itself. Call it again with the same id as the download ends. */
+  report(params: OwnedTab & { download: Download }): void;
+  /** With `id`, waits up to 30 seconds for that download. */
+  downloads(params: OwnedTab & { id?: string }): Promise<{ tab: string; downloads: Download[] }>;
+  request(params: Limited & { id: string; secrets?: boolean }): Promise<TabState & Paged & { request: string; requestFile?: string; body?: string; missing?: string }>;
   /** `scale` css gives one image pixel per CSS pixel on a high-density screen. */
   screenshot(params: OwnedTab & Part & { fullPage?: boolean; scale?: 'css' | 'device' }): Promise<TabState & { file?: string; bytes?: number; width?: number; height?: number }>;
   scroll(params: OwnedTab & { to?: 'top' | 'bottom'; by?: number; ref?: string; selector?: string; idle?: boolean }): Promise<TabState & { moved?: boolean; inView?: boolean; scroller?: 'page' | 'element'; scrollTop?: number; scrollHeight?: number; clientHeight?: number; atEnd?: boolean; idle?: boolean }>;

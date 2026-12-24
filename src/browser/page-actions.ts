@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import { basename } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { cut } from "../kernel/cut.js";
-import type { Action, Landed, Reached, Tabs, TabState } from "@zmerchant/browser-tabs";
+import type { Action, Download, Landed, Reached, Tabs, TabState } from "@zmerchant/browser-tabs";
 import { playwrightKey } from "./keys.js";
 import { saveScreenshot, storedResult } from "./artifacts.js";
 import { PageHistory, type PageRead } from "./page-history.js";
@@ -18,18 +18,11 @@ const MAX_SCRIPT_MS = 60 * 60_000;
 const SCRIPT_ERROR_CHARS = 6_000;
 const LOAD_ALL_MS = 5 * 60_000;
 const RAW_DOMAINS = new Set(["DOM", "CSS", "DOMDebugger", "DOMSnapshot", "Overlay", "Page", "Runtime", "Network", "Emulation", "Input", "Performance", "Accessibility", "Animation"]);
-const NETWORK_EXPRESSION = `JSON.stringify(performance.getEntriesByType("resource").map(e=>({name:e.name.slice(0,120),type:e.initiatorType,duration:Math.round(e.duration),size:e.transferSize})))`;
 
 type Page = ReturnType<Tabs["page"]>;
 export type Fields = Record<string, unknown>;
 export type Result = Record<string, unknown> | string;
-type Arrival = { status?: number; settled?: false; opened?: Array<{ ref_id: string; url: string }>; opened_more?: number };
-
-function formatNetwork(json: string): string {
-  return JSON.parse(json).map((e: any) =>
-    `${String(e.duration).padStart(6)}ms  ${String(e.size).padStart(8)}B  ${e.type.padEnd(10)}  ${e.name}`
-  ).join("\n");
-}
+type Arrival = { status?: number; settled?: false; opened?: Array<{ ref_id: string; url: string }>; opened_more?: number; downloads?: Download[] };
 
 export function brief(value: unknown): string {
   const text = String(value);
@@ -142,8 +135,8 @@ export class PageActions {
     try {
       const { state, page } = await this.read(tab);
       if (!page) return { ...outcome, dialog: state.dialog };
-      const { status, settled, opened, opened_more, result } = outcome as Arrival & { result: string };
-      return renderSnapshot(showPage(refId, page, { history, since, landed: { status, settled, opened, opened_more, result } }));
+      const { status, settled, opened, opened_more, downloads, result } = outcome as Arrival & { result: string };
+      return renderSnapshot(showPage(refId, page, { history, since, landed: { status, settled, opened, opened_more, downloads, result } }));
     } catch (error) {
       return { ...outcome, changes: `The page could not be read afterwards: ${error instanceof Error ? error.message : String(error)}` };
     }
@@ -160,6 +153,7 @@ export class PageActions {
       ...(state?.settled === false ? { settled: false as const } : {}),
       ...(state?.opened ? { opened: await Promise.all(state.opened.map(async ({ tab, url }) => ({ ref_id: await this.refOf(tab), url }))) } : {}),
       ...(state?.openedMore ? { opened_more: state.openedMore } : {}),
+      ...(state?.downloads ? { downloads: state.downloads } : {}),
     };
   }
 
@@ -294,9 +288,17 @@ export class PageActions {
         const { value } = await this.evaluated(at, part.ref ? "element => element.outerHTML" : "document.documentElement.outerHTML", part);
         return { ref_id: refId, ...await storedResult("html", value) };
       }
+      case "downloads": {
+        const { downloads } = await this.tabs.downloads({ ...at, id: fields.download as string | undefined });
+        return { ref_id: refId, downloads };
+      }
       case "network": {
-        const { value } = await this.evaluated(at, NETWORK_EXPRESSION);
-        return { ref_id: refId, ...await storedResult("network", formatNetwork(value)) };
+        if (fields.request !== undefined) {
+          const { request, requestFile, body, missing, file, bytes, ...state } = await this.tabs.request({ ...at, limit: WHOLE_RESULT_BYTES, id: String(fields.request), secrets: fields.secrets === true });
+          return this.answer(state, { request: requestFile ? `${request}\nAll of it is in ${requestFile}` : request, ...(missing ? { missing } : body === undefined ? { file, bytes } : await storedResult("network", body)) });
+        }
+        const { requests, entries, dropped, ...state } = await this.tabs.requests({ ...at, limit: WHOLE_RESULT_BYTES, filter: fields.filter as string | undefined, failed: fields.failed === true, clear: fields.clear === true });
+        return this.answer(state, { entries, ...(dropped ? { dropped } : {}), ...await storedResult("network", requests) });
       }
       case "raw":
         return { ref_id: refId, ...await storedResult("raw", JSON.stringify(await this.raw(at, String(fields.method ?? ""), fields.params as Fields | undefined), null, 2)) };
