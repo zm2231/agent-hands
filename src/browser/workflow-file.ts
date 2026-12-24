@@ -88,10 +88,18 @@ export function checkSavable(name: string, steps: Fields[], cwd = process.cwd())
   return file;
 }
 
+const PATH_FIELD: Record<string, string> = { script: "file", screenshot: "compare" };
+
+function withPaths<T extends Record<string, unknown>>(step: T, change: (path: string) => string): T {
+  const field = PATH_FIELD[String(step.action)];
+  const path = step[field];
+  return typeof path === "string" && !path.includes("%{") ? { ...step, [field]: change(path) } : step;
+}
+
 export function saveWorkflow(file: string, { name, description, inputs, steps }: Workflow): void {
   mkdirSync(dirname(file), { recursive: true });
   const short = inputs.map((input) => input.secret || input.default !== undefined ? input : input.name);
-  const kept = steps.map((step) => step.action === "script" ? { ...step, file: relative(dirname(file), resolve(String(step.file))) } : step);
+  const kept = steps.map((step) => withPaths(step, (path) => relative(dirname(file), resolve(path))));
   const lines = kept.map((step) => `    ${JSON.stringify(step)}`).join(",\n");
   const head = JSON.stringify({ name, ...(description ? { description } : {}), ...(short.length > 0 ? { inputs: short } : {}) }, null, 2).slice(0, -2);
   writeFileSync(file, `${head},\n  "steps": [\n${lines}\n  ]\n}\n`, { flag: "wx" });

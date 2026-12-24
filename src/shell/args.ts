@@ -1,5 +1,5 @@
 import { homedir } from "node:os";
-import { resolve } from "node:path";
+import { extname, resolve } from "node:path";
 import { COMMANDS } from "./help.js";
 
 export interface Launch {
@@ -233,7 +233,10 @@ function commandOf(words: string[], given: { full: boolean; literal: boolean; he
       const part = plain.length === 2 || "ref" in targetOf(first ?? "") ? { target: targetOf(first) } : undefined;
       if (part && given.full) throw new UsageError("Give an element or --full, not both.");
       const path = part ? second : first;
-      return { name, full: given.full, ...part, ...(path ? { path: given.pathOf(path) } : {}) };
+      const compare = flags.has("--compare") ? { compare: given.pathOf(flag("--compare")!) } : {};
+      if (compare.compare && /^\.jpe?g$/i.test(extname(path ?? ""))) throw new UsageError("--compare needs a .png screenshot.");
+      if (flags.has("--max-changed") && !compare.compare) throw new UsageError("--max-changed goes with --compare.");
+      return { name, full: given.full, ...part, ...(path ? { path: given.pathOf(path) } : {}), ...compare, ...(flags.has("--max-changed") ? { maxChanged: numeric(flag("--max-changed")) } : {}) };
     }
     case "pdf": case "state save": case "state load": return { name, path: given.pathOf(first) };
     case "snapshot": return {

@@ -13,7 +13,7 @@ export function helpAction(): Record<string, unknown> {
       text: { ref_id: "string", ref: "string?", selector: "string?" },
       links: { ref_id: "string", ref: "string?", selector: "string?" },
       html: { ref_id: "string", ref: "string?", selector: "string?" },
-      screenshot: { ref_id: "string", ref: "string?", selector: "string?", full_page: "bool?" },
+      screenshot: { ref_id: "string", ref: "string?", selector: "string?", full_page: "bool?", compare: "string?, an earlier .png screenshot: adds the changed percentage, the changed areas and a marked picture", max_changed: "number?, a percentage: fail above it" },
       "click, hover": { ref_id: "string", ref: "string?", selector: "string?", x: "number?", y: "number?" },
       type: { ref_id: "string", ref: "string?", selector: "string?", text: "string, replaces what the field holds; with no element it is added at the focus" },
       press_key: { ref_id: "string", key: "string", ref: "string?", selector: "string?" },

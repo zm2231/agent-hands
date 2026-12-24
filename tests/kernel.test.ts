@@ -45,6 +45,13 @@ describe("validateArgs", () => {
 });
 
 describe("sanitizeError", () => {
+  it("keeps the path of a file readable, but not a token with slashes", () => {
+    const file = "/var/folders/8f/7ysnf7c57w7fxxr5n5hywxcr0000gn/T/browser-tool-pquDZz/browser-shop-d2389cfb-4531-465a-aabc-f9438c315057.png";
+    expect(sanitizeError(`Marked picture: ${file}`)).toBe(`Marked picture: ${file}`);
+    expect(sanitizeError(`Marked picture: /Users/alice/shots${file}.`)).toBe(`Marked picture: ~/shots${file}.`);
+    for (const token of [`/${"aB3".repeat(8)}/${"xY9+".repeat(8)}==`, `key=${"aB3/".repeat(12)}`]) expect(sanitizeError(`Bad ${token}`)).toMatch(/^Bad (key=)?\[redacted\]$|^Bad \[redacted\]$/);
+  });
+
   it("replaces home paths", () => {
     expect(sanitizeError("Error at /Users/alice/project/file.ts")).toContain("~");
     expect(sanitizeError("Error at /Users/alice/project/file.ts")).not.toContain("alice");

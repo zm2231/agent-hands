@@ -109,9 +109,10 @@ class Run {
   }
 
   private prepare(workflow: Workflow, { refId, browser, args, cwd, env, until } = this.start): Step[] {
+    const from = workflow.file ? dirname(workflow.file) : cwd ?? process.cwd();
     const written = workflow.steps.map((step) => step?.action !== "script" ? step : {
       ...step,
-      ...(typeof step.file === "string" ? { file: resolve(workflow.file ? dirname(workflow.file) : cwd ?? process.cwd(), step.file) } : {}),
+      ...(typeof step.file === "string" ? { file: resolve(from, step.file) } : {}),
       submits: step.submits ?? workflow.file !== undefined,
       ...(workflow.script ? { ...(args ? { args } : {}), ...(until === undefined ? {} : { until_line: lineOf(until) }) } : {}),
     });
@@ -120,6 +121,7 @@ class Run {
     for (const { as, action, fields } of prepared) {
       if (as) this.named.add(as);
       if (action === "script") Object.assign(fields, { cwd, env });
+      if (action === "screenshot") Object.assign(fields, { from });
     }
     return prepared;
   }

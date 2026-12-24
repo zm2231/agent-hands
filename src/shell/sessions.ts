@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, extname, join } from "node:path";
 import { Chrome, Output, Tabs, type Landed, type Reached, type TabState } from "@zmerchant/browser-tabs";
@@ -10,6 +10,7 @@ import { PageActions } from "../browser/page-actions.js";
 import { Runs, type Words } from "../browser/runs.js";
 import { describeDownload } from "../browser/snapshot.js";
 import { browserFields, checkStep } from "../browser/surface.js";
+import { comparedWith, earlierScreenshot } from "../browser/compare-images.js";
 import { offerWindow } from "../browser/tell-user.js";
 import { UserWindow } from "../browser/user-window.js";
 import { loadWorkflow } from "../browser/workflow-file.js";
@@ -76,6 +77,11 @@ const keep = <T>(list: T[], item: T) => {
 };
 const engineKey = ({ headed, stealth, args, executablePath }: Launch) => JSON.stringify([headed ?? false, stealth ?? false, args ?? [], executablePath ?? ""]);
 const closedBefore = (name: string) => new Error(`Session "${name}" was closed before this ran.`);
+
+function isSameFile(one: string, other: string): boolean {
+  const [a, b] = [one, other].map((path) => statSync(path, { throwIfNoEntry: false }));
+  return a !== undefined && b !== undefined && a.dev === b.dev && a.ino === b.ino;
+}
 
 export class Sessions {
   private readonly sessions = new Map<string, Session>();
@@ -563,9 +569,16 @@ export class Sessions {
       }
       case "screenshot": {
         const path = typeof command.path === "string" ? command.path : join(tmpdir(), `z-agent-browser-${session.name}-${Date.now()}.png`);
+        const before = command.compare === undefined ? undefined : await earlierScreenshot(String(command.compare));
+        const markedPath = path.replace(/(\.png)?$/i, "-changes.png");
+        for (const written of before ? [path, markedPath] : []) if (isSameFile(written, String(command.compare))) throw new Error(`This would write over the picture to compare with, at ${written}. Save the new screenshot under another name.`);
         const type = /^\.jpe?g$/i.test(extname(path)) ? "jpeg" as const : "png" as const;
         await use((page, element) => target ? element().screenshot({ path, type, timeout: LONG_MS }) : page.screenshot({ path, type, fullPage: command.full === true, timeout: LONG_MS }), { timeoutMs: LONG_MS + TIMEOUT_MS });
-        return { path };
+        if (before === undefined) return { path };
+        return { path, ...await comparedWith(before, readFileSync(path), command.maxChanged as number | undefined, async (marked) => {
+          writeFileSync(markedPath, marked);
+          return markedPath;
+        }) };
       }
       case "pdf": {
         if (session.launch.headed) throw new Error("A PDF needs a headless session: leave out --headed.");

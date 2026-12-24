@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -79,6 +79,18 @@ describe("workflows", { timeout: 30_000 }, () => {
     expect(orders).toBe(1);
     expect(await ok({ run: runOf(paused), continue: true, allow_submits: true })).toContain("state: done");
     expect(orders).toBe(2);
+  });
+
+  it("finds the picture to compare with next to the workflow, named by a step or an input, and checks a given limit", async () => {
+    const shot = await ok({ browser: "looks", steps: [{ action: "open", url: `${base}/` }, { action: "screenshot" }] });
+    mkdirSync(join(folder, ".agent-hands", "workflows"), { recursive: true });
+    copyFileSync(shot.match(/"file":"([^"]+)"/)![1], join(folder, ".agent-hands", "workflows", "before.png"));
+    const steps = (compare: string) => [{ action: "open", url: `${base}/` }, { action: "screenshot", compare, max_changed: "%{most}" }];
+    for (const [name, compare] of [["fixed", "before.png"], ["given", "%{picture}"]]) {
+      writeFileSync(file(name), JSON.stringify({ name, inputs: [{ name: "picture", default: "before.png" }, { name: "most", default: "0" }], steps: steps(compare) }));
+      expect(await ok({ browser: "looks", workflow: name })).toContain('"changed_percent":0');
+    }
+    expect((await surface.handle("browser_batch", { browser: "looks", workflow: "given", inputs: { most: "101" } }, {} as never)).content[0]).toMatchObject({ text: expect.stringContaining("0 to 100") });
   });
 
   it("runs a script in the named browser's open page, and ends it when the run is stopped", async () => {

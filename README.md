@@ -121,6 +121,8 @@ The same actions work in both: `open`, `find`, `text`, `links`, `html`, `screens
 
 `network` lists the requests a tab has made since the agent took it, and `network` with a `request` id returns one with its headers and body. Cookies and tokens in headers are hidden unless the agent passes `"secrets": true`.
 
+`screenshot` with `compare` and an earlier .png says what percentage changed, lists the changed areas and saves a picture with them outlined. With `max_changed` it fails above that percentage, so a workflow can check a page against a saved picture. In the shell: `z-agent-browser screenshot now.png --compare before.png`.
+
 An action that downloads a file returns its path, name and size, and `downloads` lists them or waits for a slow one named with `download`. Your Chrome keeps saving to its usual folder. A private browser keeps its files until it closes, so copy out what you need.
 
 In your Chrome, `stop` lets go of the tabs and leaves them open. A tab is also let go after 20 minutes without use.

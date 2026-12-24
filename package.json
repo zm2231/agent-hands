@@ -30,10 +30,12 @@
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.30.0",
     "@zmerchant/browser-tabs": "0.1.2",
+    "pngjs": "^7.0.0",
     "ws": "^8.21.3"
   },
   "devDependencies": {
     "@types/node": "^26.4.1",
+    "@types/pngjs": "^6.0.5",
     "@types/ws": "^8.18.1",
     "typescript": "^7.0.2",
     "vitest": "^4.1.11"
