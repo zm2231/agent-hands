@@ -12,11 +12,14 @@ import { PageActions, type Fields } from "./page-actions.js";
 
 const OWNER = "window";
 const CHECK_LIMIT_MS = 500;
+const LOAD_MS = 10_000;
 const MOVE_MS = 30_000;
 
 type Page = ReturnType<Tabs["page"]>;
 type State = Awaited<ReturnType<ReturnType<Page["context"]>["storageState"]>>;
 type Origin = State["origins"][number] & { indexedDB?: Array<{ name: string }> };
+type Item = State["origins"][number]["localStorage"][number];
+type Route = Parameters<Parameters<Page["route"]>[1]>[0];
 type Opened = { before: State; chrome: Chrome; tabs: Tabs; tab: string; page: Page; dir: string };
 export interface WindowOptions { executablePath?: string; headless?: boolean }
 
@@ -44,32 +47,62 @@ function originsWithChanges(now: State["origins"], before: State["origins"], aft
   });
 }
 
-async function bringBack(before: State, from: Page, to: Page): Promise<void> {
+async function storeItems(page: Page, origin: string, before: Item[], after: Item[], still: () => void): Promise<void> {
+  const set = withChanges([], before, after, itemKey);
+  const gone = before.filter(({ name }) => !after.some((item) => item.name === name)).map(({ name }) => name);
+  if (set.length + gone.length === 0) return;
+  const blank = (route: Route) => route.fulfill({ contentType: "text/html", body: "" });
+  await page.route("**/*", blank);
+  try {
+    await page.goto(origin, { waitUntil: "domcontentloaded", timeout: LOAD_MS });
+    still();
+    await page.evaluate(({ set, gone }) => {
+      for (const { name, value } of set) localStorage.setItem(name, value);
+      for (const name of gone) localStorage.removeItem(name);
+    }, { set, gone });
+  } finally {
+    await page.unroute("**/*", blank);
+  }
+  still();
+}
+
+async function bringBack(before: State, from: Page, to: Page, still: () => void): Promise<void> {
   const after = await stateOf(from);
+  still();
   const context = to.context();
   const kept = new Set(after.cookies.map(cookieKey));
   for (const cookie of before.cookies.filter((item) => !kept.has(cookieKey(item)))) await context.clearCookies({ name: cookie.name, domain: cookie.domain, path: cookie.path });
   const cookies = withChanges([], before.cookies, after.cookies, cookieKey);
   if (cookies.length > 0) await context.addCookies(cookies);
-  if (!isDeepStrictEqual(before.origins, after.origins)) {
+  still();
+  const origins = [...new Set([...before.origins, ...after.origins].map(({ origin }) => origin))];
+  const at = (state: State, origin: string) => state.origins.find((entry) => entry.origin === origin) as Origin | undefined;
+  if (origins.some((origin) => !isDeepStrictEqual(at(before, origin)?.indexedDB ?? [], at(after, origin)?.indexedDB ?? []))) {
+    // Only this can write IndexedDB, but it also empties file storage in the whole browser.
     const now = await stateOf(to);
+    still();
     await context.setStorageState({ cookies: now.cookies, origins: originsWithChanges(now.origins, before.origins, after.origins) });
+  } else {
+    for (const origin of origins) await storeItems(to, origin, at(before, origin)?.localStorage ?? [], at(after, origin)?.localStorage ?? [], still);
   }
-  await goThere(from, to);
+  still();
+  await goThere(from, to, still);
 }
 
-async function goThere(from: Page, to: Page): Promise<void> {
+async function goThere(from: Page, to: Page, still = () => {}): Promise<void> {
   const url = from.url();
   const kept = await from.evaluate(() => ({ ...sessionStorage })).catch(() => ({}));
-  await to.goto(url, { waitUntil: "domcontentloaded" });
+  still();
+  await to.goto(url, { waitUntil: "domcontentloaded", timeout: LOAD_MS });
+  still();
   if (Object.keys(kept).length === 0) return;
   await to.evaluate((entries) => { for (const [key, value] of Object.entries(entries)) sessionStorage.setItem(key, value as string); }, kept);
-  await to.reload({ waitUntil: "domcontentloaded" });
+  still();
+  await to.reload({ waitUntil: "domcontentloaded", timeout: LOAD_MS });
 }
 
 const answerPage = (text: string) => `<!doctype html><meta charset="utf-8"><title>agent-hands</title><p style="font: 16px system-ui; margin: 3em">${text}</p>`;
 
-/** Offers a private browser's page in a window, which opens only when the user follows the link. */
 export class UserWindow {
   private opened?: Opened;
   private opening?: Promise<Opened>;
@@ -129,7 +162,12 @@ export class UserWindow {
     }
     const actions = new PageActions(opened.tabs, OWNER, (tab) => tab);
     if (!await actions.perform(opened.tab, "wait", { ...condition, timeout_ms: CHECK_LIMIT_MS }).then(() => true, () => false)) return false;
-    await Promise.race([bringBack(opened.before, opened.page, this.page), pause(MOVE_MS, undefined, { ref: false }).then(() => { throw new Error("The login could not be brought back from the window in time."); })]);
+    let late = false;
+    const still = () => { if (late) throw new Error("The login could not be brought back from the window in time."); };
+    await Promise.race([bringBack(opened.before, opened.page, this.page, still), pause(MOVE_MS, undefined, { ref: false }).then(() => {
+      late = true;
+      still();
+    })]);
     return true;
   }
 

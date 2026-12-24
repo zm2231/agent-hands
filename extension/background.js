@@ -296,7 +296,8 @@ chrome.runtime.onConnect.addListener((port) => {
 chrome.notifications.onClicked.addListener((id) => {
   if (!id.startsWith(NOTICE)) return;
   const tabId = Number(id.slice(NOTICE.length));
-  clearNotice(tabId);
+  notices.delete(tabId);
+  void chrome.notifications.clear(id);
   void chrome.tabs.update(tabId, { active: true }).then(({ windowId }) => chrome.windows.update(windowId, { focused: true })).catch(() => {});
 });
 
@@ -363,11 +364,13 @@ chrome.debugger.onDetach.addListener((source, reason) => {
       sessions.delete(sessionId);
       tabOwners.delete(session.tabId);
       forgetFrames(session.tabId);
+      clearNotice(session.tabId);
       send({ kind: "detached", controllerId: session.controllerId, sessionId, tabId: session.tabId, params: { reason } });
     }
   }
 });
 
+void chrome.notifications.getAll().then((shown) => Object.keys(shown).filter((id) => id.startsWith(NOTICE)).forEach((id) => chrome.notifications.clear(id)));
 void chrome.tabs.query({ active: true }).then((tabs) => tabs.forEach((tab) => noteActive(tab.id, tab.windowId)));
 void chrome.windows.getAll().then((windows) => { recentFocus = [windows.find(({ focused }) => focused)?.id ?? NO_WINDOW, ...recentFocus]; });
 

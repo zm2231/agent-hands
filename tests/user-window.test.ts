@@ -76,7 +76,7 @@ describe("a window for a private browser", { timeout: 60_000 }, () => {
   it("keeps what other tabs signed in to while the window was open", async () => {
     const refs: string[] = [];
     for (let tab = 0; tab < 2; tab++) await browsers.batch({ name: "two", fields: { url: base } }, async (ref) => { refs.push(ref); });
-    await browsers.run("evaluate", refs[1], { expression: "document.cookie = 'old=1'; localStorage.gone = '1'; localStorage.kept = 'before'" });
+    await browsers.run("evaluate", refs[1], { expression: "document.cookie = 'old=1'; localStorage.gone = '1'; localStorage.kept = 'before'; navigator.storage.getDirectory().then((dir) => dir.getFileHandle('notes', { create: true })).then(() => 'made')" });
     const window = await browsers.offerWindow(refs[0]);
     try {
       expect((await fetch(window.link)).status).toBe(200);
@@ -93,6 +93,26 @@ describe("a window for a private browser", { timeout: 60_000 }, () => {
     expect(kept).toContain("who=zed");
     expect(kept).not.toContain("old=");
     expect(kept).toContain("after dark undefined");
+    expect(JSON.stringify(await browsers.run("evaluate", refs[1], { expression: "navigator.storage.getDirectory().then((dir) => dir.getFileHandle('notes')).then((file) => file.name)" }))).toContain("notes");
+  });
+
+  it("brings back a login kept in a database in the page", async () => {
+    const refs: string[] = [];
+    for (let tab = 0; tab < 2; tab++) await browsers.batch({ name: "db", fields: { url: base } }, async (ref) => { refs.push(ref); });
+    const write = (key: string) => `new Promise((done) => { const open = indexedDB.open(${JSON.stringify(key)}, 1); open.onupgradeneeded = () => open.result.createObjectStore("s"); open.onsuccess = () => { const put = open.result.transaction("s", "readwrite"); put.objectStore("s").put(${JSON.stringify(key)}, "k"); put.oncomplete = () => { open.result.close(); done("ok"); }; }; })`;
+    const window = await browsers.offerWindow(refs[0]);
+    try {
+      expect((await fetch(window.link)).status).toBe(200);
+      await browsers.run("evaluate", refs[1], { expression: `${write("other")}.then(() => { localStorage.mine = "yes"; })` });
+      const { page } = (window as unknown as Inside).opened;
+      await page.evaluate(write("login"));
+      await page.click("button");
+      await expect.poll(() => window.finished({ url: "/home" }), { timeout: 10_000 }).toBe(true);
+    } finally {
+      await window.close();
+    }
+    const found = JSON.stringify(await browsers.run("evaluate", refs[0], { expression: "indexedDB.databases().then((all) => all.map(({ name }) => name).sort().join() + ' ' + localStorage.mine + ' ' + localStorage.theme)" }));
+    expect(found).toContain("login,other yes dark");
   });
 
   it("does not go on when the private browser does not show what the window did", async () => {
