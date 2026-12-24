@@ -115,7 +115,7 @@ export class Chrome {
       guarded.sockets(await fs.promises.readlink(path.join(temp, 'profile', 'SingletonSocket')).catch(() => ''));
       // Closing its only window can end a visible Chrome.
       if (this.headless) await own.pages()[0]?.close();
-      if (this.scripts) this.address = await addressOf(path.join(temp, 'profile', 'DevToolsActivePort'), () => !starting.closed && browser.isConnected());
+      const address = this.scripts && await addressOf(path.join(temp, 'profile', 'DevToolsActivePort'), () => !starting.closed && browser.isConnected());
       if (starting.closed) throw new Error('Chrome was closed while it was starting');
       if (!browser.isConnected()) throw new Error('Chrome stopped while it was starting');
     } catch (error) {
@@ -126,6 +126,7 @@ export class Chrome {
       throw error;
     }
     this.browser = browser;
+    if (address) this.address = address;
     this.downloads = files;
     this.release = guarded.release;
     browser.on('disconnected', () => {
