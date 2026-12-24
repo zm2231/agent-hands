@@ -28,6 +28,16 @@ describe("keeping the user's app in front", () => {
     expect(mac.activated).toEqual([EDITOR]);
   });
 
+  it("remembers the app when it looks between Chrome coming forward and the tab being reported", async () => {
+    const { mac, app } = user(EDITOR);
+    app.watch();
+    await pause(180);
+    mac.now = CHROME;
+    await pause(60);
+    await app.restore();
+    expect(mac.activated).toEqual([EDITOR]);
+  });
+
   it("waits for Chrome to come forward when the tab is reported first", async () => {
     const { mac, app } = user(EDITOR);
     app.watch();
@@ -83,7 +93,7 @@ describe("keeping the user's app in front", () => {
     went.app.watch();
     await pause(20);
     went.mac.now = CHROME;
-    await pause(300);
+    await pause(450);
     await went.app.restore();
     expect(went.mac.activated).toEqual([]);
   });

@@ -1,10 +1,10 @@
 import { execFile } from "node:child_process";
 import { setTimeout as pause } from "node:timers/promises";
 import { promisify } from "node:util";
-import { getFrontmostBundleId } from "../../desktop/os/identity.js";
 
 const BROWSERS = /^(com\.google\.Chrome|org\.chromium\.|com\.brave\.Browser|com\.microsoft\.edgemac|com\.vivaldi\.|com\.operasoftware\.|company\.thebrowser\.)/;
-const LOOK_EVERY_MS = 100;
+const LOOK_EVERY_MS = 200;
+const LEFT_WITHIN_MS = 300;
 const LOOK_FOR_MS = 3_000;
 const RAISE_CHECKS = 3;
 const CHECK_EVERY_MS = 40;
@@ -14,19 +14,34 @@ export interface Mac {
   activate(bundleId: string): Promise<void>;
 }
 
-const mac: Mac = {
-  front: getFrontmostBundleId,
-  activate: async (bundleId) => { await promisify(execFile)("/usr/bin/open", ["-b", bundleId]); },
-};
+const run = promisify(execFile);
+const LSAPPINFO = "/usr/bin/lsappinfo";
+
+function mac(): Mac {
+  let process = "";
+  let bundleId: string | null = null;
+  return {
+    front: async () => {
+      const { stdout } = await run(LSAPPINFO, ["front"]);
+      if (stdout !== process) {
+        const info = await run(LSAPPINFO, ["info", "-only", "bundleID", stdout.trim()]);
+        bundleId = /="([^"]+)"/.exec(info.stdout)?.[1] ?? null;
+        process = stdout;
+      }
+      return bundleId;
+    },
+    activate: async (app) => { await run("/usr/bin/open", ["-b", app]); },
+  };
+}
 
 /** Chrome raises its window whenever a page opens a tab, and an extension can't prevent it. */
 export class FrontApp {
-  private app: string | null = null;
+  private last: { app: string; at: number } | null = null;
   private lookUntil = 0;
   private looking = false;
   private restoring = false;
 
-  constructor(private readonly os: Mac | null = process.platform === "darwin" && process.env.AGENT_HANDS_KEEP_FRONT_APP !== "0" ? mac : null) {}
+  constructor(private readonly os: Mac | null = process.platform === "darwin" && process.env.AGENT_HANDS_KEEP_FRONT_APP !== "0" ? mac() : null) {}
 
   watch(): void {
     this.lookUntil = Date.now() + LOOK_FOR_MS;
@@ -42,13 +57,12 @@ export class FrontApp {
     if (!os || this.restoring) return;
     this.restoring = true;
     try {
-      for (let check = 0; check < RAISE_CHECKS && Date.now() < this.lookUntil; check++) {
-        const { app } = this;
-        if (!app || BROWSERS.test(app)) return;
-        const front = await os.front().catch(() => null);
+      for (let check = 0; check < RAISE_CHECKS; check++) {
+        const last = this.last;
+        if (!last || Date.now() - last.at > LEFT_WITHIN_MS) return;
+        const chromeInFront = await this.see(os);
         if (Date.now() >= this.lookUntil) return;
-        if (front && BROWSERS.test(front)) return await os.activate(app).catch(() => {});
-        if (front) this.app = front;
+        if (chromeInFront) return await os.activate(last.app).catch(() => {});
         await pause(CHECK_EVERY_MS, undefined, { ref: false });
       }
     } finally {
@@ -56,14 +70,20 @@ export class FrontApp {
     }
   }
 
+  private async see(os: Mac): Promise<boolean> {
+    const app = await os.front().catch(() => null);
+    if (!app) return false;
+    if (BROWSERS.test(app)) return true;
+    this.last = { app, at: Date.now() };
+    return false;
+  }
+
   private async look(os: Mac): Promise<void> {
     this.looking = true;
     while (Date.now() < this.lookUntil) {
-      const app = await os.front().catch(() => null);
-      if (!this.restoring) this.app = app;
+      await this.see(os);
       await pause(LOOK_EVERY_MS, undefined, { ref: false });
     }
     this.looking = false;
-    this.app = null;
   }
 }
