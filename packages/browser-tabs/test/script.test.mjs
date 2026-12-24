@@ -268,13 +268,26 @@ test('a', async () => {});
   assert.equal(fs.existsSync(mark), false);
 });
 
+test('a test that runs out of time cannot act on the page any more', async () => {
+  write('package.json', JSON.stringify({ type: 'commonjs' }));
+  const file = write('late.spec.ts', "import { test } from '@playwright/test';\nprocess.on('SIGINT', () => {});\ntest('a', async ({ page }) => {\n  for (let i = 0; ; i++) { await page.getByLabel('Name').fill('n' + i); await new Promise(go => setTimeout(go, 20)); }\n});\n");
+  const running = run(file, { timeoutMs: 4000 });
+  await new Promise(resolve => setTimeout(resolve, 4300));
+  const then = await page.inputValue('#name');
+  assert.match(then, /^n\d+$/);
+  await new Promise(resolve => setTimeout(resolve, 400));
+  assert.equal(await page.inputValue('#name'), then);
+  assert.equal((await running).ended, 'timeout');
+});
+
 test('a test file that hangs while it loads ends on time', async () => {
   write('package.json', JSON.stringify({ type: 'commonjs' }));
-  const file = write('hang.spec.ts', "import { test } from '@playwright/test';\nwhile (Date.now()) {}\ntest('a', async () => {\n  console.log('ran');\n});\n");
+  const file = write('hang.spec.ts', "import { test } from '@playwright/test';\nrequire('node:child_process').spawn('sleep', ['987'], { stdio: 'inherit' });\nwhile (Date.now()) {}\ntest('a', async () => {\n  console.log('ran');\n});\n");
   const started = Date.now();
-  assert.equal((await run(file, { untilLine: 4, timeoutMs: 2000 })).ended, 'timeout');
-  assert.equal((await run(file, { untilLine: 4, signal: AbortSignal.timeout(1000) })).ended, 'aborted');
+  assert.equal((await run(file, { untilLine: 5, timeoutMs: 2000 })).ended, 'timeout');
+  assert.equal((await run(file, { untilLine: 5, signal: AbortSignal.timeout(1000) })).ended, 'aborted');
   assert.ok(Date.now() - started < 10_000);
+  assert.throws(() => execFileSync('pgrep', ['-f', '^sleep 987']));
 });
 
 test('output over the limit says that some was dropped', async () => {

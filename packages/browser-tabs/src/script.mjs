@@ -1,4 +1,4 @@
-import { execFile, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
@@ -27,18 +27,52 @@ function upFrom(file, names) {
 
 const loading = (env, given) => ({ ...env, BROWSER_TABS_SCRIPT: JSON.stringify(given), NODE_OPTIONS: `${env.NODE_OPTIONS ?? ''} --disable-warning=DEP0205 --import=${pathToFileURL(NODE)}`.trim() });
 
+// Ends the command with everything it started, politely first when there is time to.
+async function execute(command, argv, { cwd, env, ending, graceMs = 100 }) {
+  let output = '';
+  let dropped = 0;
+  const code = await new Promise((resolve, reject) => {
+    const child = spawn(command, argv, { cwd, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const tell = name => {
+      try {
+        process.kill(-child.pid, name);
+      } catch {}
+    };
+    let killing;
+    ending.end = () => {
+      tell('SIGINT');
+      killing ??= setTimeout(() => tell('SIGKILL'), graceMs);
+    };
+    for (const stream of [child.stdout, child.stderr]) {
+      const decoder = new StringDecoder('utf8');
+      stream.on('data', chunk => {
+        output += decoder.write(chunk);
+        dropped += Math.max(0, output.length - KEPT_CHARS);
+        output = output.slice(-KEPT_CHARS);
+      });
+    }
+    child.once('error', reject);
+    child.once('exit', () => tell('SIGKILL'));
+    child.once('close', exit => {
+      clearTimeout(killing);
+      resolve(exit);
+    });
+    if (ending.reason) ending.end();
+  });
+  const shown = output.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '').trim();
+  return { code, output: dropped ? `[the first ${dropped} characters were dropped; write long output to a file]\n${shown}` : shown };
+}
+
 // Listing the tests loads the file, so the line stops that too. Then no test is reached
 // before the line, and the run itself stops there while it loads.
-async function testAt({ cli, named, file, line, args, cwd, env, signal }) {
+async function testAt({ cli, named, file, line, args, cwd, env, ending }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'script-tests-'));
   const list = path.join(dir, 'tests.json');
   const reached = path.join(dir, 'reached');
   try {
-    const said = await new Promise(resolve => {
-      execFile(process.execPath, [cli, 'test', named, '--list', '--reporter=json', ...args], { cwd, env: { ...loading(env, { file, line, test: true, reached }), PLAYWRIGHT_JSON_OUTPUT_NAME: list }, signal, killSignal: 'SIGKILL', maxBuffer: KEPT_CHARS * 16 }, (_, out, err) => resolve(out + err));
-    });
-    if (signal.aborted || fs.existsSync(reached)) return undefined;
-    if (!fs.existsSync(list)) throw refused(`Playwright could not list the tests in ${path.basename(file)}: ${said.trim().slice(-2000)}`);
+    const { output } = await execute(process.execPath, [cli, 'test', named, '--list', '--reporter=json', ...args], { cwd, env: { ...loading(env, { file, line, test: true, reached }), PLAYWRIGHT_JSON_OUTPUT_NAME: list }, ending });
+    if (ending.reason || fs.existsSync(reached)) return undefined;
+    if (!fs.existsSync(list)) throw refused(`Playwright could not list the tests in ${path.basename(file)}: ${output.slice(-2000)}`);
     const { suites = [], errors = [], config } = JSON.parse(fs.readFileSync(list, 'utf8'));
     const lines = [];
     const collect = suite => {
@@ -54,7 +88,7 @@ async function testAt({ cli, named, file, line, args, cwd, env, signal }) {
   }
 }
 
-async function commandFor({ file, args, cwd, env, line, joinable, signal }) {
+async function commandFor({ file, args, cwd, env, line, joinable, ending }) {
   if (file.endsWith('.py')) {
     if (!joinable) throw refused("in the user's Chrome a script is JavaScript; Python scripts run in a private browser");
     const python = upFrom(file, ['.venv/bin/python', 'venv/bin/python']) ?? (env.VIRTUAL_ENV ? path.join(env.VIRTUAL_ENV, 'bin/python') : 'python3');
@@ -72,7 +106,7 @@ async function commandFor({ file, args, cwd, env, line, joinable, signal }) {
   const config = upFrom(file, ['ts', 'js', 'mjs', 'cjs', 'mts', 'cts'].map(kind => `playwright.config.${kind}`));
   const named = file.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const folder = config ? path.dirname(config) : path.dirname(file);
-  const at = line && await testAt({ cli, named: `${named}$`, file, line, args, cwd: folder, env, signal });
+  const at = line && await testAt({ cli, named: `${named}$`, file, line, args, cwd: folder, env, ending });
   return {
     command: process.execPath, test: true, cwd: folder,
     argv: [cli, 'test', `${named}$${at ? `:${at}` : ''}`, '--workers=1', '--retries=0', '--reporter=line', '--timeout=0', ...args],
@@ -102,70 +136,37 @@ export async function runScript({ page, address, file: named, args = [], untilLi
   const file = fs.realpathSync(named);
   const problem = untilLine && !file.endsWith('.py') && whyNot(untilLine, fs.readFileSync(file, 'utf8'));
   if (problem) throw refused(`${path.basename(file)} cannot stop at line ${untilLine}: ${problem}. Nothing was run`);
-  const startedAt = Date.now();
-  const late = AbortSignal.timeout(timeoutMs);
-  const ready = signal ? AbortSignal.any([signal, late]) : late;
-  const { command, argv, test = false, cwd: folder } = await commandFor({ file, args, cwd, env: base, line: untilLine, joinable: Boolean(address), signal: ready });
-  if (ready.aborted) return { output: '', code: null, ended: signal?.aborted ? 'aborted' : 'timeout' };
-  const cdp = await page.context().newCDPSession(page);
-  const { targetInfo } = await cdp.send('Target.getTargetInfo');
-  await cdp.detach();
+  let door;
+  let served;
   const ending = { reason: undefined, end: () => {} };
   const end = reason => {
     ending.reason ??= reason;
+    door?.close();
     ending.end();
   };
-  const door = await relay({ address, contextId: targetInfo.browserContextId, stopped: () => end('stopped') });
-  const served = address ? undefined : await shared(page.context().browser()).catch(error => {
-    door.close();
-    throw error;
-  });
-  const given = {
-    file, args, line: untilLine, test, targetId: targetInfo.targetId, control: `http://127.0.0.1:${door.port}`,
-    ...(served ? { endpoint: served.endpoint } : { relay: `ws://127.0.0.1:${door.port}` }),
-  };
-  const env = test ? loading(base, given) : { ...base, BROWSER_TABS_SCRIPT: JSON.stringify(given) };
-  let output = '';
-  let dropped = 0;
-  const timer = setTimeout(() => end('timeout'), timeoutMs - (Date.now() - startedAt));
+  const timer = setTimeout(() => end('timeout'), timeoutMs);
   const aborted = () => end('aborted');
   signal?.addEventListener('abort', aborted, { once: true });
+  if (signal?.aborted) aborted();
   try {
-    const code = await new Promise((resolve, reject) => {
-      const child = spawn(command, argv, { cwd: folder, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
-      const tell = name => {
-        try {
-          process.kill(-child.pid, name);
-        } catch {}
-      };
-      let killing;
-      ending.end = () => {
-        door.close();
-        tell('SIGINT');
-        killing ??= setTimeout(() => tell('SIGKILL'), test ? END_MS : 100);
-      };
-      for (const stream of [child.stdout, child.stderr]) {
-        const decoder = new StringDecoder('utf8');
-        stream.on('data', chunk => {
-          output += decoder.write(chunk);
-          dropped += Math.max(0, output.length - KEPT_CHARS);
-          output = output.slice(-KEPT_CHARS);
-        });
-      }
-      child.once('error', reject);
-      child.once('exit', () => tell('SIGKILL'));
-      child.once('close', exit => {
-        clearTimeout(killing);
-        resolve(exit);
-      });
-      if (ending.reason || signal?.aborted) end('aborted');
-    });
-    const shown = output.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '').trim();
-    return { output: dropped ? `[the first ${dropped} characters were dropped; write long output to a file]\n${shown}` : shown, code, ended: ending.reason };
+    const { command, argv, test = false, cwd: folder } = await commandFor({ file, args, cwd, env: base, line: untilLine, joinable: Boolean(address), ending });
+    if (ending.reason) return { output: '', code: null, ended: ending.reason };
+    const cdp = await page.context().newCDPSession(page);
+    const { targetInfo } = await cdp.send('Target.getTargetInfo');
+    await cdp.detach();
+    door = await relay({ address, contextId: targetInfo.browserContextId, stopped: () => end('stopped') });
+    served = address ? undefined : await shared(page.context().browser());
+    const given = {
+      file, args, line: untilLine, test, targetId: targetInfo.targetId, control: `http://127.0.0.1:${door.port}`,
+      ...(served ? { endpoint: served.endpoint } : { relay: `ws://127.0.0.1:${door.port}` }),
+    };
+    const env = test ? loading(base, given) : { ...base, BROWSER_TABS_SCRIPT: JSON.stringify(given) };
+    const { output, code } = await execute(command, argv, { cwd: folder, env, ending, graceMs: test ? END_MS : 100 });
+    return { output, code, ended: ending.reason };
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener('abort', aborted);
-    door.close();
+    door?.close();
     await served?.leave();
   }
 }
