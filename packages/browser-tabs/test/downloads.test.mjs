@@ -43,3 +43,18 @@ test('an action returns the files it downloads', { timeout: 90_000 }, async t =>
   assert.ok(cut.error);
   assert.equal((await run('downloads')).downloads.length, 6);
 });
+
+test('closing the owner during a download leaves no file behind', async t => {
+  let finish;
+  const { run, host } = await open(t, {
+    '/': '<a href=/slow>slow</a>',
+    '/slow': (_, response) => { response.writeHead(200, { 'content-type': 'application/octet-stream', 'content-disposition': 'attachment; filename="slow.txt"' }); response.write('x'.repeat(4096)); finish = () => response.end(); },
+  });
+  const { snapshot } = await run('snapshot');
+  const { downloads: [slow] } = await run('act', { kind: 'click', ref: ref(snapshot, '"slow"') });
+  assert.equal(slow.state, 'running');
+  await host.tabs.closeOwner({ owner: 'session-a' });
+  finish();
+  await new Promise(resolve => setTimeout(resolve, 500));
+  assert.deepEqual(fs.existsSync(path.join(host.dir, 'out')) ? fs.readdirSync(path.join(host.dir, 'out')) : [], []);
+});

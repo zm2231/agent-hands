@@ -7,6 +7,7 @@ type Answer = { id?: number; method?: string; params?: Params; result?: Params; 
 
 type Saving = { tabId?: number; url?: string; name?: string; state: string; file?: string; bytes?: number };
 
+const TAB_KNOWN_MS = 5_000;
 const MOST_BYTES = 256 << 20;
 
 // 48 bits of the target id: the same tab keeps its number across connections, and it fits a JavaScript number.
@@ -86,9 +87,9 @@ export async function connectDebugPort(url: string, signal?: AbortSignal): Promi
   const saving = (guid: string, news: Partial<Saving>) => {
     const { tabId, ...download } = { state: "running", ...downloads.get(guid), ...news };
     downloads.set(guid, { tabId, ...download });
+    if (download.state !== "running") setTimeout(() => downloads.delete(guid), TAB_KNOWN_MS).unref();
     if (tabId === undefined || download.name === undefined) return;
     tell({ kind: "download", tabId, params: { id: guid, ...download } });
-    if (download.state !== "running") downloads.delete(guid);
   };
   const event = ({ method, params = {}, sessionId }: Answer) => {
     if (method === "Page.downloadWillBegin" && attached.has(sessionId!)) saving(String(params.guid), { tabId: attached.get(sessionId!) });

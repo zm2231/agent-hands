@@ -184,6 +184,10 @@ describe.each(["headless", "extension", "debug port"])("the same actions in a %s
     expect(broken).toMatchObject({ name: "cut.txt" });
     expect((await json("downloads", { id: broken.id })).downloads).toMatchObject([{ state: "failed" }]);
     expect((await json("downloads")).downloads).toHaveLength(4);
+    const { opened } = await json("click", { selector: "#pop" });
+    await call({ action: "evaluate", ref_id: opened[0].ref_id, expression: "fetch('/pop')" });
+    expect((await json("downloads")).downloads).toHaveLength(4);
+    await call({ action: "close", ref_id: opened[0].ref_id });
   });
 
   it("presses a load-more button until it is gone", async () => {

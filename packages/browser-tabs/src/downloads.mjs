@@ -46,8 +46,11 @@ export class Downloads {
 
   async save(entry, download, dir) {
     try {
-      const file = path.join(dir, entry.id, entry.name);
-      await download.saveAs(file);
+      const folder = path.join(dir, entry.id);
+      fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
+      const file = path.join(folder, entry.name);
+      // Unlike saveAs, a copy fails when closing the owner has removed the folder.
+      await fs.promises.copyFile(await download.path(), file, fs.constants.COPYFILE_FICLONE);
       entry.bytes = (await fs.promises.stat(file)).size;
       entry.file = file;
       entry.state = 'done';

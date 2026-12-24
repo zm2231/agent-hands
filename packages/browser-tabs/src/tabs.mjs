@@ -439,6 +439,7 @@ export class Tabs {
 
   // Files the last action started, given a moment to finish.
   async received(tab) {
+    if (tab.stopped || tab.opened.some(({ gone }) => gone)) await this.remains(() => tab.downloads.count === tab.downloaded);
     const files = tab.downloads.since(tab.downloaded).slice(-OPENED_NAMED);
     if (files.length > 0) await within(Promise.all(files.map(({ finished }) => finished)), DOWNLOAD_SOON_MS, 'still downloading').catch(() => {});
     return files;
@@ -521,6 +522,7 @@ export class Tabs {
     let opening = 0;
     tab.opened = [];
     tab.downloaded = tab.downloads.count;
+    tab.stopped = false;
     const fetching = new Set();
     const own = request => {
       try {
@@ -545,7 +547,10 @@ export class Tabs {
     const busy = () => loading || fetching.size > 0 || opening > 0;
     const { session } = tab;
     session?.on('Page.windowOpen', windowOpened);
-    const listeners = { request: started, requestfailed: ended, requestfinished: request => fetching.delete(request), response: answered, load: loaded, popup: () => { opening = Math.max(opening - 1, 0); } };
+    const listeners = { request: started, requestfailed: request => {
+      if (request === loading) tab.stopped = true;
+      ended(request);
+    }, requestfinished: request => fetching.delete(request), response: answered, load: loaded, popup: () => { opening = Math.max(opening - 1, 0); } };
     for (const [event, listener] of Object.entries(listeners)) page.on(event, listener);
     try {
       await run();
