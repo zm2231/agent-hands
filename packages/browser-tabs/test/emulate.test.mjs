@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { Chrome, Output, Tabs } from '../src/index.mjs';
+import { atWidth } from '../src/tabs.mjs';
 
 const PAGE = `<!doctype html><meta name=viewport content="width=device-width"><title>Phone</title><button id=go style="width: 200px; height: 80px">Go</button><button id=pop onclick="window.open('/pop')">Pop</button>
 <script>window.seen = []; for (const type of ['touchstart', 'touchend', 'mousedown', 'click']) go.addEventListener(type, () => seen.push(type));</script>`;
@@ -113,4 +114,13 @@ test('a pop-up that did not take the settings gets them again before its first a
   Object.assign(tab, { session: { send: async () => { throw new Error('still broken'); } }, following: Promise.reject(new Error('too early')) });
   await assert.rejects(tabs.followed(tab), /still broken/);
   await assert.rejects(tabs.followed(tab), /still broken/);
+});
+
+test('a picture drawn at the wrong size once is taken again, and one that stays wrong is scaled', async () => {
+  const camera = (...ratios) => async scale => {
+    const image = Buffer.alloc(24);
+    image.writeUInt32BE(Math.round(980 * 3 * scale * (ratios.length > 1 ? ratios.shift() : ratios[0])), 16);
+    return image;
+  };
+  for (const ratios of [[1], [2.512, 1], [2], [0.4, 2]]) assert.equal((await atWidth(980, 1 / 3, camera(...ratios))).readUInt32BE(16), 980);
 });

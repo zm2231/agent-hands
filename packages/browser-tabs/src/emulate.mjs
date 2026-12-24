@@ -71,4 +71,4 @@ export async function slowNetwork(session, network) {
   await session.send('Network.emulateNetworkConditions', { offline, latency, downloadThroughput: down, uploadThroughput: up });
 }
 
-export const slowCpu = (session, rate) => session.send('Emulation.setCPUThrottlingRate', { rate });
+export const slowCpu = async (session, rate) => session.send('Emulation.setCPUThrottlingRate', { rate });

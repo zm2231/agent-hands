@@ -241,7 +241,7 @@ export class UserChrome {
   private rest(tabId: number, claimed: Claimed): void {
     clearTimeout(claimed.timer);
     if (this.claimed.get(tabId) !== claimed) return;
-    claimed.timer = setTimeout(() => void this.letGo(tabId).catch(() => {}), this.idleMs);
+    claimed.timer = setTimeout(() => void this.letGo(tabId).catch((error: Error) => console.error(`[browser] ${error.message}`)), this.idleMs);
     claimed.timer.unref();
   }
 }

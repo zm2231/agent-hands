@@ -202,15 +202,14 @@ function isFunctionText(source) {
 // An expression as a function Playwright can run, calling it when it is itself
 // a function. Null when the source is a script of several statements.
 function reachable(element) {
-  const goal = element.closest('button, a, [role=button], [role=link]') ?? element;
   const box = element.getBoundingClientRect();
   const shown = ({ left, top, right, bottom }) => ({ left: Math.max(left, 0), top: Math.max(top, 0), right: Math.min(right, innerWidth), bottom: Math.min(bottom, innerHeight) });
   const areas = [...element.getClientRects()].map(shown).filter(({ left, top, right, bottom }) => right > left && bottom > top);
   const hits = (x, y) => {
     let hit = document.elementFromPoint(x, y);
     while (hit?.shadowRoot?.elementFromPoint(x, y) && hit.shadowRoot.elementFromPoint(x, y) !== hit) hit = hit.shadowRoot.elementFromPoint(x, y);
-    while (hit && hit !== goal) hit = hit.assignedSlot ?? hit.parentNode ?? hit.host;
-    return hit === goal;
+    while (hit && hit !== element) hit = hit.assignedSlot ?? hit.parentNode ?? hit.host;
+    return hit === element;
   };
   for (const steps of [2, 4, 16, 64]) {
     for (const { left, top, right, bottom } of areas) {
@@ -223,6 +222,21 @@ function reachable(element) {
     }
   }
   return null;
+}
+
+// Chrome can draw at another ratio than the page reports: for good when a raw command and Playwright each set one,
+// or for one picture while a phone's zoom is still being applied.
+export async function atWidth(width, scale, capture) {
+  let image;
+  let last;
+  for (let tries = 0; tries < 5; tries++) {
+    image = await capture(scale);
+    const drawn = image.readUInt32BE(16);
+    if (Math.abs(drawn - width) <= 2) break;
+    if (drawn === last) scale *= width / drawn;
+    last = drawn;
+  }
+  return image;
 }
 
 const plainNone = value => value === null || String(value).toLowerCase() === 'none';
@@ -1064,11 +1078,8 @@ export class Tabs {
       const area = box ? inside({ ...box, x: box.x + view.x, y: box.y + view.y }, cssContentSize) : fullPage ? { x: 0, y: 0, width: cssContentSize.width, height: cssContentSize.height } : view;
       if (area.width <= 0 || area.height <= 0) throw failure('action_failed', 'the element is outside the page, so there is nothing to capture');
       const capture = async (scale, format = 'png') => Buffer.from((await session.send('Page.captureScreenshot', { format, clip: { ...area, scale }, captureBeyondViewport: Boolean(box || fullPage) })).data, 'base64');
-      if (size !== 'css') return await capture(1, type);
-      const image = await capture(1 / ratio);
-      // Chrome can draw at another ratio than the page reports, when a raw command and Playwright each set one.
-      const width = image.readUInt32BE(16);
-      return Math.abs(width - area.width) > 2 ? await capture(area.width / width / ratio) : image;
+      if (type === 'jpeg') return await capture(1, type);
+      return await atWidth(area.width * (size === 'css' ? 1 : ratio), size === 'css' ? 1 / ratio : 1, capture);
     } finally {
       if (!shared) await session.detach().catch(() => {});
     }
