@@ -3,6 +3,9 @@ import { isUtf8 } from 'node:buffer';
 const ENTRIES = 500;
 const KEPT_BODY = 1 << 20;
 const KEPT_TOTAL = 10 << 20;
+// Chrome reports the compressed size, and text often grows tenfold once decoded.
+const COMPRESSED = 10;
+const CAPTURE_MS = 10_000;
 const KEPT_TYPES = new Set(['document', 'xhr', 'fetch']);
 const SECRET = /^(cookie|set-cookie|authorization|proxy-authorization)$|token|secret|api-?key|password|session|csrf|xsrf/i;
 
@@ -19,20 +22,23 @@ export class Requests {
     this.dropped = 0;
     this.count = 0;
     this.known = new WeakMap();
-    page.on('request', request => this.add(request));
-    page.on('response', response => {
-      const entry = this.add(response.request());
-      entry.response = response;
-      entry.status = response.status();
-    });
-    page.on('requestfailed', request => {
-      this.add(request).failed = request.failure()?.errorText || 'failed';
-    });
-    page.on('requestfinished', request => {
-      const entry = this.add(request);
-      entry.finishing = this.finish(entry).catch(() => {}).finally(() => { entry.done = true; });
-    });
-    page.requests().then(earlier => earlier.forEach(request => this.catchUp(request))).catch(() => {});
+    const listeners = {
+      request: request => this.add(request),
+      response: response => {
+        const entry = this.add(response.request());
+        entry.response = response;
+        entry.status = response.status();
+      },
+      requestfailed: request => { this.add(request).failed = request.failure()?.errorText || 'failed'; },
+      requestfinished: request => this.capture(this.add(request)),
+    };
+    for (const [event, listener] of Object.entries(listeners)) page.on(event, listener);
+    this.stop = () => {
+      for (const [event, listener] of Object.entries(listeners)) page.off(event, listener);
+      this.stopped = true;
+      this.clear();
+    };
+    page.requests().then(earlier => { if (!this.cleared) this.catchUp(earlier); }).catch(() => {});
   }
 
   add(request) {
@@ -48,24 +54,41 @@ export class Requests {
     return entry;
   }
 
-  catchUp(request) {
-    if (this.known.has(request)) return;
-    const entry = this.add(request);
-    const response = request.existingResponse();
-    if (response) {
-      entry.response = response;
-      entry.status = response.status();
+  catchUp(earlier) {
+    const since = this.entries;
+    this.entries = [];
+    for (const request of earlier) {
+      if (this.known.has(request)) continue;
+      const entry = this.add(request);
+      const response = request.existingResponse();
+      if (response) {
+        entry.response = response;
+        entry.status = response.status();
+      }
+      if (request.failure()) entry.failed = request.failure().errorText || 'failed';
+      else if (response && request.timing().responseEnd >= 0) this.capture(entry);
     }
-    if (request.failure()) entry.failed = request.failure().errorText || 'failed';
-    else if (response && request.timing().responseEnd >= 0) entry.finishing = this.finish(entry).catch(() => {}).finally(() => { entry.done = true; });
+    this.entries.push(...since);
+    this.dropped += this.entries.splice(0, Math.max(this.entries.length - ENTRIES, 0)).length;
+  }
+
+  capture(entry) {
+    let timer;
+    const late = new Promise(resolve => { timer = setTimeout(resolve, CAPTURE_MS); timer.unref(); });
+    entry.finishing = Promise.race([this.finish(entry).catch(() => {}), late]).finally(() => {
+      clearTimeout(timer);
+      entry.done = true;
+    });
   }
 
   async finish(entry) {
     entry.ms = Math.max(0, Math.round(entry.request.timing().responseEnd));
     entry.bytes = (await entry.request.sizes()).responseBodySize;
-    if (!KEPT_TYPES.has(entry.type) || entry.bytes > KEPT_BODY || !entry.response || (entry.status >= 300 && entry.status < 400)) return;
+    if (!KEPT_TYPES.has(entry.type) || !entry.response || (entry.status >= 300 && entry.status < 400)) return;
+    const { 'content-encoding': encoding } = entry.response.headers();
+    if (entry.bytes > (encoding && encoding !== 'identity' ? KEPT_BODY / COMPRESSED : KEPT_BODY)) return;
     const body = await entry.response.body();
-    if (body.length > KEPT_BODY || (body.length === 0 && entry.bytes > 0)) return;
+    if (this.stopped || entry.done || body.length > KEPT_BODY || (body.length === 0 && entry.bytes > 0)) return;
     entry.body = body;
     let total = 0;
     for (const kept of this.entries.toReversed()) {
@@ -81,6 +104,7 @@ export class Requests {
   clear() {
     this.entries = [];
     this.dropped = 0;
+    this.cleared = true;
   }
 }
 

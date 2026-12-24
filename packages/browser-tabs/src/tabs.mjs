@@ -883,6 +883,7 @@ export class Tabs {
     const body = await within(entry.response.body(), RESPOND_MS, 'the browser did not return the body in time').catch(() => null);
     this.stillOpen(tab);
     if (!body || (body.length === 0 && entry.bytes > 0)) return { missing: 'Chrome no longer has this body. Load the page again and ask before leaving it.' };
+    if (body.length > MAX_BODY) return { missing: `The body is ${body.length} bytes once decompressed, over the ${MAX_BODY} this can read.` };
     return { body };
   }
 
@@ -1193,10 +1194,12 @@ export class Tabs {
 
   drop(tab) {
     tab.gone ??= 'closed';
+    tab.requests.stop();
     this.tabs.delete(tab.id);
   }
 
   forget() {
+    for (const tab of this.tabs.values()) tab.requests.stop();
     this.tabs.clear();
     this.ending.clear();
     for (const [owner, pending] of this.contexts) {

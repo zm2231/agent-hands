@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import test from 'node:test';
+import { setImmediate } from 'node:timers/promises';
 import { gzipSync } from 'node:zlib';
+import { Requests } from '../src/requests.mjs';
 import { open } from './support.mjs';
 
 const answer = (type, body, headers = {}) => (_, response) => {
@@ -19,6 +22,7 @@ test('requests are listed with an id, and one is read with its headers and body'
     '/favicon.ico': '',
     '/data': answer('application/json', '{"ok":true}', { 'set-cookie': 'sid=hush-2', 'x-api-key': 'hush-3' }),
     '/zipped': answer('application/json', gzipSync(JSON.stringify('z'.repeat(9000))), { 'content-encoding': 'gzip' }),
+    '/bomb': answer('application/json', gzipSync(Buffer.alloc(11 << 20, 'z')), { 'content-encoding': 'gzip' }),
     '/image': answer('image/png', binary),
     '/from': (_, response) => { response.writeHead(302, { location: '/data' }); response.end(); },
     '/big': answer('text/plain', 'b'.repeat(2 << 20)),
@@ -26,7 +30,7 @@ test('requests are listed with an id, and one is read with its headers and body'
     '/cut': (_, response) => { response.writeHead(200, { 'content-length': '50' }); response.write('part'); setTimeout(() => response.destroy(), 50); },
     '/slow': (_, response) => { response.writeHead(200, { 'content-type': 'text/plain' }); response.write('start'); },
   });
-  for (const path of ['/data', '/zipped', '/image', '/from', '/missing', '/big', '/huge', '/cut']) await run('evaluate', ask(path));
+  for (const path of ['/data', '/zipped', '/image', '/from', '/missing', '/big', '/huge', '/bomb', '/cut']) await run('evaluate', ask(path));
   await run('evaluate', { expression: 'fetch("/slow"); fetch("/data", { method: "POST", body: "name=Ada" }).then(r => r.text())' });
   const { requests, entries } = await run('requests');
   assert.equal(requests.split('\n').length, entries);
@@ -51,6 +55,7 @@ test('requests are listed with an id, and one is read with its headers and body'
   assert.equal(big.truncated, true);
   assert.equal(fs.statSync(big.file).size, 2 << 20);
   assert.match((await read('/huge')).missing, /over the 10485760/);
+  assert.match((await read('/bomb')).missing, /11534336 bytes once decompressed/);
   assert.match((await read('/cut')).missing, /It failed \(net::/);
   assert.match((await read('/slow')).missing, /still running/);
   const posted = requests.split('\n').find(line => line.includes('  POST  ')).split(' ')[0];
@@ -75,4 +80,47 @@ test('only the latest 500 requests are kept, and the rest are counted', async t 
   const { entries, dropped } = await run('requests');
   assert.equal(entries, 500);
   assert.ok(dropped >= 21);
+});
+
+function fakePage(earlier) {
+  const page = new EventEmitter();
+  page.requests = () => earlier;
+  return page;
+}
+const fakeRequest = (url, over = {}) => ({ method: () => 'GET', url: () => url, resourceType: () => 'fetch', existingResponse: () => null, failure: () => null, timing: () => ({ responseEnd: 1 }), ...over });
+const urls = recorder => recorder.entries.map(({ url }) => url);
+
+test('earlier requests come first, and do not return after a clear', async () => {
+  const earlier = Promise.resolve([fakeRequest('early')]);
+  const page = fakePage(earlier);
+  const recorder = new Requests(page);
+  page.emit('request', fakeRequest('late'));
+  await earlier;
+  await setImmediate();
+  assert.deepEqual(urls(recorder), ['early', 'late']);
+
+  const cleared = new Requests(fakePage(earlier));
+  cleared.clear();
+  await setImmediate();
+  assert.deepEqual(urls(cleared), []);
+});
+
+test('a stopped recorder listens to nothing and keeps nothing', async () => {
+  const page = fakePage(Promise.resolve([]));
+  const recorder = new Requests(page);
+  page.emit('request', fakeRequest('one'));
+  recorder.stop();
+  page.emit('request', fakeRequest('two'));
+  assert.deepEqual(urls(recorder), []);
+  assert.equal(page.eventNames().length, 0);
+});
+
+test('a read Chrome never answers ends in time', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const page = fakePage(Promise.resolve([]));
+  const recorder = new Requests(page);
+  page.emit('requestfinished', fakeRequest('stuck', { sizes: () => new Promise(() => {}) }));
+  t.mock.timers.tick(10_000);
+  await recorder.entries[0].finishing;
+  assert.equal(recorder.entries[0].done, true);
 });

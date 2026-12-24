@@ -615,8 +615,8 @@ export class Sessions {
         return { requests: requests ? requests.split("\n") : [], ...(dropped ? { dropped } : {}) };
       }
       case "network get": {
-        const { request, body, file, bytes, missing } = await tabs.request({ ...at, limit: LIMIT, id: String(command.id), secrets: command.secrets === true });
-        return { request, ...(missing ? { missing } : body === undefined ? { path: file, bytes } : { body }) };
+        const { request, requestFile, body, file, bytes, missing } = await tabs.request({ ...at, limit: LIMIT, id: String(command.id), secrets: command.secrets === true });
+        return { request, ...(requestFile ? { requestPath: requestFile } : {}), ...(missing ? { missing } : body === undefined ? { path: file, bytes } : { body }) };
       }
       case "set viewport": {
         const viewport = { width: Number(command.width), height: Number(command.height) };
