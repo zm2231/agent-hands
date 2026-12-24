@@ -117,7 +117,7 @@ One tool (`browser`) drives two kinds of browser. Call `help` for the full refer
 - **Your Chrome**, with your logins. This is the default. Agents see your open tabs with `tabs` and work only in the ones they pick; a new tab opens in the background.
 - **Named headless browsers**, private to the agent that opens them, for pages that need no login.
 
-The same actions work in both: `open`, `find`, `text`, `links`, `html`, `screenshot`, `click`, `hover`, `type`, `press_key`, `select`, `drag`, `upload`, `scroll`, `wait`, `navigate`, `evaluate`, `console`, `network`, `dialog`, `resize`, `load_all`, `raw` and `close`. `open` shows elements as `[ref=e12]`; pass `"ref": "e12"`, a `selector`, or the element's `role` and `name`, `label` or `test_id`. Frames from other sites, such as payment forms, work the same way.
+The same actions work in both: `open`, `find`, `text`, `links`, `html`, `screenshot`, `click`, `hover`, `type`, `press_key`, `select`, `drag`, `upload`, `scroll`, `wait`, `navigate`, `evaluate`, `console`, `network`, `dialog`, `resize`, `load_all`, `raw` and `close`. `open` shows elements as `[ref=e12]`; pass `"ref": "e12"`, a `selector`, or the element's `role` and `name`, `label` or `test_id`. Elements in frames from other sites, such as payment forms, work by `ref`.
 
 In your Chrome, `stop` lets go of the tabs and leaves them open. A tab is also let go after 20 minutes without use.
 

@@ -55,6 +55,26 @@ function valuesFor(workflow: Workflow, given: Record<string, unknown>): Map<stri
   return values;
 }
 
+// A step edited after it submitted still counts as tried, or a rewind would submit twice.
+function triedIn(steps: Step[], before: Step[], tried: Set<number>): Set<number> {
+  const same = (a: Step, b: Step) => isDeepStrictEqual({ ...a, submits: undefined }, { ...b, submits: undefined });
+  const shorter = Math.min(steps.length, before.length);
+  let start = 0;
+  while (start < shorter && same(steps[start], before[start])) start++;
+  let end = 0;
+  while (end < shorter - start && same(steps[steps.length - 1 - end], before[before.length - 1 - end])) end++;
+  const untried = before.filter((_, index) => !tried.has(index));
+  const changed = steps.slice(start, steps.length - end).map((step, index) => ({ step, index: start + index })).filter(({ step }) => !untried.some((old) => same(step, old)) || [...tried].some((index) => same(step, before[index])));
+  return new Set([...tried].flatMap((index) => {
+    if (index < start) return [index];
+    if (index >= before.length - end) return [index + steps.length - before.length];
+    const old = before[index];
+    const kept = changed.filter(({ step }) => same(step, old));
+    const alike = changed.filter(({ step }) => step.submits || step.action === old.action);
+    return (kept.length > 0 ? kept : alike.length > 0 ? alike : changed).map((found) => found.index);
+  }));
+}
+
 class Run {
   readonly id = newId();
   state: State = "running";
@@ -218,10 +238,7 @@ class Run {
     if (options.from === undefined && this.tried.has(from)) throw new Error(`Step ${from + 1} (${this.describe(steps[from])}) submits and was already tried, so it may have gone through. ${this.choices(from, steps.length)}.`);
     if (this.refId === undefined && from > 0) throw new Error("This run has no open tab. Start the workflow again.");
     this.untilIndex(steps, start.until);
-    if (steps.length !== this.steps.length || steps.some((step, index) => !same(step, this.steps[index]))) {
-      const submitted = [...this.tried].map((index) => this.steps[index]);
-      this.tried = new Set(steps.flatMap((step, index) => step.submits && this.tried.has(index) || submitted.some((old) => same({ ...step, submits: old.submits }, old)) ? [index] : []));
-    }
+    this.tried = triedIn(steps, this.steps, this.tried);
     this.steps = steps;
     this.start = start;
     this.next = from;

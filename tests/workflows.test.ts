@@ -173,6 +173,9 @@ describe("workflows", { timeout: 30_000 }, () => {
     expect(orders).toBe(1);
     write("order", { inputs: ["email"], steps: [order()[0], { action: "wait", ms: 1 }, ...order().slice(1, 4), { action: "click", role: "button", name: "Place order" }] });
     expect(await ok({ run, from: 2, allow_submits: true })).toMatch(/paused before step 6 .*already tried/);
+    write("order", { inputs: ["email"], steps: [order()[0], { action: "wait", ms: 2 }, ...order().slice(1, 4), { action: "click", role: "button", name: "Place", exact: false }] });
+    expect(await ok({ run, from: 2, allow_submits: true })).toMatch(/paused before step 6 .*already tried/);
+    expect(orders).toBe(1);
     expect(await ok({ run, from: 6 })).toContain("state: done");
     await vi.waitFor(() => expect(orders).toBe(2));
   });
