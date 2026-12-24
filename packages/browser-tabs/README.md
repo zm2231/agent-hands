@@ -15,6 +15,7 @@ await tabs.act({ owner: 'agent-1', tab, kind: 'click', ref: 'e6' });
 
 - `snapshot` lists the page with element refs such as `e6`. Refs also work inside iframes and open shadow DOM.
 - `open`, `navigate` and `act` return once the page has loaded, the data it requested has arrived and it has gone 100 ms without changes, at most two seconds after the action lands or the page loads. If it is still busy, the result has `settled: false`. For something that shows up later, use `wait`. An action that closes its own tab returns `closed: true`.
+- `navigate` first stops a script that has held the page for three seconds, because Chrome would otherwise wait for it to end.
 - A ref that no longer matches fails at once with `stale_ref`.
 - `evaluate` takes an expression, a function, or a script, which may use `await` and `return`. A script's result is its last value. With a `ref`, give a function such as `element => element.value`. After `timeoutMs` the call fails with `timeout`, but the script can still finish in the page. One that is still blocking the page three seconds later is stopped partway, and the error says so. When a script opens a dialog the call returns, and the script gets its time limit again once the dialog is answered.
 - Tabs that a page opens belong to the same owner, and `opened` in the result of the action names them.

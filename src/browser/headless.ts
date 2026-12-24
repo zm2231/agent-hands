@@ -391,8 +391,9 @@ export class HeadlessBrowsers {
         const { value } = part.ref
           ? await this.evaluated(tabs, at, "element => element.outerHTML", part.ref)
           : await this.evaluated(tabs, at, part.selector
-            ? `(() => { const element = document.querySelector(${JSON.stringify(part.selector)}); if (!element) throw new Error("no element matches the selector"); return element.outerHTML; })()`
+            ? `document.querySelector(${JSON.stringify(part.selector)})?.outerHTML ?? ""`
             : "document.documentElement.outerHTML");
+        if (part.selector && value === "") throw new Error(`nothing on the page matches ${JSON.stringify(part.selector)}`);
         return { ref_id: refId, ...await storedResult("html", value) };
       }
       case "network": {
