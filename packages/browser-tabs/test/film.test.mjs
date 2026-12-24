@@ -31,3 +31,34 @@ test('a film is refused when it is too long or has too many pictures', async () 
   await assert.rejects(tabs.film({ ms: 60_000 }), /100 to 10000 ms/);
   await assert.rejects(tabs.film({ frames: 40 }), /2 to 12 frames/);
 });
+
+test('a film waits until its element can be clicked, survives a page change, reports a new tab, and never clicks once it is over', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tabs-film-'));
+  const chrome = new Chrome({ dir: path.join(root, 'chrome'), executablePath: process.env.BROWSER_TABS_CHROME });
+  const tabs = new Tabs({ browser: chrome, output: new Output(path.join(root, 'out')) });
+  t.after(async () => {
+    await chrome.close();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const file = path.join(root, 'page.html');
+  fs.writeFileSync(file, `<title>Film</title><button id=late disabled onclick="document.body.style.background = 'red'">Late</button><a id=pop href="about:blank#new" target=_blank>Pop</a><a id=go href="about:blank#there">Go</a><button id=ask onclick="window.clicks = (window.clicks ?? 0) + 1">Ask</button><script>setTimeout(() => { late.disabled = false; }, 1500)</script>`);
+  const { tab } = await tabs.open({ owner: 'a', url: `file://${file}` });
+  const at = { owner: 'a', tab };
+  const late = await tabs.film({ ...at, selector: '#late', ms: 400, frames: 3 });
+  assert.equal(late.frames.length, 3);
+  assert.ok(!late.frames[0].image.equals(late.frames[2].image));
+  assert.equal((await tabs.film({ ...at, selector: '#pop', ms: 400, frames: 3 })).opened.length, 1);
+
+  const page = tabs.page(at);
+  await page.evaluate(() => { setTimeout(() => confirm('Sure?'), 5); });
+  const asked = await tabs.film({ ...at, selector: '#ask', ms: 5000, frames: 3 });
+  assert.equal(asked.dialog.message, 'Sure?');
+  assert.equal(asked.frames.length, 0);
+  await tabs.dialog({ ...at, accept: false });
+  await new Promise(resolve => setTimeout(resolve, 1000));
+  assert.equal(await page.evaluate(() => window.clicks ?? 0), 0);
+
+  const gone = await tabs.film({ ...at, selector: '#go', ms: 600, frames: 3 });
+  assert.match(gone.url, /#there$/);
+  assert.ok(gone.frames.length >= 2);
+});

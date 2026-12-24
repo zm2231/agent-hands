@@ -32,7 +32,7 @@ export function print(command: Command, data: Data, session: string): string {
       ...(data.areas ?? []).map((area: Data) => `  ${area.width}x${area.height} at ${area.x},${area.y}`),
       ...(data.more_areas ? [`  and ${data.more_areas} smaller areas`] : []),
     ].join("\n");
-    case "film": return `✓ ${data.times.length} pictures over ${(data.times.at(-1) / 1000).toFixed(1)} s, saved to ${data.path}\n  ${data.still_after_ms === undefined ? "Still moving at the end" : `Nothing moved after ${(data.still_after_ms / 1000).toFixed(2)} s`}`;
+    case "film": return data.times.length === 1 ? `✓ 1 picture, saved to ${data.path}\n  The page changed before another could be taken` : `✓ ${data.times.length} pictures over ${(data.times.at(-1) / 1000).toFixed(1)} s, saved to ${data.path}\n  ${data.still_after_ms === undefined ? "Still moving at the end" : `Nothing moved after ${(data.still_after_ms / 1000).toFixed(2)} s`}`;
     case "accessibility": return [
       ...problemLines("accessibility", data),
       ...(data.more_problems ? [`and ${data.more_problems} more`] : []),

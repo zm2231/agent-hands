@@ -588,7 +588,9 @@ export class Sessions {
       }
       case "film": {
         const path = typeof command.path === "string" ? command.path : join(tmpdir(), `z-agent-browser-${session.name}-${Date.now()}.png`);
-        const { frames, ...state } = await tabs.film({ ...at, ...target, ms: command.ms as number | undefined, frames: command.frames as number | undefined });
+        const { frames, ...state } = await noted(tabs.film({ ...at, ...target, ms: command.ms as number | undefined, frames: command.frames as number | undefined }));
+        if (state.closed) session.notes.push("The page closed its own tab.");
+        if (frames.length === 0) throw new Error("The page closed or opened a dialog before the first picture.");
         const { image, ...strip } = filmStrip(frames);
         writeFileSync(path, image);
         return { ...state, path, ...strip };
