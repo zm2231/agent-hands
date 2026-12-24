@@ -102,7 +102,8 @@ export class DownloadLimits {
     else {
       guid = path.basename(await download.path().catch(() => ''));
       if (guid) this.finish(guid);
-      limit = this.refused.get(guid)?.limit;
+      // A file that completed within the limits is kept, even if a cancel was already on its way.
+      if (!fs.existsSync(path.join(this.folder, guid))) limit = this.refused.get(guid)?.limit;
     }
     this.refused.delete(guid);
     if (limit) {

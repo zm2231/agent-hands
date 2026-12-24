@@ -189,7 +189,7 @@ test('a browser that dies takes unfinished and finished downloads with it', asyn
   assert.deepEqual(files(path.join(host.dir, 'out')), []);
 });
 
-test('limits end with their context, and a cancel that Chrome never answers still gives a failure', { timeout: 10_000 }, async t => {
+test('limits end with their context, and a cancel that Chrome never answers does not decide the outcome', { timeout: 10_000 }, async t => {
   const awake = setInterval(() => {}, 1000);
   t.after(() => clearInterval(awake));
   const folder = fs.mkdtempSync(path.join(process.env.TMPDIR ?? '/tmp', 'limits-'));
@@ -210,4 +210,11 @@ test('limits end with their context, and a cancel that Chrome never answers stil
   const entry = { id: 'd', name: 'n', state: 'running' };
   await limits.save(entry, { url: () => 'u', suggestedFilename: () => 'n', failure: async () => 'canceled' });
   assert.deepEqual([entry.state, entry.error], ['failed', 'canceled']);
+
+  session.emit('Browser.downloadWillBegin', { guid: 'h', url: 'u', suggestedFilename: 'n' });
+  session.emit('Browser.downloadProgress', { guid: 'h', state: 'inProgress', receivedBytes: 0, totalBytes: 11 });
+  fs.writeFileSync(path.join(folder, 'h'), 'small');
+  const kept = { id: 'k', name: 'n', state: 'running' };
+  await limits.save(kept, { url: () => 'u', suggestedFilename: () => 'n', failure: async () => null, path: async () => '/elsewhere/h' });
+  assert.deepEqual([kept.state, kept.bytes, fs.existsSync(path.join(folder, 'h'))], ['done', 5, false]);
 });
