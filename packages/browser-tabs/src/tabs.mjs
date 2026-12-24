@@ -828,6 +828,7 @@ export class Tabs {
     try {
       await this.guarded(tab, async () => {
         await this.present(tab, ...(params.refs ?? []));
+        await this.pictured(tab);
         const run = async () => { value = await work(tab.page, ref => this.locate(tab, ref)); };
         if (params.settle) settled = await this.settled(tab, run);
         else await run();
@@ -845,6 +846,7 @@ export class Tabs {
     const tab = this.tab(params);
     if (tab.dialog) throw failure('dialog_open', 'a dialog is open; answer it with the dialog action first');
     if (this.scripted.has(owner)) throw failure('invalid', 'another script is running in this browser; wait for it to end');
+    await this.pictured(tab);
     const context = tab.page.context();
     const before = new Set(context.pages());
     this.scripted.add(owner);
@@ -1105,7 +1107,7 @@ export class Tabs {
         try {
           await this.filmed(tab, session, params, film);
         } finally {
-          if (!shared) session.detach().catch(() => {});
+          if (!shared) Promise.resolve(tab.picturing).then(() => session.detach()).catch(() => {});
         }
       }, ms + 3 * ACTION_TIMEOUT_MS);
     } catch (error) {
@@ -1143,9 +1145,18 @@ export class Tabs {
     if (refused) throw refused;
   }
 
+  // A picture that ran out of time can still be on its way, and would move the next one, so that waits for it.
+  async pictured(tab) {
+    const earlier = tab.picturing;
+    if (!earlier) return;
+    await within(earlier, BLOCKED_MS, 'Chrome is still taking an earlier picture. Try again').catch(error => {
+      if (tab.picturing === earlier) tab.picturing = null;
+      throw error;
+    });
+  }
+
   // On Linux, Chrome can leave a screenshot of a tab that is not in front waiting for a frame it never draws.
   // Asking for another makes it draw one. That one has no clip: a clip also moves the picture being taken.
-  // A picture that ran out of time can still be on its way, and would move the next one, so that waits for it.
   async drawn(tab, shoot) {
     const shared = Boolean(tab.emulated?.device);
     let session = shared ? Promise.resolve(tab.session) : undefined;
@@ -1156,13 +1167,7 @@ export class Tabs {
       } catch {}
     }, REDRAW_MS);
     try {
-      const earlier = tab.picturing;
-      if (earlier) {
-        await within(earlier, BLOCKED_MS, 'Chrome is still taking an earlier picture. Try again').catch(error => {
-          if (tab.picturing === earlier) tab.picturing = null;
-          throw error;
-        });
-      }
+      await this.pictured(tab);
       const shot = shoot();
       const done = shot.then(() => {}, () => {}).then(() => { if (tab.picturing === done) tab.picturing = null; });
       tab.picturing = done;

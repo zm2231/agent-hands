@@ -58,6 +58,10 @@ test('a film waits until its element can be clicked, survives a page change, rep
   await new Promise(resolve => setTimeout(resolve, 1000));
   assert.equal(await page.evaluate(() => window.clicks ?? 0), 0);
 
+  let ended = false;
+  tabs.tab(at).picturing = new Promise(resolve => setTimeout(resolve, 400)).then(() => { ended = true; tabs.tab(at).picturing = null; });
+  assert.equal((await tabs.use(at, async own => { await own.screenshot(); return ended; })).value, true);
+
   const gone = await tabs.film({ ...at, selector: '#go', ms: 600, frames: 3 });
   assert.match(gone.url, /#there$/);
   assert.ok(gone.frames.length >= 2);
