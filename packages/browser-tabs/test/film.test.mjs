@@ -72,9 +72,11 @@ test('a film waits until its element can be clicked, survives a page change, rep
   assert.ok(gone.frames.length >= 2);
 });
 
-test('a picture waits for an earlier one that ran out of time, and gives up on one that never ends', async () => {
+test('a picture waits for an earlier one that ran out of time, and gives up on one that never ends', async t => {
+  const awake = setInterval(() => {}, 1000);
+  t.after(() => clearInterval(awake));
   const tabs = new Tabs({ browser: {}, output: {} });
-  const tab = { page: { context: () => ({ newCDPSession: async () => ({ send: async () => {}, detach: async () => {} }) }) } };
+  const tab = { page: { context: () => ({ newCDPSession: async () => ({ on() {}, off() {}, send: async () => {}, detach: async () => {} }) }) } };
   const events = [];
   let finish;
   const slow = tabs.drawn(tab, () => new Promise(resolve => { finish = resolve; }));
