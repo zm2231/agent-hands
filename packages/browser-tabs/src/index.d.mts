@@ -92,11 +92,11 @@ export class Tabs {
   console(params: Limited & { errors?: boolean; clear?: boolean }): Promise<TabState & Paged & { console: string; entries: number; dropped?: number }>;
   /** The page's latest 500 requests since this tab was opened or claimed, one per line with its id. `failed` keeps those that failed or were answered with an error. */
   requests(params: Limited & { filter?: string; failed?: boolean; clear?: boolean }): Promise<TabState & Paged & { requests: string; entries: number; dropped?: number }>;
-  /** One request with its headers and response body. Cookie, authorization and token headers show only their length unless `secrets` is true. A body that is not text is only in `file`, and `missing` says why there is none. */
   /** Tells a tab of a download its browser saved itself. Call it again with the same id as the download ends. */
   report(params: OwnedTab & { download: Download }): void;
   /** With `id`, waits up to 30 seconds for that download. */
   downloads(params: OwnedTab & { id?: string }): Promise<{ tab: string; downloads: Download[] }>;
+  /** One request with its headers and response body. Cookie, authorization and token headers show only their length unless `secrets` is true. A body that is not text is only in `file`, and `missing` says why there is none. */
   request(params: Limited & { id: string; secrets?: boolean }): Promise<TabState & Paged & { request: string; requestFile?: string; body?: string; missing?: string }>;
   /** `scale` css gives one image pixel per CSS pixel on a high-density screen. */
   screenshot(params: OwnedTab & Part & { fullPage?: boolean; scale?: 'css' | 'device'; type?: 'png' | 'jpeg' }): Promise<TabState & { file?: string; bytes?: number; width?: number; height?: number }>;
