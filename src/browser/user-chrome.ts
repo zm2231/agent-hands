@@ -26,7 +26,7 @@ export class UserChrome {
   private readonly numbers = new Map<string, number>();
   private readonly targets = new WeakMap<Page, Promise<string>>();
   private readonly queue = new KeyedQueue();
-  private readonly stops = new Map<number, number>();
+  private readonly calls = new Set<{ tabId: number; stopped: boolean }>();
 
   private constructor(private readonly bridge: Bridge, private readonly context: Context, private readonly tabs: Tabs, private readonly dir: string, private readonly idleMs: number) {
     this.actions = new PageActions(tabs, OWNER, (tab) => this.refOf(tab));
@@ -70,9 +70,10 @@ export class UserChrome {
   }
 
   hold<T>(tabId: number, work: (tab: string) => Promise<T>): Promise<T> {
-    const stops = this.stops.get(tabId);
+    const call = { tabId, stopped: false };
+    this.calls.add(call);
     const refuseAfterStop = () => {
-      if (this.stops.get(tabId) !== stops) throw new Error("The tab was let go before this ran.");
+      if (call.stopped) throw new Error("The tab was let go before this ran.");
     };
     return this.queue.run(String(tabId), async () => {
       refuseAfterStop();
@@ -90,7 +91,7 @@ export class UserChrome {
         if (this.isOpen(claimed)) this.rest(tabId, claimed);
         else if (this.claimed.get(tabId) === claimed) this.drop(tabId, claimed);
       }
-    });
+    }).finally(() => this.calls.delete(call));
   }
 
   async open<T>(url: string, signal: AbortSignal | undefined, work: (tabId: number, tab: string, landed: Landed) => Promise<T>): Promise<T> {
@@ -118,7 +119,7 @@ export class UserChrome {
   }
 
   async release(tabId: number): Promise<void> {
-    this.stops.set(tabId, (this.stops.get(tabId) ?? 0) + 1);
+    for (const call of this.calls) if (call.tabId === tabId) call.stopped = true;
     await this.letGo(tabId);
   }
 

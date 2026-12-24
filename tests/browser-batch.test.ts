@@ -124,7 +124,7 @@ describe("in the user's Chrome", { timeout: 30_000 }, () => {
     expect(text).toContain("Ready");
   });
 
-  const timedOutOpen = "result: 0 of 2 steps done; out of time during step 1 (open), so its tab closes if it still opens; 1 not run";
+  const timedOutOpen = "result: 0 of 2 steps done; out of time during step 1 (open), and a new tab may still be open; 1 not run";
 
   it("creates no tab once time has run out", async () => {
     await closeBrowserConnection();
@@ -393,7 +393,7 @@ describe("in a headless browser", { timeout: 60_000 }, () => {
     });
     try {
       const { text, failed } = await direct({ browser: `late-${method}`, steps: [{ action: "open", url: base }, { action: "evaluate", expression: "1" }] }, AbortSignal.timeout(1500));
-      expect({ text, failed }).toEqual({ text: "result: 0 of 2 steps done; out of time during step 1 (open), so its tab closes if it still opens; 1 not run", failed: true });
+      expect({ text, failed }).toEqual({ text: "result: 0 of 2 steps done; out of time during step 1 (open), and a new tab may still be open; 1 not run", failed: true });
       release();
       await vi.waitFor(async () => {
         const list = await surface.handle("browser", { action: "tabs", browser: `late-${method}` }, {} as Context).catch((error) => ({ content: [{ text: String(error) }], isError: true }));
