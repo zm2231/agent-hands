@@ -2,7 +2,7 @@ export interface Problem { problem: string; element?: string; selector?: string;
 export type Layout = {
   element?: string; box?: string; in_view?: boolean; styles?: Record<string, string>;
   page: { width: number; height: number; view: string };
-  problems: Problem[]; shortened?: string[]; hidden?: string[]; more_problems?: number; frames_not_checked?: number;
+  problems: Problem[]; shortened?: string[]; more_shortened?: number; hidden?: string[]; more_hidden?: number; more_problems?: number; frames_not_checked?: number;
 };
 
 function inspect(target?: Element): Layout {
@@ -113,7 +113,8 @@ function inspect(target?: Element): Layout {
     const own = { box: element.getBoundingClientRect(), style, element, x: cuts(style.overflowX), y: cuts(style.overflowY) };
     for (const clipper of [own, ...clippers(element)]) {
       const { box } = clipper;
-      if (box.width <= TINY || box.height <= TINY || left >= box.right - SLACK || right <= box.left + SLACK || top >= box.bottom - SLACK || bottom <= box.top + SLACK) return void hidden.add(selectorOf(element));
+      const outside = clipper.x && (box.width <= TINY || left >= box.right - SLACK || right <= box.left + SLACK) || clipper.y && (box.height <= TINY || top >= box.bottom - SLACK || bottom <= box.top + SLACK);
+      if (outside) return void hidden.add(selectorOf(element));
       const { wide, tall, tooWide, tooTall } = past(box);
       const across = clipper.x && tooWide && (clipper === own || !isSlide(element, clipper.element));
       if (!across && !(clipper.y && tooTall)) continue;
@@ -184,7 +185,8 @@ function inspect(target?: Element): Layout {
     return coverOf(element);
   };
 
-  const lists = () => ({ ...(shortened.length ? { shortened: shortened.slice(0, MOST) } : {}), ...(hidden.size ? { hidden: [...hidden].slice(0, MOST) } : {}) });
+  const named = (list: "shortened" | "hidden", all: string[]) => all.length === 0 ? {} : { [list]: all.slice(0, MOST), ...(all.length > MOST ? { [`more_${list}`]: all.length - MOST } : {}) };
+  const lists = () => ({ ...named("shortened", shortened), ...named("hidden", [...hidden]) });
   const start = [scrollX, scrollY];
   const moved = new Map<Element, [number, number]>();
   const remember = (element: Element) => {
@@ -194,7 +196,12 @@ function inspect(target?: Element): Layout {
     for (const [element, [left, top]] of moved) element.scrollTo({ left, top, behavior: "instant" });
     scrollTo({ left: start[0], top: start[1], behavior: "instant" });
     if (!scrolled) return;
-    const swallow = (event: Event) => event.stopImmediatePropagation();
+    const settled = new Map([root, ...moved.keys()].map((element) => [element, [element.scrollLeft, element.scrollTop]]));
+    const swallow = (event: Event) => {
+      const element = event.target === document ? root : event.target as Element;
+      const [left, top] = settled.get(element) ?? [];
+      if (element.scrollLeft === left && element.scrollTop === top) event.stopImmediatePropagation();
+    };
     for (const type of ["scroll", "scrollend"]) addEventListener(type, swallow, true);
     requestAnimationFrame(() => requestAnimationFrame(() => {
       for (const type of ["scroll", "scrollend"]) removeEventListener(type, swallow, true);

@@ -64,6 +64,8 @@ describe("the layout check", { timeout: 60_000 }, () => {
     await layout({ selector: "#low" });
     const moved = await read(`new Promise((done) => setTimeout(() => done(JSON.stringify([scrollY, document.querySelector(".list").scrollTop, ...seen.filter(Boolean)])), 300))`);
     expect(JSON.parse(moved)).toEqual([0, 0]);
+    await layout();
+    expect(await read(`new Promise((done) => { seen.length = 0; scrollTo(0, 70); setTimeout(() => done(String(seen.includes("scroll"))), 300); })`)).toBe("true");
     const after = await read(`new Promise((done) => { scrollTo(0, 50); setTimeout(() => done(String(seen.includes("scroll"))), 300); })`);
     expect(after).toBe("true");
   });
@@ -92,6 +94,13 @@ describe("the layout check", { timeout: 60_000 }, () => {
     const { problems, hidden } = await layout();
     expect(problems).toEqual([]);
     expect(hidden).toEqual(expect.arrayContaining(["#gone", "#lost"]));
+    const many = await open(`${CLEAN}<div style="height: 0; overflow: hidden">${"<p>Gone</p>".repeat(50)}</div>`);
+    expect(await many()).toMatchObject({ problems: [], more_hidden: 10 });
+  });
+
+  it("reports text that shows entirely outside its box", async () => {
+    const layout = await open(`${CLEAN}<div id=below style="height: 20px; width: 200px; padding-top: 0; margin-bottom: 60px"><span style="position: relative; top: 40px">Below</span></div>`);
+    expect(await layout()).toMatchObject({ problems: [{ problem: "text runs out of its box", selector: "#below" }] });
   });
 
   it("looks inside web components, and counts a dialog's cover once", async () => {
