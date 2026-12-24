@@ -22,7 +22,7 @@ export function helpAction(): Record<string, unknown> {
       upload: { ref_id: "string", ref: "string?", selector: "string?", files: "string[], absolute paths" },
       scroll: { ref_id: "string", to: "top|bottom?", by: "number? of pixels", ref: "string?", selector: "string?" },
       wait: { ref_id: "string", one_of: "text, ref, selector, expression, url (part of it) or ms", timeout_ms: "int?" },
-      pause: { ref_id: "string", need: "string, what the user should do", one_of: "text, selector, expression or url (part of it) that shows it is done", timeout_ms: "int? 1 hour unless given, up to 24", use: "For what only the user can do, such as a login or a 2FA code. They get a notification that opens the tab. The answer is waiting, with a run id for browser_batch: {\"run\":\"...\"} waits for them. Also works as a step." },
+      pause: { ref_id: "string", need: "string, what the user should do", one_of: "text, selector, expression or url (part of it) that shows it is done", timeout_ms: "int? 1 hour unless given, up to 24", use: "For what only the user can do, such as a login or a 2FA code. In their Chrome they get a notification that opens the tab; for a private browser the answer has a link to give them, which opens the page in a window. The answer is waiting, with a run id for browser_batch: {\"run\":\"...\"} waits for them. Also works as a step." },
       evaluate: { ref_id: "string", expression: "string, or a function of the element when one is named", ref: "string?", selector: "string?", timeout_ms: "int?" },
       console: { ref_id: "string", errors: "bool? for errors only", clear: "bool?" },
       dialog: { ref_id: "string", accept: "bool", text: "string? for a prompt" },

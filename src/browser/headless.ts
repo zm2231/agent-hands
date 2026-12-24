@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { Chrome, Output, Tabs, type Landed } from "@zmerchant/browser-tabs";
 import { KeyedQueue } from "./keyed-queue.js";
 import { brief, PageActions, type Fields, type Result } from "./page-actions.js";
+import { UserWindow } from "./user-window.js";
 import type { Perform } from "./batch.js";
 
 const IDLE_MS = 30 * 60_000;
@@ -36,7 +37,7 @@ export class HeadlessBrowsers {
   private readonly queue = new KeyedQueue();
   private engine: Engine | null = null;
 
-  constructor(private readonly options: { idleMs?: number; executablePath?: string } = {}) {}
+  constructor(private readonly options: { idleMs?: number; executablePath?: string; hideWindow?: boolean } = {}) {}
 
   list(): string[] {
     return [...this.names.keys()];
@@ -78,6 +79,12 @@ export class HeadlessBrowsers {
         throw error;
       }
     });
+  }
+
+  async offerWindow(refId: string): Promise<UserWindow> {
+    const { name, tab } = parseHeadlessRef(refId)!;
+    const { executablePath, hideWindow } = this.options;
+    return this.use(name, (tabs) => UserWindow.offer(tabs.page({ owner: name, tab }), { executablePath, headless: hideWindow }));
   }
 
   async tabs(name: string): Promise<Array<Record<string, unknown>>> {

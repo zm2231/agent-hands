@@ -26,8 +26,9 @@ export interface TabHost {
   checkerFor(refId: string | undefined, browser: string | undefined): (args: Fields) => { action: string; fields: Fields };
   hold(at: { refId?: string; browser?: string; url?: string; ownTab?: boolean }, work: Work, signal: AbortSignal): Promise<void>;
   close(refId: string): Promise<unknown>;
-  tellUser?(refId: string, need: string): Promise<{ told: boolean; clear(): void }>;
+  tellUser?(refId: string, need: string): Promise<UserHelp>;
 }
+export interface UserHelp { told: boolean; link?: string; finishedElsewhere?(condition: Fields): Promise<boolean>; clear(): void }
 export interface Start { workflow: Workflow; given: Record<string, unknown>; refId?: string; browser?: string; until?: string; allowSubmits: boolean; saveTo?: string; ownTab?: boolean; args?: string[]; cwd?: string; env?: Record<string, string> }
 type State = "running" | "waiting" | "paused" | "failed" | "done";
 
@@ -84,7 +85,7 @@ class Run {
   finished: Promise<void> = Promise.resolve();
   needsUser: Promise<void> = Promise.resolve();
   private askUser = () => {};
-  private need?: { text: string; told: boolean; until: number };
+  private need?: { text: string; told: boolean; link?: string; until: number };
   private steps: Step[];
   private readonly values: Map<string, string>;
   private readonly secrets: string[];
@@ -212,15 +213,17 @@ class Run {
     const text = this.hidden(need) as string;
     const began = Date.now();
     const until = began + Number(limit);
-    const { told, clear } = await this.host.tellUser?.(this.refId!, text).catch(() => undefined) ?? { told: false, clear: () => {} };
-    this.need = { text, told, until };
+    const help: UserHelp = await this.host.tellUser?.(this.refId!, text).catch(() => undefined) ?? { told: false, clear: () => {} };
+    this.need = { text, told: help.told, link: help.link, until };
     this.askUser();
     try {
       for (let lost = 0; Date.now() < until;) {
         await pause(CHECK_MS, undefined, { signal }).catch(() => {});
         if (signal.aborted) return false;
         try {
-          await this.host.hold({ refId: this.refId }, async (_, perform) => { await perform("wait", { ...condition, timeout_ms: CHECK_LIMIT_MS }); }, signal);
+          await this.host.hold({ refId: this.refId }, async (_, perform) => {
+            if (!await help.finishedElsewhere?.(condition)) await perform("wait", { ...condition, timeout_ms: CHECK_LIMIT_MS });
+          }, signal);
           this.note({ action: "pause", result: `Answered after ${Math.round((Date.now() - began) / 1000)} seconds.`, failed: false, step: this.next + 1 });
           return true;
         } catch (error) {
@@ -232,7 +235,7 @@ class Run {
       throw new Error(`The user did not do this in ${Math.round(Number(limit) / 60_000)} minutes: ${text}`);
     } finally {
       this.need = undefined;
-      clear();
+      help.clear();
     }
   }
 
@@ -335,7 +338,7 @@ class Run {
   headline(): string {
     const { length } = this.steps;
     if (this.state === "running") return `running step ${Math.max(this.current, this.next) + 1} of ${length}. ${this.words.ask(this.id)}`;
-    if (this.state === "waiting") return `waiting for the user at step ${this.next + 1} of ${length}${this.need ? `: ${this.need.text}. ${this.need.told ? "They have a notification" : "No notification could be shown, so tell them"}. It goes on by itself once that is done, until ${new Date(this.need.until).toISOString()}` : ""}. ${this.words.ask(this.id)}`;
+    if (this.state === "waiting") return `waiting for the user at step ${this.next + 1} of ${length}${this.need ? `: ${this.need.text}. ${this.need.told ? "They have a notification" : "No notification could be shown, so tell them"}. ${this.need.link ? `This browser has no window: give them this link, which opens the page in one on this computer: ${this.need.link}. ` : ""}It goes on by itself once that is done, until ${new Date(this.need.until).toISOString()}` : ""}. ${this.words.ask(this.id)}`;
     if (this.state === "done") return `done, ${length} steps${this.why ? `; ${this.why}` : ""}`;
     if (this.state === "failed" && this.tried.has(this.next)) return `failed ${this.why}. It submits, so it may have gone through. ${this.choices(this.next, length)}`;
     return `${this.state} ${this.why}${this.state === "failed" ? `. Fix the page or the step, then ${this.words.goOn(this.id)}` : `. To go on: ${this.words.goOn(this.id)}`}`;

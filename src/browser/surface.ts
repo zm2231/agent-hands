@@ -17,7 +17,7 @@ import { helpAction } from "./help.js";
 import { checkNaming, checkPause, checkWait, NAMING } from "./naming.js";
 import { parseKey } from "./keys.js";
 import { Runs, type Answer } from "./runs.js";
-import { runNotifyCommand } from "./tell-user.js";
+import { offerWindow, runNotifyCommand } from "./tell-user.js";
 import { UserChrome } from "./user-chrome.js";
 import { checkSavable, listWorkflows, loadWorkflow, parseWorkflow } from "./workflow-file.js";
 
@@ -385,10 +385,8 @@ function runsFor(schema: Record<string, unknown>): Runs {
     },
     close: (refId) => parseHeadlessRef(refId) ? headless.run("close", refId, {}) : ensureUserChrome().then((chrome) => chrome.run(tabNumber(refId), "close", {})),
     async tellUser(refId, need) {
-      const [clear, sent] = await Promise.all([
-        parseHeadlessRef(refId) ? undefined : ensureUserChrome().then((chrome) => chrome.tellUser(tabNumber(refId), need)).catch(() => undefined),
-        runNotifyCommand(need),
-      ]);
+      if (parseHeadlessRef(refId)) return offerWindow(headless, refId, need);
+      const [clear, sent] = await Promise.all([ensureUserChrome().then((chrome) => chrome.tellUser(tabNumber(refId), need)).catch(() => undefined), runNotifyCommand(need)]);
       return { told: clear !== undefined || sent, clear: clear ?? (() => {}) };
     },
   }, browserFields().types);
