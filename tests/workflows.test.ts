@@ -168,13 +168,8 @@ describe("workflows", { timeout: 30_000 }, () => {
     expect(rewound).toMatch(/paused before step 5 .*already tried/);
     expect(orders).toBe(1);
     expect((await batch({ run, continue: true, allow_submits: true })).text).toContain("already tried");
-    write("order", { inputs: ["email"], steps: [order()[0], { action: "wait", ms: 1 }, ...order().slice(1, 5)] });
-    expect(await ok({ run, from: 2, allow_submits: true })).toMatch(/paused before step 6 .*already tried/);
-    expect(orders).toBe(1);
-    write("order", { inputs: ["email"], steps: [order()[0], { action: "wait", ms: 1 }, ...order().slice(1, 4), { action: "click", role: "button", name: "Place order" }] });
-    expect(await ok({ run, from: 2, allow_submits: true })).toMatch(/paused before step 6 .*already tried/);
-    write("order", { inputs: ["email"], steps: [order()[0], { action: "wait", ms: 2 }, ...order().slice(1, 4), { action: "click", role: "button", name: "Place", exact: false }] });
-    expect(await ok({ run, from: 2, allow_submits: true })).toMatch(/paused before step 6 .*already tried/);
+    write("order", { inputs: ["email"], steps: [order()[0], { action: "wait", ms: 1 }, ...order().slice(1, 4), { action: "click", role: "button", name: "Place" }] });
+    expect((await batch({ run, from: 2, allow_submits: true })).text).toContain("going back to step 2 could submit twice");
     expect(orders).toBe(1);
     expect(await ok({ run, from: 6 })).toContain("state: done");
     await vi.waitFor(() => expect(orders).toBe(2));
@@ -256,18 +251,19 @@ describe("workflows", { timeout: 30_000 }, () => {
 
 describe("which steps of an edited file count as tried", () => {
   const step = (action: string, on: string, submits?: true) => ({ action, fields: { selector: on }, ...(submits ? { submits } : {}) });
-  const wait = (ms: number) => ({ action: "wait", fields: { ms } });
-  const before = [wait(1), step("click", "#a"), step("click", "#b", true), wait(9)];
-  const tried = (steps: Parameters<typeof triedIn>[0]) => [...triedIn(steps, before, new Set([2]))];
+  const [a, b, c, end] = [step("click", "#a"), step("click", "#b", true), step("click", "#c"), step("wait", "#end")];
+  const { submits: _, ...unmarked } = b;
 
   it.each([
-    ["nothing changed", before, [2]],
-    ["the marker is gone", [wait(1), step("click", "#a"), step("click", "#b"), wait(9)], [2]],
-    ["it became the same as an earlier step", [wait(1), step("click", "#a"), step("click", "#a"), wait(9)], [2]],
-    ["that and a step before it changed", [wait(2), step("click", "#a"), step("click", "#a"), wait(9)], [2]],
-    ["a step was added before it and it was renamed", [wait(1), wait(5), step("click", "#a"), step("click", "#c"), wait(9)], [3]],
-    ["another action took its place", [wait(1), step("click", "#a"), step("press_key", "#b"), wait(9)], [2]],
-    ["it was removed", [wait(1), step("click", "#a"), wait(9)], []],
-    ["it moved", [step("click", "#b"), wait(1), step("click", "#a"), wait(9)], [0]],
-  ])("%s", (_, steps, expected) => expect(tried(steps)).toEqual(expected));
+    ["nothing changed", [a, b, end], [1], false],
+    ["only the marker is gone", [a, unmarked, end], [1], false],
+    ["a later step changed", [a, b, c], [1], false],
+    ["it was renamed", [a, c, end], [0, 1], true],
+    ["it became the same as an earlier step", [a, a, end], [0, 1], true],
+    ["a step was added before it", [a, c, b, end], [0, 1, 2], true],
+    ["it was removed", [a, end], [0], true],
+  ])("%s", (_name, steps, tried, unsure) => {
+    const found = triedIn(steps, [a, b, end], new Set([1]));
+    expect({ tried: [...found.tried], unsure: found.unsure }).toEqual({ tried, unsure });
+  });
 });

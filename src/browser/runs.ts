@@ -55,29 +55,13 @@ function valuesFor(workflow: Workflow, given: Record<string, unknown>): Map<stri
   return values;
 }
 
-// A step edited after it submitted still counts as tried, or a rewind would submit twice.
-export function triedIn(steps: Step[], before: Step[], tried: Set<number>): Set<number> {
-  const same = (a: Step, b: Step) => isDeepStrictEqual({ ...a, submits: undefined }, { ...b, submits: undefined });
-  const shorter = Math.min(steps.length, before.length);
-  let start = 0;
-  while (start < shorter && same(steps[start], before[start])) start++;
-  let end = 0;
-  while (end < shorter - start && same(steps[steps.length - 1 - end], before[before.length - 1 - end])) end++;
-  const untried = before.slice(start, before.length - end).filter((_, index) => !tried.has(start + index));
-  const changed = steps.slice(start, steps.length - end).map((step, index) => ({ step, index: start + index })).filter(({ step }) => {
-    if ([...tried].some((index) => same(step, before[index]))) return true;
-    const unchanged = untried.findIndex((old) => same(step, old));
-    if (unchanged >= 0) untried.splice(unchanged, 1);
-    return unchanged < 0;
-  });
-  return new Set([...tried].flatMap((index) => {
-    if (index < start) return [index];
-    if (index >= before.length - end) return [index + steps.length - before.length];
-    const old = before[index];
-    const kept = changed.filter(({ step }) => same(step, old));
-    const alike = changed.filter(({ step }) => step.submits || step.action === old.action);
-    return (kept.length > 0 ? kept : alike.length > 0 ? alike : changed).map((found) => found.index);
-  }));
+export function triedIn(steps: Step[], before: Step[], tried: Set<number>): { tried: Set<number>; unsure: boolean } {
+  const last = Math.max(-1, ...tried);
+  const same = (a: Step, b?: Step) => b !== undefined && isDeepStrictEqual({ ...a, submits: undefined }, { ...b, submits: undefined });
+  if (before.slice(0, last + 1).every((step, index) => same(step, steps[index]))) return { tried, unsure: false };
+  let after = 0;
+  while (after < before.length - 1 - last && same(before[before.length - 1 - after], steps[steps.length - 1 - after])) after++;
+  return { tried: new Set(Array.from({ length: steps.length - after }, (_, index) => index)), unsure: true };
 }
 
 class Run {
@@ -243,7 +227,9 @@ class Run {
     if (options.from === undefined && this.tried.has(from)) throw new Error(`Step ${from + 1} (${this.describe(steps[from])}) submits and was already tried, so it may have gone through. ${this.choices(from, steps.length)}.`);
     if (this.refId === undefined && from > 0) throw new Error("This run has no open tab. Start the workflow again.");
     this.untilIndex(steps, start.until);
-    this.tried = triedIn(steps, this.steps, this.tried);
+    const { tried, unsure } = triedIn(steps, this.steps, this.tried);
+    if (unsure && from < tried.size - 1) throw new Error(`The file changed at or before a step that submits and was already tried, so going back to step ${from + 1} could submit twice. ${tried.size < steps.length ? `Go on with ${this.words.from(tried.size + 1)}, or start` : "Start"} the workflow again.`);
+    this.tried = tried;
     this.steps = steps;
     this.start = start;
     this.next = from;
