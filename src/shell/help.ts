@@ -82,7 +82,7 @@ export const COMMANDS: Record<string, CommandSpec> = {
     {"action": "text", "selector": "#name", "as": "who"}
   ]}
 The agent-hands browser tool saves and runs the same files, and its steps are that tool's actions.
-Actions: open, navigate, click, type, press_key, select, hover, drag, upload, scroll, wait, pause, dialog, text, find, evaluate, screenshot, layout, resize, script.
+Actions: open, navigate, click, type, press_key, select, hover, drag, upload, scroll, wait, pause, dialog, text, find, evaluate, screenshot, layout, resize, emulate, script.
 Name an element with role and name, label, test_id or selector. "as" keeps a result for %{who} in later steps.
 
 --<input> <value>    a value for the workflow; --input <name>=<value> when the name is also an option here
