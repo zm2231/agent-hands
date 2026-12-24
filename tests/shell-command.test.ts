@@ -492,6 +492,30 @@ describe("sessions", { timeout: 30_000 }, () => {
     rmSync(home, { recursive: true, force: true });
   });
 
+  it("keeps cookies and says what it could not save when a page never answers", async () => {
+    const { Sessions } = await import("../src/shell/sessions.js");
+    const home = mkdtempSync(join(tmpdir(), "zab-state-"));
+    const file = join(home, "s.json");
+    const sessions = new Sessions({ stateDir: home });
+    const open = { name: "open", url: "data:text/html,x" };
+    const never = () => new Promise(() => {});
+    writeFileSync(file, JSON.stringify({ cookies: [], origins: [{ origin: "https://a.example", localStorage: [] }] }));
+    expect((await sessions.run("s", { persist: true }, open)).notes).toEqual([]);
+    const { context } = (sessions as any).sessions.get("s");
+    await context.addCookies([{ name: "sid", value: "42", url: "https://a.example" }]);
+    context.storageState = never;
+    const closed = await sessions.run("s", {}, { name: "close" });
+    expect(closed).toMatchObject({ data: { closed: true }, notes: [expect.stringContaining("new localStorage was not")] });
+    expect(JSON.parse(readFileSync(file, "utf8")).cookies).toMatchObject([{ name: "sid", value: "42" }]);
+
+    await sessions.run("s", { persist: true }, open);
+    Object.assign((sessions as any).sessions.get("s").context, { storageState: never, cookies: never });
+    await sessions.closeAll();
+    expect((await sessions.run("s", {}, open)).notes).toEqual([expect.stringContaining("were not saved when it closed")]);
+    await sessions.closeAll();
+    rmSync(home, { recursive: true, force: true });
+  });
+
   it("closes itself after its idle time, and not during a command", async () => {
     const { Sessions } = await import("../src/shell/sessions.js");
     let emptied = 0;

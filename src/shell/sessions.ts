@@ -61,6 +61,7 @@ export class Sessions {
   private readonly engines = new Map<string, Engine>();
   private readonly queue = new KeyedQueue();
   private readonly ending = new Set<Promise<void>>();
+  private readonly unsaved = new Map<string, string>();
   private readonly arrived = new Set<Arrival>();
 
   constructor(private readonly options: { emptied?: () => void; idleMs?: number; stateDir?: string } = {}) {}
@@ -70,7 +71,7 @@ export class Sessions {
   }
 
   async run(name: string, launch: Launch, command: Command, signal?: AbortSignal): Promise<{ data: Data; notes: string[] }> {
-    if (command.name === "close") return { data: await this.closeNamed(name, command.all === true), notes: [] };
+    if (command.name === "close") return this.closeNamed(name, command.all === true);
     const arrival: Arrival = { name, closed: false };
     this.arrived.add(arrival);
     try {
@@ -95,7 +96,7 @@ export class Sessions {
     await Promise.all(this.ending);
   }
 
-  private async closeNamed(name: string, all: boolean): Promise<Data> {
+  private async closeNamed(name: string, all: boolean): Promise<{ data: Data; notes: string[] }> {
     const running = this.sessions.size > 0 || this.arrived.size > 0;
     const waiting = [...this.arrived].filter((arrival) => all || arrival.name === name);
     const session = this.sessions.get(name);
@@ -104,7 +105,16 @@ export class Sessions {
     if (all) await this.closeAll();
     else if (session) await this.end(session);
     if (this.empty) this.options.emptied?.();
-    return { closed, running };
+    return { data: { closed, running }, notes: this.takeUnsaved(all ? undefined : name) };
+  }
+
+  private takeUnsaved(name?: string): string[] {
+    const names = name === undefined ? [...this.unsaved.keys()] : [name];
+    return names.flatMap((key) => {
+      const note = this.unsaved.get(key);
+      this.unsaved.delete(key);
+      return note ? [note] : [];
+    });
   }
 
   private async inSession(arrival: Arrival, launch: Launch, command: Command): Promise<{ data: Data; notes: string[] }> {
@@ -168,7 +178,8 @@ export class Sessions {
     };
     this.sessions.set(name, session);
     session.engine.sessions.add(session);
-    if (launch.persist && !statePath && session.state && session.state.cookies.length + session.state.origins.length > 0) session.notes.push(`Session "${name}" starts with the logins it saved last time, because of --persist or AGENT_BROWSER_PERSIST. Use another --session name to start without them.`);
+    if (launch.persist && !statePath && session.state && (session.state.cookies.length > 0 || session.state.origins.some(({ localStorage }) => localStorage.length > 0))) session.notes.push(`Session "${name}" starts with the logins it saved last time, because of --persist or AGENT_BROWSER_PERSIST. Use another --session name to start without them.`);
+    session.notes.push(...this.takeUnsaved(name));
     return session;
   }
 
@@ -275,7 +286,7 @@ export class Sessions {
     try {
       if (launch.persist && context) writePrivate(this.statePath(name, launch), await this.lastState(session, context));
     } catch (error) {
-      console.error(`The logins of session "${name}" were not saved: ${withoutSecrets(error)}`);
+      this.unsaved.set(name, `The logins of session "${name}" were not saved when it closed: ${withoutSecrets(error)}`);
     } finally {
       await engine.tabs.closeOwner({ owner: session.owner }).catch(() => {});
       engine.sessions.delete(session);
@@ -288,14 +299,18 @@ export class Sessions {
   }
 
   // storageState runs a script in every page and has no time limit of its own.
-  private async lastState({ state }: Session, context: BrowserContext): Promise<StorageState> {
+  private async lastState({ name, state }: Session, context: BrowserContext): Promise<StorageState> {
     try {
       return await inTime(context.storageState());
     } catch (error) {
       if (!(error instanceof Late)) throw error;
     }
     await Promise.all(context.pages().map((page) => inTime(page.evaluate("1"), STUCK_MS).catch((error) => error instanceof Late ? inTime(page.close()).catch(() => {}) : undefined)));
-    return inTime(context.storageState()).catch(async () => ({ cookies: await inTime(context.cookies()), origins: state?.origins ?? [] }));
+    return inTime(context.storageState()).catch(async () => {
+      const cookies = await inTime(context.cookies());
+      this.unsaved.set(name, `A page in session "${name}" did not answer when it closed, so its cookies were saved but new localStorage was not. A site that keeps its login there may ask for it again.`);
+      return { cookies, origins: state?.origins ?? [] };
+    });
   }
 
   private async sendSiteHeaders(session: Session, page: Page): Promise<void> {
