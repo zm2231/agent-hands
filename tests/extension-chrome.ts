@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -17,13 +17,15 @@ export async function startExtensionChrome(url: string) {
   await mkdir(hosts, { recursive: true });
   await writeFile(launcher, `#!/bin/sh\n${Object.entries(env).map(([key, value]) => `export ${key}='${value}'`).join("\n")}\nexec '${process.execPath}' '${root}/host/native-host.mjs'\n`, { mode: 0o755 });
   await writeFile(join(hosts, "com.zmerchant.agenthands.json"), JSON.stringify({ name: "com.zmerchant.agenthands", description: "test", path: launcher, type: "stdio", allowed_origins: ["chrome-extension://mbikofionjpmibfbijbpgninjpepblae/"] }));
-  const chrome = spawn(executable, ["--headless=new", "--no-first-run", "--no-default-browser-check", ...(process.env.CI ? ["--no-sandbox"] : []), `--user-data-dir=${join(dir, "p")}`, "--remote-debugging-pipe", "--enable-unsafe-extension-debugging", url], { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"] });
+  const chrome = spawn(executable, ["--headless=new", "--no-first-run", "--no-default-browser-check", ...(process.env.CI ? ["--no-sandbox"] : []), `--user-data-dir=${join(dir, "p")}`, "--remote-debugging-pipe", "--remote-debugging-port=0", "--enable-unsafe-extension-debugging", url], { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"] });
   const answered = once(chrome.stdio[4] as Readable, "data");
   (chrome.stdio[3] as Writable).write(`${JSON.stringify({ id: 1, method: "Extensions.loadUnpacked", params: { path: join(root, "extension") } })}\0`);
   const answer = String((await answered)[0]);
   if (!answer.includes('"result"')) throw new Error(`Chrome did not load the extension: ${answer}`);
+  const [port, path] = (await readFile(join(dir, "p", "DevToolsActivePort"), "utf8")).split("\n");
   return {
     env,
+    debugUrl: `ws://127.0.0.1:${port}${path}`,
     async stop() {
       const exited = once(chrome, "exit");
       chrome.kill("SIGKILL");

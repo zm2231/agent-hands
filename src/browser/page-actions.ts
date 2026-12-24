@@ -1,9 +1,9 @@
 import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
+import { setTimeout as pause } from "node:timers/promises";
 import { cut } from "../kernel/cut.js";
 import type { Action, Landed, Reached, Tabs, TabState } from "@zmerchant/browser-tabs";
-import { parseKey } from "./actions/press-key.js";
-import { NETWORK_EXPRESSION, formatNetwork } from "./actions/network.js";
+import { playwrightKey } from "./keys.js";
 import { saveScreenshot, storedResult } from "./artifacts.js";
 import { PageHistory, type PageRead } from "./page-history.js";
 import { renderSnapshot, showPage } from "./snapshot.js";
@@ -11,15 +11,19 @@ import { renderSnapshot, showPage } from "./snapshot.js";
 const WHOLE_RESULT_BYTES = 64 << 20;
 const LINE_CHARS = 2_000;
 const ECHO_CHARS = 300;
+const LOAD_ALL_MS = 5 * 60_000;
+const RAW_DOMAINS = new Set(["DOM", "CSS", "DOMDebugger", "DOMSnapshot", "Overlay", "Page", "Runtime", "Network", "Emulation", "Input", "Performance", "Accessibility", "Animation"]);
+const NETWORK_EXPRESSION = `JSON.stringify(performance.getEntriesByType("resource").map(e=>({name:e.name.slice(0,120),type:e.initiatorType,duration:Math.round(e.duration),size:e.transferSize})))`;
 
+type Page = ReturnType<Tabs["page"]>;
 export type Fields = Record<string, unknown>;
 export type Result = Record<string, unknown> | string;
 type Arrival = { status?: number; settled?: false; opened?: Array<{ ref_id: string; url: string }>; opened_more?: number };
 
-function playwrightKey(key: string): string {
-  const { def, modifiers } = parseKey(key);
-  const held = ["Alt", "Control", "Meta", "Shift"].filter((_, bit) => modifiers & (1 << bit));
-  return [...held, def.key === " " ? "Space" : def.key].join("+");
+function formatNetwork(json: string): string {
+  return JSON.parse(json).map((e: any) =>
+    `${String(e.duration).padStart(6)}ms  ${String(e.size).padStart(8)}B  ${e.type.padEnd(10)}  ${e.name}`
+  ).join("\n");
 }
 
 export function brief(value: unknown): string {
@@ -39,8 +43,48 @@ function named(fields: Fields): string {
 
 export class PageActions {
   private readonly histories = new Map<string, PageHistory>();
+  private readonly sessions = new WeakMap<Page, ReturnType<ReturnType<Page["context"]>["newCDPSession"]>>();
 
   constructor(private readonly tabs: Tabs, private readonly owner: string, private readonly refOf: (tab: string) => string | Promise<string>) {}
+
+  forget(refId: string): void {
+    this.histories.delete(refId);
+  }
+
+  private async raw(at: { owner: string; tab: string }, method: string, params: Fields = {}): Promise<unknown> {
+    const domain = method.split(".")[0];
+    if (!RAW_DOMAINS.has(domain)) throw new Error(`raw takes a CDP method in one of ${[...RAW_DOMAINS].sort().join(", ")}.`);
+    const { value, ...state } = await this.tabs.use(at, async (page) => {
+      const known = this.sessions.get(page) ?? page.context().newCDPSession(page);
+      this.sessions.set(page, known);
+      const session = await known;
+      return await session.send(method as "Runtime.evaluate", params as never) as unknown;
+    });
+    if (value === undefined && !state.closed) throw blockedBy(state, "the command did not finish");
+    return value ?? {};
+  }
+
+  private async loadAll(at: { owner: string; tab: string }, selector: string | undefined, interval = 1500, signal?: AbortSignal): Promise<Result> {
+    if (!selector) throw new Error("load_all requires a selector.");
+    const deadline = Date.now() + LOAD_ALL_MS;
+    for (let clicks = 0; ; clicks++) {
+      signal?.throwIfAborted();
+      const { value: found, ...state } = await this.tabs.use(at, async (page) => {
+        const button = page.locator(selector).first();
+        if (await button.count() === 0) return false;
+        await button.evaluate((element) => {
+          element.scrollIntoView({ block: "center" });
+          (element as HTMLElement).click();
+        });
+        return true;
+      });
+      if (state.closed) return { ref_id: await this.refOf(at.tab), result: `Clicked ${clicks + 1} times. The page closed its own tab.`, closed: true };
+      if (state.dialog) throw blockedBy(state, `loading stopped after ${clicks} clicks`);
+      if (!found) return this.landed(state, `Clicked ${clicks} times. Stopped: element disappeared.`);
+      if (Date.now() >= deadline) return this.landed(state, `Clicked ${clicks + 1} times. Stopped: 5-minute deadline reached.`);
+      await pause(Math.min(Math.max(interval, 0), 60_000), undefined, { signal });
+    }
+  }
 
   private history(refId: string): PageHistory {
     const known = this.histories.get(refId);
@@ -79,7 +123,7 @@ export class PageActions {
     }));
   }
 
-  private async observed(tab: string, action: string, fields: Fields): Promise<Result> {
+  private async observed(tab: string, action: string, fields: Fields, signal?: AbortSignal): Promise<Result> {
     const refId = await this.refOf(tab);
     const history = this.history(refId);
     if (!history.latest) {
@@ -87,7 +131,7 @@ export class PageActions {
       if (page) history.add(page.lines);
     }
     const since = history.latest;
-    const outcome = await this.carryOut(tab, action, fields) as Record<string, unknown>;
+    const outcome = await this.carryOut(tab, action, fields, signal) as Record<string, unknown>;
     if (outcome.closed || outcome.dialog) return outcome;
     try {
       const { state, page } = await this.read(tab);
@@ -129,11 +173,11 @@ export class PageActions {
     return { state, value: result };
   }
 
-  perform(tab: string, action: string, fields: Fields): Promise<Result> {
-    return fields.observe === true ? this.observed(tab, action, fields) : this.carryOut(tab, action, fields);
+  perform(tab: string, action: string, fields: Fields, signal?: AbortSignal): Promise<Result> {
+    return fields.observe === true ? this.observed(tab, action, fields, signal) : this.carryOut(tab, action, fields, signal);
   }
 
-  private async carryOut(tab: string, action: string, fields: Fields): Promise<Result> {
+  private async carryOut(tab: string, action: string, fields: Fields, signal?: AbortSignal): Promise<Result> {
     const at = { owner: this.owner, tab };
     const part = { ref: fields.ref as string | undefined, selector: fields.selector as string | undefined };
     const point = { x: fields.x as number | undefined, y: fields.y as number | undefined };
@@ -189,7 +233,7 @@ export class PageActions {
         return this.answer(state, { result: `Resized to ${fields.width} by ${fields.height}` });
       }
       case "screenshot": {
-        const shot = await this.tabs.screenshot({ ...at, ...part, fullPage: fields.full_page === true });
+        const shot = await this.tabs.screenshot({ ...at, ...part, fullPage: fields.full_page === true, scale: "css" });
         if (!shot.file) throw blockedBy(shot, "no screenshot was taken");
         const file = await saveScreenshot(await readFile(shot.file), refId, undefined, "png");
         return { ref_id: refId, file, width: shot.width, height: shot.height, dpr: 1, coordinates: "CSS pixels" };
@@ -225,6 +269,10 @@ export class PageActions {
         const { value } = await this.evaluated(at, NETWORK_EXPRESSION);
         return { ref_id: refId, ...await storedResult("network", formatNetwork(value)) };
       }
+      case "raw":
+        return { ref_id: refId, ...await storedResult("raw", JSON.stringify(await this.raw(at, String(fields.method ?? ""), fields.params as Fields | undefined), null, 2)) };
+      case "load_all":
+        return this.loadAll(at, fields.selector as string | undefined, fields.interval_ms as number | undefined, signal);
       case "close":
         await this.tabs.close(at);
         this.histories.delete(refId);

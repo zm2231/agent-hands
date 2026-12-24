@@ -1,0 +1,170 @@
+import { writeFile } from "node:fs/promises";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { connectDebugPort } from "../src/browser/cdp/debug-port.js";
+import { connectExtension } from "../src/browser/cdp/extension.js";
+import { closeBrowsers, createBrowserSurface, ensureUserChrome } from "../src/browser/surface.js";
+import { startExtensionChrome } from "./extension-chrome.js";
+
+const FRAME = `<title>Pay</title><label>Card <input id="card" oninput="document.querySelector('#seen').textContent = this.value"></label><p id="seen"></p>`;
+const page = (frame: string) => `<title>Shop</title><h1>Shop</h1>
+<label>Name <input id="name"></label>
+<button id="greet" onclick="out.textContent = 'hi ' + document.querySelector('#name').value">Greet</button>
+<select aria-label="Size"><option>S</option><option>L</option></select>
+<button id="ask" onclick="out.textContent = 'said ' + confirm('Sure?')">Ask</button>
+<button id="pop" onclick="window.open('/pop')">Pop</button>
+<button id="more" onclick="window.n = (window.n ?? 0) + 1; if (window.n === 3) this.remove()">More</button>
+<input type="file" aria-label="File" onchange="out.textContent = this.files[0].name">
+<div id="tip" onmouseover="out.textContent = 'over'">Tip</div>
+<div id="from" draggable="true" ondragstart="event.dataTransfer.setData('text', 'x')">From</div>
+<div id="to" ondragover="event.preventDefault()" ondrop="out.textContent = 'dropped'">To</div>
+<a href="/pop">A link</a><p id="out">empty</p>
+<iframe src="${frame}" title="Payment"></iframe><div style="height:3000px"></div><p>Bottom</p>`;
+
+describe.each(["headless", "extension", "debug port"])("the same actions in a %s browser", { timeout: 30_000 }, (kind) => {
+  const surface = createBrowserSurface();
+  const cleanups: Array<() => unknown> = [];
+  let base: string;
+  let ref: string;
+
+  const call = async (args: Record<string, unknown>) => {
+    const result = await surface.handle("browser", args, {} as never);
+    const { text } = result.content[0] as { text: string };
+    if (result.isError) throw new Error(text);
+    return text;
+  };
+  const act = (action: string, fields: Record<string, unknown> = {}) => call({ action, ref_id: ref, ...fields });
+  const json = async (action: string, fields?: Record<string, unknown>) => JSON.parse(await act(action, fields)) as Record<string, any>;
+  const out = async () => (await json("text", { selector: "#out" })).text as string;
+  const open = async (url: string) => {
+    const text = await call({ action: "open", url, ...(kind === "headless" ? { browser: "qa" } : {}) });
+    return { text, ref: /^ref_id: (\S+)/m.exec(text)![1] };
+  };
+  const element = async (name: string) => new RegExp(`${name}[^\\n]*\\[ref=(\\w+)\\]`).exec(await act("open"))![1];
+
+  beforeAll(async () => {
+    const pay: Server = createServer((_, response) => response.setHeader("content-type", "text/html").end(FRAME));
+    const shop: Server = createServer((request, response) => response.setHeader("content-type", "text/html").end(request.url === "/pop" ? "<title>Pop</title><h1>Popped</h1>" : page(`http://localhost:${(pay.address() as AddressInfo).port}/`)));
+    for (const server of [pay, shop]) {
+      await new Promise<void>((resolve) => server.listen(0, resolve));
+      cleanups.push(() => { server.closeAllConnections(); server.close(); });
+    }
+    base = `http://127.0.0.1:${(shop.address() as AddressInfo).port}`;
+    if (kind !== "headless") {
+      const chrome = await startExtensionChrome("about:blank");
+      cleanups.push(() => chrome.stop());
+      for (const [key, value] of Object.entries(chrome.env)) vi.stubEnv(key, value);
+      await ensureUserChrome((signal) => kind === "extension" ? connectExtension(20_000, signal) : connectDebugPort(chrome.debugUrl, signal));
+    }
+    ({ ref } = await open(`${base}/`));
+  }, 40_000);
+  afterAll(async () => {
+    await closeBrowsers();
+    for (const cleanup of cleanups.reverse()) await cleanup();
+    vi.unstubAllEnvs();
+  });
+
+  it("types, clicks and reads by ref and by selector", async () => {
+    await act("type", { ref: await element("Name"), text: "Ann" });
+    expect(await json("click", { ref: await element('"Greet"') })).toMatchObject({ ref_id: ref, title: "Shop", url: `${base}/` });
+    expect(await out()).toBe("hi Ann");
+    await act("type", { selector: "#name", text: "Bo" });
+    await act("press_key", { selector: "#name", key: "Backspace" });
+    await act("click", { selector: "text=Greet" });
+    expect(await out()).toBe("hi B");
+  });
+
+  it("shows only what an action changed, and what changed since a read", async () => {
+    await act("evaluate", { expression: "out.textContent = 'before'" });
+    const revision = /^revision: (\S+)$/m.exec(await act("open"))![1];
+    const seen = await act("evaluate", { expression: "document.querySelector('#name').value = 'Cy'" }).then(() => act("click", { selector: "#greet", observe: true }));
+    expect(seen).toContain("result: Clicked #greet");
+    expect(seen).toMatch(/\n- .*before\n(.*\n)*\+ .*hi Cy/);
+    expect(await act("open", { since: revision })).toMatch(/\+ .*hi Cy/);
+    expect(await act("find", { pattern: "hi cy" })).toMatch(/lines: \d+-\d+\n\n.*hi Cy/);
+  });
+
+  it("selects, hovers, drags and uploads", async () => {
+    await act("select", { ref: await element("Size"), values: ["L"] });
+    expect(await json("evaluate", { expression: "document.querySelector('select').value" })).toMatchObject({ value: "L" });
+    await act("hover", { selector: "#tip" });
+    expect(await out()).toBe("over");
+    await act("drag", { selector: "#from", target: /\[ref=(\w+)\][^\n]*: To$/m.exec(await act("open"))![1] });
+    expect(await out()).toBe("dropped");
+    const file = join(tmpdir(), `same-${process.pid}.txt`);
+    await writeFile(file, "x");
+    cleanups.push(() => import("node:fs/promises").then(({ rm }) => rm(file, { force: true })));
+    await act("upload", { ref: await element("File"), files: [file] });
+    expect(await out()).toBe(`same-${process.pid}.txt`);
+  });
+
+  it("types into a payment frame from another site", async () => {
+    await vi.waitFor(async () => expect(await act("open")).toContain("Card"), 5000);
+    await act("type", { ref: await element("Card"), text: "4242" });
+    expect(await act("open")).toMatch(/4242/);
+  });
+
+  it("reports a dialog and answers it", async () => {
+    expect(await json("click", { selector: "#ask" })).toMatchObject({ dialog: { type: "confirm", message: "Sure?" } });
+    await expect(act("click", { selector: "#greet" })).rejects.toThrow("dialog");
+    await act("dialog", { accept: true });
+    expect(await out()).toBe("said true");
+  });
+
+  it("names a tab the page opened, works in it and closes it", async () => {
+    const { opened } = await json("click", { selector: "#pop" });
+    expect(await call({ action: "open", ref_id: opened[0].ref_id })).toContain("Popped");
+    await call({ action: "close", ref_id: opened[0].ref_id });
+    await expect(call({ action: "open", ref_id: opened[0].ref_id })).rejects.toThrow(/No tab|no tab/);
+  });
+
+  it("scrolls, waits, lists links, and takes page-wide screenshots in CSS pixels", async () => {
+    expect(await json("scroll", { to: "bottom" })).toMatchObject({ atEnd: true });
+    await act("scroll", { to: "top" });
+    await act("evaluate", { expression: "setTimeout(() => out.textContent = 'ready now', 200)" });
+    await act("wait", { text: "ready now" });
+    expect((await json("links")).links).toContain("/pop");
+    await act("resize", { width: 700, height: 500 });
+    expect(await json("screenshot")).toMatchObject({ width: 700, height: 500, dpr: 1 });
+    expect((await json("screenshot", { full_page: true })).height).toBeGreaterThan(3000);
+  });
+
+  it("keeps console output and requests, and sends raw commands that last", async () => {
+    await act("evaluate", { expression: "console.error('oops')" });
+    expect((await json("console", { errors: true })).console).toContain("oops");
+    expect((await json("network")).network).toMatch(/ms +\d+B/);
+    await act("raw", { method: "Emulation.setEmulatedMedia", params: { media: "print" } });
+    expect(await json("evaluate", { expression: "matchMedia('print').matches" })).toMatchObject({ value: "true" });
+    await expect(act("raw", { method: "Browser.close" })).rejects.toThrow("raw takes a CDP method in one of");
+  });
+
+  it("presses a load-more button until it is gone", async () => {
+    expect(await json("load_all", { selector: "#more", interval_ms: 0 })).toMatchObject({ result: "Clicked 3 times. Stopped: element disappeared." });
+  });
+
+  it("runs a batch in one tab", async () => {
+    const result = await surface.handle("browser_batch", { ref_id: ref, steps: [
+      { action: "evaluate", expression: "document.title", as: "title" },
+      { action: "type", selector: "#name", text: "%{title}" },
+      { action: "click", selector: "#greet" },
+      { action: "text", selector: "#out" },
+    ] }, {} as never);
+    expect((result.content[0] as { text: string }).text).toContain("hi Shop");
+  });
+
+  it("goes to another page and says what became of an old ref", async () => {
+    const old = await element("Name");
+    expect(await json("navigate", { url: `${base}/pop` })).toMatchObject({ title: "Pop" });
+    await expect(act("click", { ref: old })).rejects.toThrow(/ref/);
+  });
+
+  it("leaves no tab behind when a page cannot be reached", async () => {
+    const tabs = async () => JSON.parse(await call({ action: "tabs", ...(kind === "headless" ? { browser: "qa" } : {}) })).tabs.length;
+    const before = await tabs();
+    await expect(open("http://127.0.0.1:1/")).rejects.toThrow("ERR_");
+    expect(await tabs()).toBe(before);
+  });
+});

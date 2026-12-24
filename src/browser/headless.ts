@@ -49,11 +49,11 @@ export class HeadlessBrowsers {
   async batch(at: { refId: string } | { name: string; fields: Fields }, work: (refId: string, perform: Perform, opened?: Result) => Promise<void>, signal?: AbortSignal): Promise<void> {
     if ("refId" in at) {
       const { name, tab } = parseHeadlessRef(at.refId)!;
-      return this.use(name, (_, pages) => this.queue.run(at.refId, () => work(at.refId, (action, fields) => pages.perform(tab, action, fields))));
+      return this.use(name, (_, pages) => this.queue.run(at.refId, () => work(at.refId, (action, fields) => pages.perform(tab, action, fields, signal))));
     }
     const { name, fields } = at;
     return this.opening(name, fields, signal, async (pages, tab, landed) =>
-      work(`${name}/${tab}`, (action, given) => pages.perform(tab, action, given), await pages.landed(landed, `Opened ${brief(fields.url)}`)));
+      work(`${name}/${tab}`, (action, given) => pages.perform(tab, action, given, signal), await pages.landed(landed, `Opened ${brief(fields.url)}`)));
   }
 
   private async opening<T>(name: string, fields: Fields, signal: AbortSignal | undefined, work: (pages: PageActions, tab: string, landed: Landed) => Promise<T>): Promise<T> {
@@ -89,7 +89,7 @@ export class HeadlessBrowsers {
     const { name, tab } = parseHeadlessRef(refId)!;
     return this.use(name, (_, pages) => this.queue.run(refId, () => {
       signal?.throwIfAborted();
-      return pages.perform(tab, action, fields);
+      return pages.perform(tab, action, fields, signal);
     }));
   }
 

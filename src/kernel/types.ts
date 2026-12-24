@@ -28,6 +28,8 @@ export interface ToolDefinition {
   description: string;
   inputSchema: Record<string, unknown>;
   annotations: ToolAnnotations;
+  /** Arguments that no longer exist, and what to use instead. */
+  replaced?: Record<string, string>;
 }
 
 export interface ElicitationRequest {

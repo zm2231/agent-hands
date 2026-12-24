@@ -1,14 +1,16 @@
 import { Chrome, Tabs } from "@zmerchant/browser-tabs";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fillStep } from "../src/browser/batch.js";
 import { renderSteps } from "../src/browser/batch.js";
-import { closeBrowserConnection, closeBrowsers, createBrowserSurface, ensureRoot } from "../src/browser/surface.js";
+import { connectDebugPort } from "../src/browser/cdp/debug-port.js";
+import type { Channel, HostMessage } from "../src/browser/cdp/extension.js";
+import { closeBrowserConnection, closeBrowsers, createBrowserSurface, ensureUserChrome } from "../src/browser/surface.js";
 import { connectBrowser } from "./browser-client.js";
-import { createFakeCDP } from "./fake-cdp.js";
+import { startExtensionChrome } from "./extension-chrome.js";
 
 const surface = createBrowserSurface();
 type Context = Parameters<typeof surface.handle>[2];
@@ -29,9 +31,9 @@ describe("batch rules, checked before any step runs", () => {
     [{ browser: "qa", ref_id: "qa/t1", steps: [open] }, "not both"],
     [{ browser: "qa", steps: [open, { action: "text", ref_id: "qa/t2" }] }, "Step 2: give ref_id or browser once"],
     [{ browser: "qa", steps: [open, { action: "stop" }] }, "Step 2: stop works only as its own browser call"],
-    [{ browser: "qa", steps: [open, { action: "click", id: 4 }] }, "Step 2: unknown click field(s): id"],
+    [{ browser: "qa", steps: [open, { action: "click", id: 4 }] }, 'Step 2: Unknown argument(s): id. Elements are named by ref now, such as "ref":"e12"'],
     [{ browser: "qa", steps: [open, { action: "wait", ms: "100" }] }, 'Step 2: Argument "ms" must be an integer'],
-    [{ steps: [open, { action: "wait", ms: 100 }] }, "Step 2: unsupported: wait works only in a headless browser"],
+    [{ steps: [open, { action: "tabs" }] }, "Step 2: tabs works only as its own browser call"],
     [{ browser: "qa", steps: [open, { action: "type", text: "%{total}" }, { action: "text", as: "total" }] }, 'Step 2: no earlier step has "as": "total"'],
     [{ browser: "qa", steps: [open, { action: "click", selector: "a", as: "x" }] }, "Step 2: as works with"],
     [{ browser: "qa", steps: [open, { action: "text", as: "x" }, { action: "html", as: "x" }] }, 'Step 3: "x" is already'],
@@ -58,178 +60,138 @@ describe("filling in earlier results", () => {
   });
 });
 
-describe("in the user's Chrome", () => {
+describe("in the user's Chrome", { timeout: 30_000 }, () => {
+  const PAGE = "data:text/html,<title>Work</title><p>Ready</p>";
+  let chrome: Awaited<ReturnType<typeof startExtensionChrome>>;
+  let ref: string;
+  let during: (message: HostMessage) => Promise<void> | void = () => {};
+  const sent: string[] = [];
+  const single = async (args: Record<string, unknown>, signal?: AbortSignal) => surface.handle("browser", args, { signal } as Context);
+  const evaluate = (expression: string) => ({ action: "evaluate", expression });
+  const openThenEvaluate = [{ action: "open", url: PAGE }, evaluate("1")];
+  const connect = async (signal: AbortSignal): Promise<Channel> => {
+    const channel = await connectDebugPort(chrome.debugUrl, signal);
+    let tell: (message: HostMessage) => void = () => {};
+    return {
+      ...channel,
+      listen: (onMessage, onClose) => { tell = onMessage; channel.listen(onMessage, onClose); },
+      send: (message) => void (async () => {
+        sent.push(String(message.op ?? message.method));
+        try {
+          await during(message);
+          channel.send(message);
+        } catch (error) {
+          tell({ id: message.id, ok: false, error: { message: (error as Error).message } });
+        }
+      })(),
+    };
+  };
+  const holding = (op: string) => {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    during = (message) => message.op === op ? held : undefined;
+    return release;
+  };
+  const openTab = async () => {
+    const result = await direct({ steps: [{ action: "open", url: PAGE }] });
+    return /^ref_id: (\S+)/.exec(result.text)![1];
+  };
+
+  beforeAll(async () => { chrome = await startExtensionChrome("about:blank"); }, 30_000);
+  beforeEach(async () => {
+    during = () => {};
+    await ensureUserChrome(connect);
+    ref = await openTab();
+    sent.length = 0;
+  });
   afterEach(closeBrowserConnection);
+  afterAll(() => chrome?.stop());
 
   it("holds the tab for every step, then lets a waiting call in", async () => {
-    const order: string[] = [];
-    const client = createFakeCDP();
-    const send = client.send.bind(client);
-    client.send = async (method, params, sessionId) => {
-      if (method !== "Runtime.evaluate") return send(method, params, sessionId);
-      order.push(String(params?.expression));
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      return { result: { value: `did ${params?.expression}` } };
-    };
-    await ensureRoot(async () => ({ client, extensionConnection: null }));
-    const batch = direct({ ref_id: "ABCDEF12", steps: [{ action: "evaluate", expression: "one" }, { action: "evaluate", expression: "two" }] });
+    const say = (word: string) => evaluate(`new Promise((done) => setTimeout(() => { (window.order ??= []).push("${word}"); done("did ${word}"); }, 50))`);
+    const batch = direct({ ref_id: ref, steps: [say("one"), say("two")] });
     await new Promise((resolve) => setTimeout(resolve, 10));
-    const other = surface.handle("browser", { action: "evaluate", ref_id: "ABCDEF12", expression: "three" }, {} as Context);
-    const { text, failed } = await batch;
+    const other = single({ ...say("three"), ref_id: ref });
+    expect(await batch).toEqual({ failed: false, text: `ref_id: ${ref}\nresult: 2 of 2 steps done\n--- step 1: evaluate\n{"value":"did one"}\n--- step 2: evaluate\n{"value":"did two"}` });
     await other;
-    expect(failed, text).toBe(false);
-    expect(order).toEqual(["one", "two", "three"]);
-    expect(text).toBe('ref_id: ABCDEF12\nresult: 2 of 2 steps done\n--- step 1: evaluate\n{"value":"did one"}\n--- step 2: evaluate\n{"value":"did two"}');
+    expect((await direct({ ref_id: ref, steps: [evaluate("window.order.join()")] })).text).toContain('"one,two,three"');
   });
 
   it("opens a new tab as its first step", async () => {
-    await ensureRoot(async () => ({ client: createFakeCDP(), extensionConnection: null }));
-    const { text, failed } = await direct({ steps: [{ action: "open", url: "https://example.com" }, { action: "open" }] });
+    const { text, failed } = await direct({ steps: [{ action: "open", url: PAGE }, { action: "open" }] });
     expect(failed, text).toBe(false);
-    expect(text).toMatch(/^ref_id: NEWPAGE1\nresult: 2 of 2 steps done\n--- step 1: open\n\{"result":"Opened https:\/\/example.com"\}\n--- step 2: open\n/);
-    expect(text).toContain("Click me");
+    expect(text).toMatch(/^ref_id: \d+\nresult: 2 of 2 steps done\n--- step 1: open\n.*"result":"Opened data:/);
+    expect(text).toContain("Ready");
   });
 
-  const recorded = async (hold: string) => {
-    const client = createFakeCDP();
-    const send = client.send.bind(client);
-    const sent: string[] = [];
-    let release = () => {};
-    const held = new Promise<void>((resolve) => { release = resolve; });
-    client.send = async (method, params, sessionId) => {
-      sent.push(method === "Target.closeTarget" ? `${method} ${params?.targetId}` : method);
-      if (method === hold) await held;
-      return send(method, params, sessionId);
-    };
-    await ensureRoot(async () => ({ client, extensionConnection: null }));
-    return { sent, release };
-  };
-  const openThenEvaluate = [{ action: "open", url: "https://example.com" }, { action: "evaluate", expression: "1" }];
   const timedOutOpen = "result: 0 of 2 steps done; out of time during step 1 (open), so no tab was kept; 1 not run";
 
   it("creates no tab once time has run out", async () => {
-    const { sent, release } = await recorded("Target.getTargets");
+    await closeBrowserConnection();
+    let release = () => {};
+    const starting = ensureUserChrome(async (signal) => {
+      await new Promise<void>((resolve) => { release = resolve; });
+      return connect(signal);
+    });
     expect(await direct({ steps: openThenEvaluate }, AbortSignal.timeout(50))).toEqual({ text: timedOutOpen, failed: true });
     release();
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(sent).not.toContain("Target.createTarget");
+    await starting;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(sent).not.toContain("createTarget");
   });
 
   it("closes a tab that arrives after time has run out", async () => {
-    const { sent, release } = await recorded("Target.createTarget");
+    const release = holding("createTarget");
     expect(await direct({ steps: openThenEvaluate }, AbortSignal.timeout(50))).toEqual({ text: timedOutOpen, failed: true });
     release();
-    await vi.waitFor(() => expect(sent).toContain("Target.closeTarget NEWPAGE1234567890"));
-    expect(sent).not.toContain("Runtime.evaluate");
+    await vi.waitFor(() => expect(sent).toContain("closeTab"), 5_000);
+    expect(sent).not.toContain("Page.navigate");
   });
 
   it("says that opening the tab failed and nothing else ran", async () => {
-    const client = createFakeCDP();
-    const send = client.send.bind(client);
-    client.send = async (method, params, sessionId) => {
-      if (method === "Target.createTarget") throw new Error("Chrome refused");
-      return send(method, params, sessionId);
-    };
-    await ensureRoot(async () => ({ client, extensionConnection: null }));
-    expect(await direct({ steps: openThenEvaluate })).toEqual({ text: "result: 0 of 2 steps done; failed: step 1 (open); 1 not run\n--- step 1: open FAILED\nChrome refused", failed: true });
+    during = ({ op }) => { if (op === "createTarget") throw new Error("Chrome refused"); };
+    const { text, failed } = await direct({ steps: openThenEvaluate });
+    expect(failed).toBe(true);
+    expect(text).toMatch(/^result: 0 of 2 steps done; failed: step 1 \(open\); 1 not run\n--- step 1: open FAILED\n.*Chrome refused/);
   });
 
   it("runs neither a batch nor a single action whose time ran out in the tab's queue", async () => {
-    const { sent, release } = await recorded("Runtime.evaluate");
-    const evaluate = { action: "evaluate", expression: "1" };
-    const first = direct({ ref_id: "ABCDEF12", steps: [evaluate] });
-    await vi.waitFor(() => expect(sent).toContain("Runtime.evaluate"));
-    const single = surface.handle("browser", { ...evaluate, ref_id: "ABCDEF12" }, { signal: AbortSignal.timeout(50) } as Context).catch(() => {});
-    expect((await direct({ ref_id: "ABCDEF12", steps: [evaluate, evaluate] }, AbortSignal.timeout(50))).text)
-      .toBe("ref_id: ABCDEF12\nresult: 0 of 2 steps done; out of time waiting for other calls in this tab; 2 not run");
-    release();
-    await Promise.all([first, single]);
+    const count = evaluate("window.runs = (window.runs ?? 0) + 1");
+    const first = direct({ ref_id: ref, steps: [evaluate("new Promise((done) => setTimeout(done, 400))")] });
     await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(sent.filter((method) => method === "Runtime.evaluate")).toHaveLength(1);
+    const late = single({ ...count, ref_id: ref }, AbortSignal.timeout(50));
+    expect((await direct({ ref_id: ref, steps: [count, count] }, AbortSignal.timeout(50))).text)
+      .toBe(`ref_id: ${ref}\nresult: 0 of 2 steps done; out of time waiting for other calls in this tab; 2 not run`);
+    await Promise.all([first, late]);
+    expect((await direct({ ref_id: ref, steps: [evaluate("String(window.runs)")] })).text).toContain('"undefined"');
   });
-});
 
-describe("a tab taken away while a batch works in it", () => {
-  afterEach(closeBrowserConnection);
-  const evaluate = (expression: string) => ({ action: "evaluate", expression });
-  const single = (args: Record<string, unknown>) => surface.handle("browser", args, {} as Context);
-
-  async function holding(expression: string) {
-    const events: string[] = [];
-    let release = () => {};
-    const held = new Promise<void>((resolve) => { release = resolve; });
-    const connect = async () => {
-      const client = createFakeCDP();
-      const send = client.send.bind(client);
-      client.send = async (method, params, sessionId) => {
-        if (method !== "Runtime.evaluate") return send(method, params, sessionId);
-        events.push(`start ${params?.expression}`);
-        if (params?.expression === expression) await held;
-        events.push(`end ${params?.expression}`);
-        return { result: { value: "done" } };
-      };
-      return { client, extensionConnection: null };
-    };
-    await ensureRoot(connect);
-    return { events, release, connect };
-  }
-
-  it.each([["the tab", { ref_id: "ABCDEF12" }], ["every tab", {}]])("runs nothing over the held step after stop on %s, and says what was left", async (_, which) => {
-    const { events, release, connect } = await holding("one");
-    const batch = direct({ ref_id: "ABCDEF12", steps: [evaluate("zero"), evaluate("one"), evaluate("two")] });
-    await vi.waitFor(() => expect(events).toContain("start one"));
-    await single({ action: "stop", ...which });
-    await ensureRoot(connect);
-    const later = single({ ...evaluate("later"), ref_id: "ABCDEF12" });
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(events).not.toContain("start later");
-    release();
+  it.each([["the tab", true], ["every tab", false]])("runs no later step after stop on %s, says what was left, and leaves the tab open", async (_, one) => {
+    const say = (word: string) => `(window.order ??= []).push("${word}")`;
+    const batch = direct({ ref_id: ref, steps: [evaluate(say("zero")), evaluate("new Promise(() => {})"), evaluate(say("two"))] });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    await single({ action: "stop", ...(one ? { ref_id: ref } : {}) });
     const { text, failed } = await batch;
-    await later;
     expect(failed).toBe(true);
-    expect(text).toContain("result: 2 of 3 steps done; failed: step 3 (evaluate)\n");
-    expect(text).toContain("The connection to this tab was closed before this ran.");
-    expect(events).toEqual(["start zero", "end zero", "start one", "end one", "start later", "end later"]);
+    expect(text).toContain("result: 1 of 3 steps done; failed: step 2 (evaluate); 1 not run\n");
+    await ensureUserChrome(connect);
+    expect((await direct({ ref_id: ref, steps: [evaluate("window.order.join()")] })).text).toContain('"zero"');
   });
 
-  it("closes a new tab it could not attach to, or says it may be open", async () => {
-    for (const closes of [true, false]) {
-      const client = createFakeCDP();
-      const send = client.send.bind(client);
-      const closed: unknown[] = [];
-      client.send = async (method, params, sessionId) => {
-        if (method === "Target.attachToTarget") throw new Error("attach refused");
-        if (method === "Target.closeTarget") closed.push(params?.targetId);
-        if (method === "Target.closeTarget" && !closes) throw new Error("no");
-        return send(method, params, sessionId);
-      };
-      await ensureRoot(async () => ({ client, extensionConnection: null }));
-      const { text } = await direct({ steps: [{ action: "open", url: "https://example.com" }] });
-      expect(closed).toEqual(["NEWPAGE1234567890"]);
-      expect(text).toContain("attach refused");
-      expect(text.includes("The new tab NEWPAGE1 may still be open.")).toBe(!closes);
-      await closeBrowserConnection();
-    }
+  it("closes a new tab it could not attach to", async () => {
+    during = ({ op }) => { if (op === "attach") throw new Error("attach refused"); };
+    const { text, failed } = await direct({ steps: [{ action: "open", url: PAGE }] });
+    expect(failed).toBe(true);
+    expect(text).toContain("attach refused");
+    await vi.waitFor(() => expect(sent).toContain("closeTab"));
   });
 
-  it("forgets a closed tab's element numbers even when its connection had ended", async () => {
-    const client = createFakeCDP();
-    const send = client.send.bind(client);
-    let gone = false;
-    client.send = async (method, params, sessionId) => {
-      if (method === "Target.getTargets" && gone) return { targetInfos: [] };
-      return send(method, params, sessionId);
-    };
-    await ensureRoot(async () => ({ client, extensionConnection: null }));
-    const read = async () => ((await single({ action: "open", ref_id: "ABCDEF12" })).content[0] as { text: string }).text;
-    const before = await read();
-    await single({ action: "stop", ref_id: "ABCDEF12" });
-    expect(await read()).not.toContain(before.match(/\[\d+\] button/)![0]);
-    await single({ action: "stop", ref_id: "ABCDEF12" });
-    gone = true;
-    await single({ action: "tabs" });
-    gone = false;
-    expect(await read()).toContain("[1] button");
+  it("refuses a ref from before the tab was let go", async () => {
+    await single({ action: "open", ref_id: ref });
+    await single({ action: "stop", ref_id: ref });
+    const { text, failed } = await direct({ ref_id: ref, steps: [{ action: "click", ref: "e2" }] });
+    expect(failed).toBe(true);
+    expect(text).toMatch(/e2/);
   });
 });
 

@@ -16,6 +16,10 @@ type Context = Awaited<ReturnType<typeof connect>>["context"];
 type Page = ReturnType<Context["pages"]>[number];
 type Claimed = { tab: string; timer?: ReturnType<typeof setTimeout> };
 
+function withAdvice(message: string, url: string): string {
+  return /^https?:/i.test(url) ? message : `${message}. The user's Chrome may refuse agents anything but http and https pages; use a private browser for this one, with browser "qa".`;
+}
+
 export class UserChrome {
   readonly actions: PageActions;
   private readonly claimed = new Map<number, Claimed>();
@@ -52,7 +56,15 @@ export class UserChrome {
   run(tabId: number, action: string, fields: Fields, signal?: AbortSignal): Promise<Result> {
     return this.hold(tabId, (tab) => {
       signal?.throwIfAborted();
-      return this.actions.perform(tab, action, fields);
+      return this.perform(tabId, tab, action, fields, signal);
+    });
+  }
+
+  async perform(tabId: number, tab: string, action: string, fields: Fields, signal?: AbortSignal): Promise<Result> {
+    if (this.numbers.get(tab) !== tabId) throw new Error("The connection to this tab was closed before this ran.");
+    return this.actions.perform(tab, action, fields, signal).catch((error: Error) => {
+      const message = error.message.replaceAll(tab, String(tabId));
+      throw new Error(action === "navigate" ? withAdvice(message, String(fields.url)) : message, { cause: error });
     });
   }
 
@@ -76,14 +88,17 @@ export class UserChrome {
     try {
       const tabId = Number(await this.refOf(tab));
       return await this.hold(tabId, async () => {
+        signal?.throwIfAborted();
         const landed = await this.tabs.navigate({ owner: OWNER, tab, url });
         signal?.throwIfAborted();
         handedOver = true;
         return work(tabId, tab, landed);
       });
     } catch (error) {
-      if (!handedOver) await this.tabs.close({ owner: OWNER, tab }).catch(() => {});
-      throw error;
+      if (handedOver) throw error;
+      const closed = await this.tabs.close({ owner: OWNER, tab }).then(() => true, () => false);
+      const message = withAdvice((error as Error).message, url);
+      throw new Error(closed ? message : `${message} The new tab may still be open.`, { cause: error });
     }
   }
 
@@ -126,6 +141,7 @@ export class UserChrome {
     clearTimeout(claimed.timer);
     this.claimed.delete(tabId);
     this.numbers.delete(claimed.tab);
+    this.actions.forget(String(tabId));
   }
 
   private isOpen({ tab }: Claimed): boolean {

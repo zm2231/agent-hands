@@ -1,8 +1,6 @@
 // Snapshot: structured, bounded page view from the accessibility tree.
 
-import { cut, cutIndex } from "../kernel/cut.js";
-import type { CDPClient } from "./cdp/types.js";
-import { currentDocument, type ElementRefs } from "./element-refs.js";
+import { cut } from "../kernel/cut.js";
 import { changesBetween, PageHistory, type PageLine, type PageRead } from "./page-history.js";
 
 const SNAPSHOT_LIMITS: Record<string, number> = {
@@ -12,26 +10,11 @@ const SNAPSHOT_LIMITS: Record<string, number> = {
 };
 
 const OUTPUT_BUDGET_BYTES = 38_000;
-const TEXT_PIECE_LEN = 700;
 const FIELD_CAPS = {
   title: 1000,
   url: 8000,
   pattern: 2000,
-  elementName: 2000,
-  elementValue: 4000,
-  role: 128,
 };
-
-const INTERACTIVE_ROLES = new Set([
-  "button", "checkbox", "combobox", "link", "listbox", "menuitem",
-  "option", "menuitemcheckbox", "menuitemradio", "radio", "searchbox",
-  "slider", "spinbutton", "switch", "tab", "textbox", "treeitem",
-]);
-
-// Roles that sit inside a line of text rather than start a new one.
-const INLINE_ROLES = new Set(["strong", "emphasis", "superscript", "subscript", "code", "mark", "insertion", "deletion", "abbr", "time", "LabelText"]);
-
-const SKIP_ROLES = new Set(["none", "generic", "InlineTextBox"]);
 
 export interface ContentLine {
   line: number;
@@ -70,8 +53,6 @@ function oneLine(s: string): string {
 }
 
 const RESERVED_LINE = /^\s*(\[\d+\]|(ref_id|title|url|status|revision|result|settled|opened|opened_more|changes|pattern|lines|next_lineno):)/i;
-
-const CHANGE_MARKER = /^(?:[+-](?=\s|$)|@ line \d)/;
 
 // Page text that looks like an element or header line is escaped so a page cannot forge one.
 function escapeLine(raw: string, elementId?: number): string {
@@ -194,189 +175,4 @@ export function fitLines(refId: string, title: string, url: string, allLines: Pa
   }
 
   return result;
-}
-
-interface AXNode {
-  nodeId?: string;
-  parentId?: string;
-  childIds?: string[];
-  ignored?: boolean;
-  role?: { value?: unknown };
-  name?: { value?: unknown };
-  value?: { value?: unknown };
-  backendDOMNodeId?: number;
-}
-
-interface Placed {
-  node: AXNode;
-  /** The element whose line of text this belongs to. */
-  block?: AXNode;
-  parent?: Placed;
-  /** The link, field or heading around this node already shows all the text in it. */
-  alreadyShown: boolean;
-  /** Its name is only the text inside it, which follows line by line. */
-  repeatsContents: boolean;
-}
-
-const squeezed = (text: unknown) => String(text ?? "").replace(/\s+/g, "");
-
-// Chrome lists the tree level by level, which separates text from what it describes.
-function inPageOrder(nodes: AXNode[]): Placed[] {
-  const byId = new Map(nodes.map((node) => [node.nodeId, node]));
-  // Chrome gives bold text and a plain div the same role; only the first has loose text next to it.
-  const besideText = (parent?: AXNode) => (parent?.childIds ?? []).some((id) => {
-    const sibling = byId.get(id);
-    return sibling?.role?.value === "StaticText" && squeezed(sibling.name?.value) !== "";
-  });
-  const texts = new Map<AXNode, string>();
-  const placed: Placed[] = [];
-  const pending: Placed[] = nodes.filter((node) => !node.parentId || !byId.has(node.parentId)).reverse()
-    .map((node) => ({ node, alreadyShown: false, repeatsContents: false }));
-  while (pending.length > 0) {
-    const at = pending.pop()!;
-    placed.push(at);
-    const role = String(at.node.role?.value ?? "");
-    const inline = at.node.ignored || INLINE_ROLES.has(role) || (role === "generic" && besideText(byId.get(at.node.parentId)));
-    const inside = { block: inline ? at.block : at.node, parent: at, alreadyShown: false, repeatsContents: false };
-    for (const id of [...(at.node.childIds ?? [])].reverse()) {
-      const child = byId.get(id);
-      if (child) pending.push({ node: child, ...inside });
-    }
-  }
-  for (const at of [...placed].reverse()) {
-    const role = String(at.node.role?.value ?? "");
-    if (role === "InlineTextBox") continue;
-    const inside = (at.node.childIds ?? []).map((id) => texts.get(byId.get(id)!) ?? "").join("");
-    texts.set(at.node, role === "StaticText" ? squeezed(at.node.name?.value) : inside || squeezed(at.node.name?.value));
-    at.repeatsContents = inside !== "" && inside === squeezed(at.node.name?.value);
-    const shows = (text: unknown, max: number) => inside === squeezed(text) && String(text ?? "").length <= max;
-    at.alreadyShown = (role === "heading" || INTERACTIVE_ROLES.has(role))
-      && (shows(at.node.name?.value, FIELD_CAPS.elementName) || shows(at.node.value?.value, FIELD_CAPS.elementValue));
-  }
-  for (const at of placed) {
-    const role = String(at.node.role?.value ?? "");
-    if (role !== "heading" && !INTERACTIVE_ROLES.has(role)) at.alreadyShown = at.parent?.alreadyShown ?? false;
-  }
-  return placed;
-}
-
-export async function takeSnapshot(
-  cdp: CDPClient,
-  sessionId: string,
-  refId: string,
-  elementRefs: ElementRefs,
-  options: ReadOptions = {}
-): Promise<SnapshotResult> {
-  return showPage(refId, await readPage(cdp, sessionId, elementRefs), options);
-}
-
-function asPageText({ text, compare }: PageLine): PageLine[] {
-  const pieces = wrapAtSpaces(text.trim());
-  return pieces.map(({ piece, whole }, i) => cutLine(piece.replace(CHANGE_MARKER, "\\$&"), i === pieces.length - 1 ? compare ?? whole : whole));
-}
-
-function wrapAtSpaces(text: string): Array<{ piece: string; whole: string }> {
-  const pieces: Array<{ piece: string; whole: string }> = [];
-  let rest = text;
-  while (rest.length > TEXT_PIECE_LEN) {
-    const space = rest.slice(0, TEXT_PIECE_LEN + 1).search(/\s\S*$/);
-    const end = space > 0 ? space : cutIndex(rest, TEXT_PIECE_LEN);
-    const next = space > 0 ? end + 1 : end;
-    pieces.push({ piece: rest.slice(0, end), whole: rest.slice(0, next) });
-    rest = rest.slice(next);
-  }
-  return [...pieces, { piece: rest, whole: rest }];
-}
-
-function cutLine(text: string, whole: string): PageLine {
-  return whole === text ? { text } : { text, compare: whole };
-}
-
-export async function readPage(cdp: CDPClient, sessionId: string, elementRefs: ElementRefs): Promise<PageRead> {
-  elementRefs.enter(await currentDocument(cdp, sessionId));
-
-  // Get page title and url.
-  let title = "";
-  let url = "";
-  try {
-    const evalResult = await cdp.send("Runtime.evaluate", {
-      expression: "({title: document.title, url: location.href})",
-      returnByValue: true,
-    }, sessionId);
-    const value = (evalResult.result as any)?.value;
-    if (value) {
-      title = cut(oneLine(String(value.title ?? "")), FIELD_CAPS.title);
-      url = cut(oneLine(String(value.url ?? "")), FIELD_CAPS.url);
-    }
-  } catch {
-    // Non-fatal.
-  }
-
-  // Get accessibility tree.
-  const axResult = await cdp.send("Accessibility.getFullAXTree", {}, sessionId);
-  const nodes = inPageOrder((axResult.nodes as AXNode[]) ?? []);
-
-  // Build lines from the tree.
-  const allLines: PageLine[] = [];
-
-  let textBlock: AXNode | undefined;
-  for (const { node, block, alreadyShown, repeatsContents } of nodes) {
-    const role = String(node.role?.value ?? "");
-    const name = String(node.name?.value ?? "");
-    const value = String(node.value?.value ?? "");
-    const backendDOMNodeId = node.backendDOMNodeId as number | undefined;
-
-    if (SKIP_ROLES.has(role)) continue;
-    if (!name.trim() && !value.trim() && role !== "heading" && role !== "image") {
-      const prev = allLines.at(-1);
-      if (role === "StaticText" && (name || value) && !alreadyShown && prev && block && textBlock === block && !/\s$/.test(prev.text)) prev.text += " ";
-      continue;
-    }
-
-    if (role === "StaticText") {
-      // Coalesce into previous text.
-      const text = name || value;
-      if (text && !alreadyShown) {
-        const prev = allLines.at(-1);
-        if (prev && block && textBlock === block) {
-          prev.text += text;
-          continue;
-        }
-        allLines.push({ text });
-        textBlock = block;
-      }
-      continue;
-    }
-
-    textBlock = undefined;
-
-    if (role === "heading") {
-      allLines.push(cutLine(`## ${cut(name, FIELD_CAPS.elementName)}`, `## ${name}`));
-      continue;
-    }
-
-    if (role === "image") {
-      allLines.push(cutLine(`[image: ${cut(name || "unnamed", FIELD_CAPS.elementName)}]`, `[image: ${name || "unnamed"}]`));
-      continue;
-    }
-
-    if (INTERACTIVE_ROLES.has(role) && backendDOMNodeId != null) {
-      const id = elementRefs.idFor(backendDOMNodeId);
-      const parts = [`[${id}]`, cut(role, FIELD_CAPS.role)];
-      if (name) parts.push(cut(name, FIELD_CAPS.elementName));
-      if (value) parts.push(`= ${cut(value, FIELD_CAPS.elementValue)}`);
-      const text = parts.join(" ");
-      const whole = [`[${id}]`, role, ...(name ? [name] : []), ...(value ? [`= ${value}`] : [])].join(" ");
-      allLines.push({ ...cutLine(text, whole), elementId: id });
-      continue;
-    }
-
-    // Other roles with content.
-    if ((name || value) && !repeatsContents) {
-      const text = name ? cut(name, FIELD_CAPS.elementName) : cut(value, FIELD_CAPS.elementValue);
-      allLines.push(cutLine(text, name || value));
-    }
-  }
-
-  return { title, url, lines: allLines.flatMap((line) => line.elementId == null ? asPageText(line) : [line]) };
 }

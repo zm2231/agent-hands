@@ -114,8 +114,12 @@ Acting by `target` saves more, because no state is returned at all. Computing 7 
 
 One tool (`browser`) drives two kinds of browser. Call `help` for the full reference.
 
-- **Your Chrome**, with your logins. This is the default: `start`, `tabs`, `open`, `find`, `click`, `type`, `press_key`, `close`, `screenshot`, `html`, `navigate`, `evaluate`, `network`, `load_all`, `raw`, `read_result`, `discard_result`, `stop`.
+- **Your Chrome**, with your logins. This is the default. Agents see your open tabs with `tabs` and work only in the ones they pick; a new tab opens in the background.
 - **Named headless browsers**, private to the agent that opens them, for pages that need no login.
+
+The same actions work in both: `open`, `find`, `text`, `links`, `html`, `screenshot`, `click`, `hover`, `type`, `press_key`, `select`, `drag`, `upload`, `scroll`, `wait`, `navigate`, `evaluate`, `console`, `network`, `dialog`, `resize`, `load_all`, `raw` and `close`. `open` shows elements as `[ref=e12]`; pass `"ref": "e12"`, or a `selector`. Frames from other sites, such as payment forms, work the same way.
+
+In your Chrome, `stop` lets go of the tabs and leaves them open. A tab is also let go after 20 minutes without use.
 
 ### Headless browsers
 
@@ -123,7 +127,7 @@ One tool (`browser`) drives two kinds of browser. Call `help` for the full refer
 { "action": "open", "browser": "qa", "url": "http://localhost:3000" }
 ```
 
-The result starts with a `ref_id` such as `qa/t3f9a1c2b4d5`, which later calls use. Elements appear as `[ref=e12]`; pass `"ref": "e12"`. Besides most of the actions above, headless browsers have `text`, `links`, `hover`, `select`, `drag`, `upload`, `scroll`, `wait`, `dialog`, `console` and `resize`.
+The result starts with a `ref_id` such as `qa/t3f9a1c2b4d5`, which later calls use.
 
 - They run the installed Google Chrome with a temporary profile and no window. No setup or extension is needed.
 - Each name has its own cookies, and two agents that use the same name do not share them.

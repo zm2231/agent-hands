@@ -87,7 +87,7 @@ describe("named headless browsers", () => {
     expect(await ok({ action: "open", ref_id })).toContain("title: Next");
 
     expect(await fail({ action: "click", ref_id, id: 3 })).toContain('"ref":"e12"');
-    expect(await fail({ action: "raw", ref_id, method: "Page.reload" })).toContain("works only in the user's Chrome");
+    expect(await fail({ action: "raw", ref_id, method: "Browser.close" })).toContain("raw takes a CDP method in one of");
     expect(await fail({ action: "open", ref_id, browser: "qa", url: base })).toContain("not both");
     await ok({ action: "close", ref_id });
     expect(await fail({ action: "open", ref_id })).toContain("no tab");
@@ -136,7 +136,8 @@ describe("named headless browsers", () => {
       expect(await fail(args)).toContain('"browser":"qa"');
     }
     expect(await fail({ action: "tabs", browser: "qa" })).toContain('No headless browser named "qa" is open');
-    expect(await fail({ action: "wait", ref_id: "123", ms: 5 })).toContain("works only in a headless browser");
+    expect(await fail({ action: "wait", ref_id: "123", ms: 5 })).toContain('"browser":"qa"');
+    expect(await fail({ action: "click", ref_id: "123", id: 5 })).toBe('Unknown argument(s): id. Elements are named by ref now, such as "ref":"e12", from open or find.');
     expect(await fail({ action: "open", browser: "chrome", url: base })).toContain("reserved");
     expect(await fail({ action: "open", browser: "a/b", url: base })).toContain("must be a name");
     expect(await fail({ action: "open", browser: "qa", url: "http://127.0.0.1:1/" })).toMatch(/^(?!.*page\.goto).*ERR_/s);

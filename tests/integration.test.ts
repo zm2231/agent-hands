@@ -68,44 +68,6 @@ describe("error sanitization is applied to surface results", () => {
   });
 });
 
-describe("load_all interval clamping", () => {
-  it("clamps negative interval", async () => {
-    const { createFakeCDP } = await import("./fake-cdp.js");
-    const { loadAllAction } = await import("../src/browser/actions/load-all.js");
-
-    const cdp = createFakeCDP([
-      // First call: element exists.
-      { method: "Runtime.evaluate", result: { result: { value: true } } },
-      // Second call: element gone.
-      { method: "Runtime.evaluate", result: { result: { value: null } } },
-    ]);
-
-    const result = await loadAllAction(cdp, "s1", {
-      selector: ".load-more",
-      interval_ms: -500, // Should be clamped to 0.
-    });
-    expect(result).toContain("Clicked 1 times");
-  });
-});
-
-describe("CDP disconnect bridge cleanup", () => {
-  it("bridges are cleared when root CDP closes", async () => {
-    // This tests the behavior described in the surface code.
-    // When rootCDP emits close, all bridges should be closed.
-    const { createFakeCDP } = await import("./fake-cdp.js");
-    const { TabBridge } = await import("../src/browser/tab-bridge.js");
-
-    const cdp = createFakeCDP() as any;
-    const bridge = new TabBridge("t1", "s1", cdp);
-    expect(bridge.isClosed).toBe(false);
-
-    // Simulate target destruction.
-    bridge.close();
-    expect(bridge.isClosed).toBe(true);
-    expect(bridge.elementRefs.size).toBe(0);
-  });
-});
-
 // --- Batch integration tests ---
 
 describe("desktop_batch validation (live path)", () => {

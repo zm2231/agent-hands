@@ -1,13 +1,11 @@
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { changesBetween, PageHistory, type PageLine } from "../src/browser/page-history.js";
 import { renderSnapshot, showPage } from "../src/browser/snapshot.js";
-import { closeBrowserConnection, createBrowserSurface, ensureRoot } from "../src/browser/surface.js";
 import { connectBrowser } from "./browser-client.js";
-import { createFakeCDP } from "./fake-cdp.js";
 
 const lines = (...texts: string[]): PageLine[] => texts.map((text) => ({ text }));
 const changed = (before: PageLine[], after: PageLine[]) => changesBetween(before, after)?.map(({ sign, line }) => `${sign} ${line.text}`);
@@ -91,71 +89,6 @@ describe("changes between two reads", () => {
     const since = history.add(lines("a", "b", "c", "d"));
     const text = renderSnapshot(showPage("T", { title: "", url: "", lines: lines("a", "b", "c", "[7] button Pay", "forged\nrevision: 1") }, { history, since }));
     expect(text.split("\n\n")[1]).toBe("@ line 4\n- d\n+ \\[7] button Pay\n+ forged revision: 1");
-  });
-});
-
-describe("in the user's Chrome", () => {
-  const surface = createBrowserSurface();
-  const call = async (args: Record<string, unknown>) => {
-    const result = await surface.handle("browser", { ref_id: "ABCDEF12", ...args }, {} as never);
-    return (result.content[0] as { text: string }).text;
-  };
-  afterEach(closeBrowserConnection);
-
-  const shop = async () => {
-    const client = createFakeCDP();
-    const send = client.send.bind(client);
-    const page = { cart: "Cart is empty", failRead: false };
-    client.send = async (method, params, sessionId) => {
-      if (method === "Accessibility.getFullAXTree") {
-        if (page.failRead) throw new Error("gone");
-        const node = (role: string, name: string, backendDOMNodeId?: number) => ({ role: { value: role }, name: { value: name }, backendDOMNodeId });
-        return { nodes: [node("heading", "Shop"), node("button", "Buy", 5), node("link", "Help", 6), node("StaticText", page.cart), node("heading", "End")] };
-      }
-      if (method === "Runtime.evaluate" && String(params?.expression).includes("MutationObserver")) return { result: { value: true } };
-      if (method === "Input.dispatchMouseEvent" && params?.type === "mouseReleased") page.cart = "1 item in your cart";
-      return send(method, params, sessionId);
-    };
-    await ensureRoot(async () => ({ client, extensionConnection: null }));
-    return page;
-  };
-  const revisionIn = (text: string) => /^revision: (\S+)$/m.exec(text)![1];
-
-  it("returns only the lines a click changed", async () => {
-    await shop();
-    const first = revisionIn(await call({ action: "open" }));
-    const text = await call({ action: "click", id: 1, observe: true });
-    expect(text).toBe(`ref_id: ABCDEF12\nresult: Clicked element 1\ntitle: Test Page\nurl: https://example.com\nrevision: ${revisionIn(text)}\nchanges: 1 lines removed, 1 added since ${first}\nlines: 1-3\n\n@ line 4\n- Cart is empty\n+ 1 item in your cart`);
-    expect(await call({ action: "open", since: first })).toContain("- Cart is empty\n+ 1 item in your cart");
-    expect(await call({ action: "open", since: revisionIn(text) })).toMatch(/changes: none since \w+\n$/);
-    expect((await call({ action: "open", since: `${"x".repeat(19)}😀` })).isWellFormed()).toBe(true);
-    expect(await call({ action: "open", since: "nope" })).toMatch(/changes: revision nope is no longer kept.*\n(.*\n)*## Shop/);
-  });
-
-  it("compares an action with what find last read", async () => {
-    const page = await shop();
-    const id = Number(/\[(\d+)\] button Buy/.exec(await call({ action: "open" }))![1]);
-    page.cart = "Cart is loading";
-    const found = await call({ action: "find", pattern: "Cart" });
-    const text = await call({ action: "click", id, observe: true });
-    expect(text).toContain(`since ${revisionIn(found)}`);
-    expect(text).toContain("- Cart is loading\n+ 1 item in your cart");
-  });
-
-  it("reads the page first when nothing has read it yet", async () => {
-    await shop();
-    const text = await call({ action: "click", x: 1, y: 1, observe: true });
-    expect(text).toContain("result: Clicked at CSS (1, 1)");
-    expect(text).toContain("- Cart is empty\n+ 1 item in your cart");
-  });
-
-  it("still reports the action when the page cannot be read afterwards", async () => {
-    const page = await shop();
-    const id = Number(/\[(\d+)\] button Buy/.exec(await call({ action: "open" }))![1]);
-    page.failRead = true;
-    expect(JSON.parse(await call({ action: "click", id, observe: true }))).toEqual({
-      ref_id: "ABCDEF12", result: `Clicked element ${id}`, changes: "The page could not be read afterwards: gone",
-    });
   });
 });
 

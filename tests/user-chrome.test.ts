@@ -71,6 +71,10 @@ describe("the user's Chrome on the engine", { timeout: 30_000 }, () => {
     expect(await chrome.list()).toHaveLength(before);
   });
 
+  it("says where to open a page Chrome does not let an extension reach", async () => {
+    await expect(chrome.open("data:text/html,<p>Ready</p>", undefined, async () => {})).rejects.toThrow('use a private browser for this one, with browser "qa"');
+  });
+
   it("says a tab is gone once the user has closed it", async () => {
     await expect(chrome.run(999_999, "open", {})).rejects.toThrow(/No tab with/);
   });

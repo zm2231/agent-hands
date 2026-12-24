@@ -4,10 +4,20 @@ import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { closeBrowserConnection, computeRefId, createBrowserSurface, ensureRoot, resolveTargetId } from "../src/browser/surface.js";
-import { createFakeCDP } from "./fake-cdp.js";
+import { connectDebugPort } from "../src/browser/cdp/debug-port.js";
+import { attachFrames, encode, type Channel, type HostMessage } from "../src/browser/cdp/extension.js";
+import { closeBrowserConnection, createBrowserSurface, ensureUserChrome } from "../src/browser/surface.js";
 
 afterEach(closeBrowserConnection);
+
+function chromeChannel(onClose = () => {}): Channel {
+  let tell: (message: HostMessage) => void = () => {};
+  return {
+    send: ({ id }) => tell({ id, ok: true, result: { userAgent: "Chrome/143.0.0.0" } }),
+    listen: (onMessage) => { tell = onMessage; },
+    close: async () => onClose(),
+  };
+}
 
 describe("root connection", () => {
   it("connects once for concurrent first calls", async () => {
@@ -15,37 +25,33 @@ describe("root connection", () => {
     const connect = async () => {
       connects++;
       await new Promise((r) => setTimeout(r, 10));
-      return { client: createFakeCDP(), extensionConnection: null };
+      return chromeChannel();
     };
 
-    const clients = await Promise.all(Array.from({ length: 10 }, () => ensureRoot(connect)));
+    const chromes = await Promise.all(Array.from({ length: 10 }, () => ensureUserChrome(connect)));
 
     expect(connects).toBe(1);
-    expect(new Set(clients).size).toBe(1);
+    expect(new Set(chromes).size).toBe(1);
   });
 
   it("tries again after a failed connect", async () => {
-    await expect(ensureRoot(async () => { throw new Error("no Chrome"); })).rejects.toThrow("no Chrome");
-    const client = createFakeCDP();
-    expect(await ensureRoot(async () => ({ client, extensionConnection: null }))).toBe(client);
+    await expect(ensureUserChrome(async () => { throw new Error("no Chrome"); })).rejects.toThrow("no Chrome");
+    await expect(ensureUserChrome(async () => chromeChannel())).resolves.toBeDefined();
   });
 
   it("closes a connection that finishes after stop, and keeps the next one", async () => {
     let finish = () => {};
     let closed = false;
-    const late = createFakeCDP();
-    late.on("close", () => { closed = true; });
-    const starting = ensureRoot(() => new Promise((resolve) => { finish = () => resolve({ client: late, extensionConnection: null }); }));
+    const starting = ensureUserChrome(() => new Promise((resolve) => { finish = () => resolve(chromeChannel(() => { closed = true; })); }));
     const rejected = expect(starting).rejects.toThrow("stopped while it was starting");
 
     await closeBrowserConnection();
-    const next = createFakeCDP();
-    expect(await ensureRoot(async () => ({ client: next, extensionConnection: null }))).toBe(next);
+    const next = await ensureUserChrome(async () => chromeChannel());
     finish();
     await rejected;
 
-    expect(closed).toBe(true);
-    expect(await ensureRoot(async () => { throw new Error("should reuse"); })).toBe(next);
+    await vi.waitFor(() => expect(closed).toBe(true));
+    expect(await ensureUserChrome(async () => { throw new Error("should reuse"); })).toBe(next);
   });
 });
 
@@ -101,7 +107,7 @@ describe("stopping a pending connection", () => {
     const sockets: Socket[] = [];
     const silent = createServer((socket) => { sockets.push(socket); });
     await new Promise<void>((resolve) => silent.listen(env.AGENT_HANDS_BROWSER_BROKER_SOCKET, resolve));
-    const starting = ensureRoot();
+    const starting = ensureUserChrome();
     const rejected = expect(starting).rejects.toThrow("stopped while it was starting");
     await vi.waitFor(() => expect(sockets).toHaveLength(1));
     const hungUp = new Promise((resolve) => sockets[0].once("close", resolve));
@@ -119,8 +125,7 @@ describe("stopping a pending connection", () => {
     const silent = createServer(() => {});
     await new Promise<void>((resolve) => silent.listen(0, "127.0.0.1", resolve));
     const { port } = silent.address() as { port: number };
-    const { createCDPClient } = await import("../src/browser/cdp/websocket.js");
-    const starting = ensureRoot(async (signal) => ({ client: await createCDPClient(`ws://127.0.0.1:${port}`, signal), extensionConnection: null }));
+    const starting = ensureUserChrome((signal) => connectDebugPort(`ws://127.0.0.1:${port}`, signal));
     const rejected = expect(starting).rejects.toThrow("stopped while it was starting");
 
     const began = Date.now();
@@ -134,13 +139,10 @@ describe("stopping a pending connection", () => {
   it("process shutdown reports a token it cannot remove", async () => {
     const { controllers, env } = await pendingEnv();
     const broker = createServer((socket) => {
-      socket.once("data", (chunk) => {
-        const body = Buffer.from(JSON.stringify({ ...JSON.parse(chunk.subarray(4).toString()), ok: true }));
-        const size = Buffer.alloc(4);
-        size.writeUInt32LE(body.length);
-        socket.write(Buffer.concat([size, body]));
-        socket.resume();
-      });
+      attachFrames(socket, (message) => {
+        if (message.kind === "auth") socket.write(encode({ ...message, ok: true }));
+        if (message.op === "version") socket.write(encode({ id: message.id, ok: true, result: { userAgent: "Chrome/143.0.0.0" } }));
+      }, () => {});
     });
     await new Promise<void>((resolve) => broker.listen(env.AGENT_HANDS_BROWSER_BROKER_SOCKET, resolve));
     const child = spawn(process.execPath, ["dist/index.js"], { env: { ...process.env, ...env }, stdio: ["pipe", "pipe", "pipe"] });
@@ -175,13 +177,4 @@ describe("stopping a pending connection", () => {
 
     expect(await readdir(controllers)).toEqual([]);
   }, 20_000);
-});
-
-describe("extension tab ids", () => {
-  it("stay valid when neighbouring tabs open, and never resolve to a neighbour", () => {
-    const ref = computeRefId("856746045", ["856746045"]);
-    expect(resolveTargetId(ref, [{ targetId: "856746045" }, { targetId: "856746046" }])).toBe("856746045");
-    expect(() => resolveTargetId("85674604", [{ targetId: "856746046" }])).toThrow("No target matching");
-    expect(() => resolveTargetId("85674604", [{ targetId: "856746046" }, { targetId: "856746047" }])).toThrow("No target matching");
-  });
 });

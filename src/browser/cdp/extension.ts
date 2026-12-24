@@ -3,8 +3,6 @@ import { chmod, mkdir, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
-import { createCDPClient } from "./client.js";
-import type { CDPClient, CDPMessage, CDPTransport } from "./types.js";
 
 const MAX_HOST_TO_EXTENSION_BYTES = 1024 * 1024;
 const MAX_EXTENSION_TO_HOST_BYTES = 64 * 1024 * 1024;
@@ -30,14 +28,10 @@ export type HostMessage = {
   url?: string;
 };
 
-export interface ExtensionTab {
-  tabId: number;
-  title: string;
-  url: string;
-}
-
-export interface ExtensionConnection {
-  client: CDPClient;
+/** Carries the bridge's messages to a Chrome and back. */
+export interface Channel {
+  send(message: HostMessage): void;
+  listen(onMessage: (message: HostMessage) => void, onClose: () => void): void;
   close(): Promise<void>;
 }
 
@@ -122,108 +116,13 @@ export function attachFrames(socket: Socket, onMessage: (message: HostMessage) =
   socket.once("error", onClose);
 }
 
-class ExtensionTransport implements CDPTransport {
-  private readonly messageHandlers = new Set<(message: CDPMessage) => void>();
-  private readonly closeHandlers = new Set<(error?: Error) => void>();
-  private closed = false;
-
-  constructor(private readonly socket: Socket, private readonly controllerId: string) {
-    attachFrames(socket, (message) => this.handle(message), () => this.notifyClose());
-  }
-
-  send(message: CDPMessage): void {
-    if (this.closed) throw new Error("Extension transport is closed.");
-    if (!message.method) throw new Error("CDP command method is required.");
-    const envelope: HostMessage = {
-      id: message.id,
-      controllerId: this.controllerId,
-      kind: "cdp",
-      method: message.method,
-      params: message.params,
-      sessionId: message.sessionId,
-    };
-    if (message.method === "Target.getTargets") {
-      envelope.kind = "control";
-      envelope.op = "listTabs";
-      delete envelope.method;
-      delete envelope.params;
-      delete envelope.sessionId;
-    } else if (message.method === "Target.attachToTarget" && /^\d+$/.test(String(message.params?.targetId ?? ""))) {
-      envelope.kind = "control";
-      envelope.op = "attach";
-      envelope.tabId = Number(message.params?.targetId);
-      delete envelope.method;
-      delete envelope.params;
-      delete envelope.sessionId;
-    } else if (message.method === "Target.createTarget") {
-      envelope.kind = "control";
-      envelope.op = "createTarget";
-      envelope.url = String(message.params?.url ?? "about:blank");
-      delete envelope.method;
-      delete envelope.params;
-      delete envelope.sessionId;
-    } else if (message.method === "Target.detachFromTarget") {
-      envelope.kind = "control";
-      envelope.op = "detach";
-      delete envelope.method;
-      delete envelope.params;
-    }
-    this.socket.write(encode(envelope));
-  }
-
-  onMessage(handler: (message: CDPMessage) => void): void {
-    this.messageHandlers.add(handler);
-  }
-
-  onClose(handler: (error?: Error) => void): void {
-    this.closeHandlers.add(handler);
-  }
-
-  close(): void {
-    this.socket.destroy();
-    this.notifyClose();
-  }
-
-  private handle(message: HostMessage): void {
-    if (message.kind === "event") {
-      this.emit({ method: message.method, params: message.params, sessionId: message.sessionId });
-      return;
-    }
-    if (message.kind === "detached") {
-      this.emit({ method: "Target.detachedFromTarget", params: { sessionId: message.sessionId, targetId: String(message.tabId ?? "") }, sessionId: message.sessionId });
-      return;
-    }
-    if (message.id == null) return;
-    if (message.ok === false || message.error) {
-      this.emit({ id: message.id, error: { code: typeof message.error?.code === "number" ? message.error.code : -32000, message: message.error?.message ?? "Extension command failed." } });
-      return;
-    }
-    if (message.result && message.kind === "control" && message.op === "listTabs") {
-      const tabs = (message.result.tabs as ExtensionTab[] | undefined) ?? [];
-      this.emit({ id: message.id, result: { targetInfos: tabs.map((tab) => ({ targetId: String(tab.tabId), type: "page", title: tab.title, url: tab.url })) } });
-      return;
-    }
-    this.emit({ id: message.id, result: message.result ?? {} });
-  }
-
-  private emit(message: CDPMessage): void {
-    for (const handler of this.messageHandlers) handler(message);
-  }
-
-  private notifyClose(): void {
-    if (this.closed) return;
-    this.closed = true;
-    for (const handler of this.closeHandlers) handler();
-  }
-}
-
-export interface Broker {
+interface Broker {
   socket: Socket;
   controllerId: string;
   close(): Promise<void>;
 }
 
-export async function connectBroker(timeoutMs = CONNECTION_TIMEOUT_MS, signal?: AbortSignal): Promise<Broker> {
+async function connectBroker(timeoutMs = CONNECTION_TIMEOUT_MS, signal?: AbortSignal): Promise<Broker> {
   const path = brokerSocketPath();
   const controllerId = randomBytes(16).toString("hex");
   const token = randomBytes(32).toString("hex");
@@ -282,7 +181,11 @@ export async function connectBroker(timeoutMs = CONNECTION_TIMEOUT_MS, signal?: 
   }
 }
 
-export async function createExtensionConnection(timeoutMs = CONNECTION_TIMEOUT_MS, signal?: AbortSignal): Promise<ExtensionConnection> {
+export async function connectExtension(timeoutMs?: number, signal?: AbortSignal): Promise<Channel> {
   const { socket, controllerId, close } = await connectBroker(timeoutMs, signal);
-  return { client: createCDPClient(new ExtensionTransport(socket, controllerId)), close };
+  return {
+    send: (message) => void socket.write(encode({ ...message, controllerId })),
+    listen: (onMessage, onClose) => attachFrames(socket, onMessage, onClose),
+    close,
+  };
 }

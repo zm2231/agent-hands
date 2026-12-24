@@ -862,8 +862,8 @@ export class Tabs {
         await this.present(tab, params.ref);
         const part = this.root(tab, params);
         image = part
-          ? await part.screenshot({ timeout: ACTION_TIMEOUT_MS })
-          : await tab.page.screenshot({ fullPage: Boolean(params.fullPage), timeout: ACTION_TIMEOUT_MS });
+          ? await part.screenshot({ scale: params.scale, timeout: ACTION_TIMEOUT_MS })
+          : await tab.page.screenshot({ fullPage: Boolean(params.fullPage), scale: params.scale, timeout: ACTION_TIMEOUT_MS });
       });
     } catch (error) {
       throw this.explain(tab, error);
