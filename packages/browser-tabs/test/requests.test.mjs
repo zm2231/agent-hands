@@ -115,12 +115,19 @@ test('a stopped recorder listens to nothing and keeps nothing', async () => {
   assert.equal(page.eventNames().length, 0);
 });
 
-test('a read Chrome never answers ends in time', async t => {
+test('a capture ends in time, and a late answer reads no body', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const page = fakePage(Promise.resolve([]));
   const recorder = new Requests(page);
-  page.emit('requestfinished', fakeRequest('stuck', { sizes: () => new Promise(() => {}) }));
+  let answer;
+  let reads = 0;
+  const request = fakeRequest('stuck', { sizes: () => new Promise(resolve => { answer = resolve; }) });
+  page.emit('response', { request: () => request, status: () => 200, headers: () => ({}), body: async () => { reads++; return Buffer.from('x'); } });
+  page.emit('requestfinished', request);
   t.mock.timers.tick(10_000);
   await recorder.entries[0].finishing;
   assert.equal(recorder.entries[0].done, true);
+  answer({ responseBodySize: 1 });
+  await setImmediate();
+  assert.equal(reads, 0);
 });

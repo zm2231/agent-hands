@@ -84,7 +84,7 @@ export class Requests {
   async finish(entry) {
     entry.ms = Math.max(0, Math.round(entry.request.timing().responseEnd));
     entry.bytes = (await entry.request.sizes()).responseBodySize;
-    if (!KEPT_TYPES.has(entry.type) || !entry.response || (entry.status >= 300 && entry.status < 400)) return;
+    if (entry.done || this.stopped || !KEPT_TYPES.has(entry.type) || !entry.response || (entry.status >= 300 && entry.status < 400)) return;
     const { 'content-encoding': encoding } = entry.response.headers();
     if (entry.bytes > (encoding && encoding !== 'identity' ? KEPT_BODY / COMPRESSED : KEPT_BODY)) return;
     const body = await entry.response.body();

@@ -276,6 +276,7 @@ export class Tabs {
 
   release(params) {
     this.drop(this.tab(params));
+    this.tab(params).requests.stop();
   }
 
   adopt(owner, page, attaching) {
@@ -1194,12 +1195,10 @@ export class Tabs {
 
   drop(tab) {
     tab.gone ??= 'closed';
-    tab.requests.stop();
     this.tabs.delete(tab.id);
   }
 
   forget() {
-    for (const tab of this.tabs.values()) tab.requests.stop();
     this.tabs.clear();
     this.ending.clear();
     for (const [owner, pending] of this.contexts) {
