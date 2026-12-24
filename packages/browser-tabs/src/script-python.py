@@ -102,7 +102,7 @@ async def prepare(context, page, options):
         print(f"Not applied, because the tab was already open: {', '.join(left)}.", file=sys.stderr)
 
 
-async def launch(self, **_):
+async def launch(self, *_, **__):
     return (await join(self))[0]
 
 
