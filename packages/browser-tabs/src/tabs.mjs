@@ -26,6 +26,7 @@ const CLOSING_MS = 300;
 const CONSOLE_ENTRIES = 500;
 const SEVERAL_NAMED = 5;
 const CONSOLE_ENTRY_BYTES = 2 << 10;
+const REF = /^(f\d+)?e\d+$/;
 const KINDS = new Set(['click', 'type', 'select', 'hover', 'drag', 'press', 'upload']);
 const INTERACTIVE = new Set(['button', 'link', 'textbox', 'searchbox', 'checkbox', 'radio', 'combobox', 'listbox', 'option', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'tab', 'switch', 'slider', 'spinbutton', 'treeitem']);
 const CLOSE_NAME = /^(close|dismiss|×|✕|✖|x)$/i;
@@ -933,7 +934,7 @@ export class Tabs {
     if (tab.dialog) throw failure('dialog_open', 'a dialog is open; answer it with the dialog action first');
     try {
       await this.guarded(tab, async () => {
-        await this.present(tab, params.ref, params.target);
+        await this.present(tab, params.ref, REF.test(params.target) && params.target);
         settled = await this.settled(tab, () => this.perform(tab, params));
       }, 2 * RESPOND_MS + SETTLE_MS);
     } catch (error) {
@@ -973,7 +974,7 @@ export class Tabs {
       case 'type': return named ? named.fill(text ?? '', { timeout }) : tab.page.keyboard.insertText(text ?? '');
       case 'select': return element().selectOption(values ?? [], { timeout, noWaitAfter: true });
       case 'upload': return element().setInputFiles(files ?? [], { timeout });
-      case 'drag': return element().dragTo(this.locate(tab, target), { timeout });
+      case 'drag': return element().dragTo(target && !REF.test(target) ? tab.page.locator(target) : this.locate(tab, target), { timeout });
       case 'press':
         if (!key) throw failure('invalid', 'key is required, for example Enter');
         return named ? named.press(key, { timeout, noWaitAfter: true }) : tab.page.keyboard.press(key);

@@ -18,7 +18,7 @@ export function helpAction(): Record<string, unknown> {
       type: { ref_id: "string", ref: "string?", selector: "string?", text: "string, replaces what the field holds; with no element it is added at the focus" },
       press_key: { ref_id: "string", key: "string", ref: "string?", selector: "string?" },
       select: { ref_id: "string", ref: "string?", selector: "string?", values: "string[]" },
-      drag: { ref_id: "string", ref: "string?", selector: "string?", target: "string, a ref" },
+      drag: { ref_id: "string", ref: "string?", selector: "string?", target: "string, a ref or selector" },
       upload: { ref_id: "string", ref: "string?", selector: "string?", files: "string[], absolute paths" },
       scroll: { ref_id: "string", to: "top|bottom?", by: "number? of pixels", ref: "string?" },
       wait: { ref_id: "string", one_of: "text, ref, selector, expression, url (part of it) or ms", timeout_ms: "int?" },
@@ -34,7 +34,7 @@ export function helpAction(): Record<string, unknown> {
       close: { ref_id: "string" },
       stop: { ref_id: "string? to let go of one tab, which stays open" },
     },
-    elements: "A line with [ref=e12] is an element; pass ref \"e12\", or a selector (CSS or Playwright's, such as text=Buy). Actions wait for the page to settle; settled false means it was still changing after 2 seconds, and opened lists tabs the page opened.",
+    elements: "A line with [ref=e12] is an element; pass ref \"e12\", or a selector (CSS or Playwright's, such as text=Buy), or name it as the page does: role with name, label or test_id, such as \"role\":\"button\",\"name\":\"Save\". Refs last until the page changes; the other ways work again in the next run. Actions wait for the page to settle; settled false means it was still changing after 2 seconds, and opened lists tabs the page opened.",
     headless: {
       use: "A private browser with no window and no logins, for pages that need none, such as a local app. Start with open and a browser name you choose; its ref_id works in every action above. Cookies are kept per name. It closes after 30 minutes without use.",
       open: { browser: "string, e.g. qa", url: "string, file:// works too" },

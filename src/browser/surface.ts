@@ -14,35 +14,37 @@ import { sanitizeError } from "../kernel/sanitize.js";
 import { validateArgs } from "../kernel/validate.js";
 import { checkName, HEADLESS_HINT, HeadlessBrowsers, parseHeadlessRef } from "./headless.js";
 import { helpAction } from "./help.js";
+import { checkNaming, NAMING } from "./naming.js";
 import { parseKey } from "./keys.js";
 import { UserChrome } from "./user-chrome.js";
 
 const OUTPUT_BUDGET_BYTES = 38_000;
 const HANDLE_RE = /^[a-f0-9-]{36}$/;
 
+const ELEMENT = ["ref", "selector", ...NAMING];
 const TAB_FIELDS: Record<string, Set<string>> = {
   open: new Set(["ref_id", "url", "since", "lineno", "response_length"]),
   find: new Set(["ref_id", "pattern", "lineno", "response_length"]),
-  text: new Set(["ref_id", "ref", "selector"]),
-  links: new Set(["ref_id", "ref", "selector"]),
-  html: new Set(["ref_id", "ref", "selector"]),
-  click: new Set(["ref_id", "ref", "selector", "x", "y", "observe"]),
-  hover: new Set(["ref_id", "ref", "selector", "x", "y", "observe"]),
-  type: new Set(["ref_id", "ref", "selector", "text", "observe"]),
-  press_key: new Set(["ref_id", "ref", "selector", "key", "observe"]),
-  select: new Set(["ref_id", "ref", "selector", "values", "observe"]),
-  drag: new Set(["ref_id", "ref", "selector", "target", "observe"]),
-  upload: new Set(["ref_id", "ref", "selector", "files", "observe"]),
+  text: new Set(["ref_id", ...ELEMENT]),
+  links: new Set(["ref_id", ...ELEMENT]),
+  html: new Set(["ref_id", ...ELEMENT]),
+  click: new Set(["ref_id", ...ELEMENT, "x", "y", "observe"]),
+  hover: new Set(["ref_id", ...ELEMENT, "x", "y", "observe"]),
+  type: new Set(["ref_id", ...ELEMENT, "text", "observe"]),
+  press_key: new Set(["ref_id", ...ELEMENT, "key", "observe"]),
+  select: new Set(["ref_id", ...ELEMENT, "values", "observe"]),
+  drag: new Set(["ref_id", ...ELEMENT, "target", "observe"]),
+  upload: new Set(["ref_id", ...ELEMENT, "files", "observe"]),
   scroll: new Set(["ref_id", "ref", "to", "by"]),
-  wait: new Set(["ref_id", "ref", "selector", "text", "url", "expression", "ms", "timeout_ms"]),
+  wait: new Set(["ref_id", ...ELEMENT, "text", "url", "expression", "ms", "timeout_ms"]),
   dialog: new Set(["ref_id", "accept", "text", "observe"]),
   resize: new Set(["ref_id", "width", "height"]),
-  screenshot: new Set(["ref_id", "ref", "selector", "full_page"]),
+  screenshot: new Set(["ref_id", ...ELEMENT, "full_page"]),
   navigate: new Set(["ref_id", "url", "observe"]),
   evaluate: new Set(["ref_id", "ref", "expression", "timeout_ms"]),
   console: new Set(["ref_id", "errors", "clear"]),
   network: new Set(["ref_id"]),
-  load_all: new Set(["ref_id", "selector", "interval_ms", "observe"]),
+  load_all: new Set(["ref_id", "selector", ...NAMING, "interval_ms", "observe"]),
   raw: new Set(["ref_id", "method", "params"]),
   close: new Set(["ref_id"]),
 };
@@ -216,6 +218,7 @@ function validateAction(args: Record<string, unknown>, inHeadless: boolean): { a
     const taken = [...allowed].map((field) => field === "ref_id" ? "ref_id (from tabs or open)" : field);
     throw new Error(`unknown ${action} field(s): ${unknown.join(", ")}. ${instead}${action} takes ${taken.join(", ") || "no fields"}.`);
   }
+  checkNaming(fields);
   return { action, fields };
 }
 
@@ -410,6 +413,11 @@ export function createBrowserSurface(): SurfaceDescriptor {
         pattern: { type: "string" },
         ref: { type: "string", description: "Element ref from open or find, such as e12." },
         selector: { type: "string" },
+        role: { type: "string", description: "Names an element by its role, such as button, usually with name." },
+        name: { type: "string", description: "With role: the element's visible or accessible name, or part of it." },
+        label: { type: "string", description: "Names a field by its label, or part of it." },
+        test_id: { type: "string", description: "Names an element by data-testid." },
+        exact: { type: "boolean", description: "With name or label: match the whole text and its case." },
         x: { type: "number" },
         y: { type: "number" },
         text: { type: "string" },
