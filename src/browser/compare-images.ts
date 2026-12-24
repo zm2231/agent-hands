@@ -1,10 +1,12 @@
 import { readFile } from "node:fs/promises";
-import pixelmatch from "pixelmatch";
 import { PNG } from "pngjs";
 
 const TILE = 16;
 const MOST_AREAS = 20;
 const OUTLINE = [230, 0, 0, 255];
+const ROUNDING = 2;
+const MOST_PIXELS = 20_000_000;
+const PNG_START = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 
 export interface Area { x: number; y: number; width: number; height: number }
 export interface Comparison { changed_percent: number; areas: Area[]; more_areas?: number; before_size?: string; after_size?: string }
@@ -67,46 +69,69 @@ function outline(image: PNG, area: Area): void {
   }
 }
 
-async function earlier(path: string): Promise<PNG> {
+export async function earlierScreenshot(path: string): Promise<Buffer> {
   const data = await readFile(path).catch(() => { throw new Error(`There is no screenshot to compare with at ${path}.`); });
-  try {
-    return PNG.sync.read(data);
-  } catch {
-    throw new Error(`${path} is not a PNG image. Compare with a .png screenshot.`);
-  }
+  if (!data.subarray(0, 8).equals(PNG_START)) throw new Error(`${path} is not a PNG image. Compare with a .png screenshot.`);
+  checkSize(data, path);
+  return data;
 }
 
-export async function compareImages(beforePath: string, afterData: Buffer): Promise<Comparison & { marked?: Buffer }> {
-  const [before, after] = [await earlier(beforePath), PNG.sync.read(afterData)];
+function checkSize(image: Buffer, name: string): void {
+  const [width, height] = [image.readUInt32BE(16), image.readUInt32BE(20)];
+  if (width * height > MOST_PIXELS) throw new Error(`${name} is ${width}x${height}, too large to compare. Compare one element or the part in view.`);
+}
+
+function alike(before: Buffer, a: number, after: Buffer, b: number): boolean {
+  for (let channel = 0; channel < 4; channel++) if (Math.abs(before[a + channel] - after[b + channel]) > ROUNDING) return false;
+  return true;
+}
+
+export function checkMost(most: unknown): void {
+  if (most !== undefined && !(Number(most) >= 0 && Number(most) <= 100)) throw new Error("The most that may change is a percentage, 0 to 100.");
+}
+
+export function compareImages(beforeData: Buffer, afterData: Buffer): Comparison & { share: number; marked?: Buffer } {
+  checkSize(afterData, "The new screenshot");
+  const [before, after] = [PNG.sync.read(beforeData), PNG.sync.read(afterData)];
   const [width, height] = [Math.max(before.width, after.width), Math.max(before.height, after.height)];
   const sizes = before.width === after.width && before.height === after.height ? {} : { before_size: `${before.width}x${before.height}`, after_size: `${after.width}x${after.height}` };
-  const [old, now] = [onCanvas(before, width, height), onCanvas(after, width, height)];
-  const mask = new Uint8Array(width * height * 4);
-  pixelmatch(old.data, now.data, mask, width, height, { threshold: 0.1, diffMask: true });
   const changed = new Uint8Array(width * height);
-  let count = 0;
-  for (let i = 0; i < changed.length; i++) {
-    const [x, y] = [i % width, Math.floor(i / width)];
-    const inBoth = x < before.width && x < after.width && y < before.height && y < after.height;
-    if (!inBoth || mask[i * 4 + 3] !== 0) count += changed[i] = 1;
+  let [count, shown] = [0, 0];
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const inBefore = x < before.width && y < before.height;
+      const inAfter = x < after.width && y < after.height;
+      if (!inBefore && !inAfter) continue;
+      shown++;
+      if (inBefore && inAfter) {
+        const [a, b] = [(y * before.width + x) * 4, (y * after.width + x) * 4];
+        if (alike(before.data, a, after.data, b)) continue;
+      }
+      changed[y * width + x] = 1;
+      count++;
+    }
   }
-  if (count === 0) return { changed_percent: 0, areas: [] };
+  if (count === 0) return { changed_percent: 0, share: 0, areas: [] };
   const all = changedAreas(changed, width, height);
   const areas = all.slice(0, MOST_AREAS);
-  for (const area of areas) outline(now, area);
+  const canvas = onCanvas(after, width, height);
+  for (const area of areas) outline(canvas, area);
+  const share = count / shown * 100;
   return {
-    changed_percent: Math.max(Math.round(count / changed.length * 1e4) / 100, 0.01),
+    changed_percent: Math.max(Math.round(share * 100) / 100, 0.01),
+    share,
     areas,
     ...(all.length > areas.length ? { more_areas: all.length - areas.length } : {}),
     ...sizes,
-    marked: PNG.sync.write(now),
+    marked: PNG.sync.write(canvas),
   };
 }
 
-export async function comparedWith(path: string, image: Buffer, most: number | undefined, save: (marked: Buffer) => Promise<string>): Promise<Comparison & { marked_file?: string }> {
-  const { marked, ...found } = await compareImages(path, image);
+export async function comparedWith(before: Buffer, image: Buffer, most: number | undefined, save: (marked: Buffer) => Promise<string>): Promise<Comparison & { marked_file?: string }> {
+  checkMost(most);
+  const { marked, share, ...found } = compareImages(before, image);
   const file = marked && await save(marked);
-  if (most !== undefined && found.changed_percent > most) {
+  if (most !== undefined && share > most) {
     const { x, y, width, height } = found.areas[0];
     throw new Error(`${found.changed_percent}% of the picture changed, more than ${most}%. The largest of ${found.areas.length + (found.more_areas ?? 0)} changed areas is ${width}x${height} at ${x},${y}. Marked picture: ${file}`);
   }

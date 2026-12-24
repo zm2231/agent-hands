@@ -235,6 +235,7 @@ function commandOf(words: string[], given: { full: boolean; literal: boolean; he
       const path = part ? second : first;
       const compare = flags.has("--compare") ? { compare: given.pathOf(flag("--compare")!) } : {};
       if (compare.compare && /^\.jpe?g$/i.test(extname(path ?? ""))) throw new UsageError("--compare needs a .png screenshot.");
+      if (compare.compare && path && given.pathOf(path) === compare.compare) throw new UsageError("Save the new screenshot under another name than the one to compare with.");
       if (flags.has("--max-changed") && !compare.compare) throw new UsageError("--max-changed goes with --compare.");
       return { name, full: given.full, ...part, ...(path ? { path: given.pathOf(path) } : {}), ...compare, ...(flags.has("--max-changed") ? { maxChanged: numeric(flag("--max-changed")) } : {}) };
     }

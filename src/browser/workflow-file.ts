@@ -90,10 +90,10 @@ export function checkSavable(name: string, steps: Fields[], cwd = process.cwd())
 
 const PATH_FIELD: Record<string, string> = { script: "file", screenshot: "compare" };
 
-export function withPaths<T extends Record<string, unknown>>(step: T, change: (path: string) => string): T {
+function withPaths<T extends Record<string, unknown>>(step: T, change: (path: string) => string): T {
   const field = PATH_FIELD[String(step.action)];
   const path = step[field];
-  return typeof path === "string" && !path.startsWith("%{") ? { ...step, [field]: change(path) } : step;
+  return typeof path === "string" && !path.includes("%{") ? { ...step, [field]: change(path) } : step;
 }
 
 export function saveWorkflow(file: string, { name, description, inputs, steps }: Workflow): void {

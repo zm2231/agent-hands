@@ -1,3 +1,5 @@
+import { checkMost } from "./compare-images.js";
+
 type Fields = Record<string, unknown>;
 
 export const NAMING = ["role", "name", "label", "test_id", "exact"];
@@ -20,7 +22,7 @@ export function checkWait(fields: Fields): void {
 
 export function checkScreenshot({ compare, max_changed: most }: Fields): void {
   if (most !== undefined && compare === undefined) throw new Error("max_changed goes with compare, the earlier screenshot.");
-  if (most !== undefined && !(Number(most) >= 0 && Number(most) <= 100)) throw new Error("max_changed is a percentage, 0 to 100.");
+  checkMost(most);
 }
 
 export function bySelector(fields: Fields): Fields {

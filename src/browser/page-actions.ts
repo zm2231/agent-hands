@@ -1,8 +1,8 @@
-import { comparedWith } from "./compare-images.js";
+import { comparedWith, earlierScreenshot } from "./compare-images.js";
 import { bySelector, describeElement } from "./naming.js";
 import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { basename } from "node:path";
+import { basename, resolve } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { cut } from "../kernel/cut.js";
 import type { Action, Download, Landed, Reached, Tabs, TabState } from "@zmerchant/browser-tabs";
@@ -234,11 +234,12 @@ export class PageActions {
         return this.answer(state, { result: `Resized to ${fields.width} by ${fields.height}` });
       }
       case "screenshot": {
+        const before = fields.compare === undefined ? undefined : await earlierScreenshot(resolve(String(fields.from ?? ""), String(fields.compare)));
         const shot = await this.tabs.screenshot({ ...at, ...part, fullPage: fields.full_page === true, scale: "css" });
         if (!shot.file) throw blockedBy(shot, "no screenshot was taken");
         const image = await readFile(shot.file);
         const file = await saveScreenshot(image, refId, undefined, "png");
-        const compared = fields.compare === undefined ? {} : await comparedWith(String(fields.compare), image, fields.max_changed as number | undefined, (marked) => saveScreenshot(marked, refId, undefined, "png"));
+        const compared = before === undefined ? {} : await comparedWith(before, image, fields.max_changed as number | undefined, (marked) => saveScreenshot(marked, refId, undefined, "png"));
         return { ref_id: refId, file, ...compared, width: shot.width, height: shot.height, dpr: 1, coordinates: "CSS pixels" };
       }
       case "text": {

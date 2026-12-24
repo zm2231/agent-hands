@@ -30,7 +30,6 @@
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.30.0",
     "@zmerchant/browser-tabs": "0.1.2",
-    "pixelmatch": "^7.2.0",
     "pngjs": "^7.0.0",
     "ws": "^8.21.3"
   },

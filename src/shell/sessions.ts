@@ -10,7 +10,7 @@ import { PageActions } from "../browser/page-actions.js";
 import { Runs, type Words } from "../browser/runs.js";
 import { describeDownload } from "../browser/snapshot.js";
 import { browserFields, checkStep } from "../browser/surface.js";
-import { comparedWith } from "../browser/compare-images.js";
+import { comparedWith, earlierScreenshot } from "../browser/compare-images.js";
 import { loadWorkflow } from "../browser/workflow-file.js";
 import type { Command, Launch } from "./args.js";
 import { withoutSecrets } from "./secrets.js";
@@ -556,11 +556,12 @@ export class Sessions {
       }
       case "screenshot": {
         const path = typeof command.path === "string" ? command.path : join(tmpdir(), `z-agent-browser-${session.name}-${Date.now()}.png`);
+        const before = command.compare === undefined ? undefined : await earlierScreenshot(String(command.compare));
         const type = /^\.jpe?g$/i.test(extname(path)) ? "jpeg" as const : "png" as const;
         await use((page, element) => target ? element().screenshot({ path, type, timeout: LONG_MS }) : page.screenshot({ path, type, fullPage: command.full === true, timeout: LONG_MS }), { timeoutMs: LONG_MS + TIMEOUT_MS });
-        if (command.compare === undefined) return { path };
+        if (before === undefined) return { path };
         const markedPath = path.replace(/(\.png)?$/i, "-changes.png");
-        return { path, ...await comparedWith(String(command.compare), readFileSync(path), command.maxChanged as number | undefined, async (marked) => {
+        return { path, ...await comparedWith(before, readFileSync(path), command.maxChanged as number | undefined, async (marked) => {
           writeFileSync(markedPath, marked);
           return markedPath;
         }) };
