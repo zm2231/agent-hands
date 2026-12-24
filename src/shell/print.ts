@@ -39,7 +39,8 @@ export function print(command: Command, data: Data, session: string): string {
     case "storage":
       if (data.done) return "✓ Done";
       return typeof data.result === "object" && data.result ? list(Object.entries(data.result).map(([key, value]) => `${key}: ${value}`), "Storage is empty") : asText(data.result);
-    case "network requests": return list(data.requests.map((entry: Data) => `${entry.method} ${entry.status ?? entry.failed ?? "pending"} ${entry.type} ${entry.url}`), "No requests");
+    case "network requests": return list(data.requests, "No requests");
+    case "network get": return `${data.request}\n\n${data.missing ?? (data.path ? `Response body saved to ${data.path} (${data.bytes} bytes)` : `Response body:\n${data.body}`)}`;
     case "tab list": return list(data.tabs.map((tab: Data) => `${tab.active ? "→" : " "} [${tab.index}] ${tab.title || "(no title)"} - ${tab.url}`), "No tabs");
     case "session": return session;
     case "session list": return list(data.sessions.map((name: string) => `${name === session ? "→" : " "} ${name}`), "No open sessions");

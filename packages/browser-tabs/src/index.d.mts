@@ -88,6 +88,10 @@ export class Tabs {
   /** With `json`, `result` is JSON, so a string comes back quoted. For a value JSON has no form for, such as undefined or a function, it is the bare word `undefined`. */
   evaluate(params: Limited & { expression: string; ref?: string; selector?: string; timeoutMs?: number; json?: boolean }): Promise<TabState & Paged & { result?: string }>;
   console(params: Limited & { errors?: boolean; clear?: boolean }): Promise<TabState & Paged & { console: string; entries: number; dropped?: number }>;
+  /** The page's latest 500 requests since this tab was opened or claimed, one per line with its id. `failed` keeps those that failed or were answered with an error. */
+  requests(params: Limited & { filter?: string; failed?: boolean; clear?: boolean }): Promise<TabState & Paged & { requests: string; entries: number; dropped?: number }>;
+  /** One request with its headers and response body. Cookie, authorization and token headers show only their length unless `secrets` is true. A body that is not text is only in `file`, and `missing` says why there is none. */
+  request(params: Limited & { id: string; secrets?: boolean }): Promise<TabState & Paged & { request: string; requestFile?: string; body?: string; missing?: string }>;
   /** `scale` css gives one image pixel per CSS pixel on a high-density screen. */
   screenshot(params: OwnedTab & Part & { fullPage?: boolean; scale?: 'css' | 'device' }): Promise<TabState & { file?: string; bytes?: number; width?: number; height?: number }>;
   scroll(params: OwnedTab & { to?: 'top' | 'bottom'; by?: number; ref?: string; selector?: string; idle?: boolean }): Promise<TabState & { moved?: boolean; inView?: boolean; scroller?: 'page' | 'element'; scrollTop?: number; scrollHeight?: number; clientHeight?: number; atEnd?: boolean; idle?: boolean }>;

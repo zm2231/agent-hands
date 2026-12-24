@@ -247,7 +247,8 @@ function commandOf(words: string[], given: { full: boolean; literal: boolean; he
     case "console": case "errors": return { name, clear: flags.has("--clear") };
     case "network route": return { name, url: first, abort: flags.has("--abort"), ...(flags.has("--body") ? { body: flag("--body") } : {}), ...(flags.has("--status") ? { status: numeric(flag("--status")) } : {}), ...(flags.has("--content-type") ? { contentType: flag("--content-type") } : {}) };
     case "network unroute": return { name, url: first };
-    case "network requests": return { name, clear: flags.has("--clear"), filter: flag("--filter") };
+    case "network requests": return { name, clear: flags.has("--clear"), failed: flags.has("--failed"), filter: flag("--filter") };
+    case "network get": return { name, id: first, secrets: flags.has("--secrets") };
     case "cookies set":
       if ((flags.has("--path") && !flags.has("--domain")) || (flags.has("--url") && flags.has("--domain"))) throw new UsageError("Name the cookie's site with --url, or with --domain and --path.");
       return { name, cookie: {

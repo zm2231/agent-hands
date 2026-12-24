@@ -249,6 +249,22 @@ await browser.close();
     await end();
   });
 
+  it("lists requests with ids and prints one with its body, keeping tokens hidden", async () => {
+    const { ok, run, end } = shell();
+    await ok("network", "route", "**/stock", "--body", '{"left":3}');
+    await ok("open", base);
+    await ok("eval", 'fetch("/stock", { headers: { Authorization: "Bearer hush" } }).then((r) => r.text())');
+    const listed = await ok("network", "requests", "--filter", "/stock");
+    expect(listed).toMatch(/^r\d+  200  GET  fetch  /);
+    const id = listed.split(" ")[0];
+    const shown = await ok("network", "get", id);
+    expect(shown).toContain('Response body:\n{"left":3}');
+    expect(shown).toContain("(hidden, 11 characters)");
+    expect(await ok("network", "get", id, "--secrets")).toContain("Bearer hush");
+    expect(JSON.stringify(await run("network", "get", "r999"))).toContain("no request r999");
+    await end();
+  });
+
   it("sends --headers to that site only, through redirects, new tabs and routes", async () => {
     const { ok, end } = shell();
     await ok("network", "route", "**/faked", "--body", '{"a":1}');

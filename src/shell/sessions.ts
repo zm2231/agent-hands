@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { homedir, tmpdir } from "node:os";
 import { dirname, extname, join } from "node:path";
 import { Chrome, Output, Tabs, type Landed, type Reached, type TabState } from "@zmerchant/browser-tabs";
-import type { BrowserContext, BrowserContextOptions, CDPSession, Locator, Page, Request, Response } from "playwright-core";
+import type { BrowserContext, BrowserContextOptions, CDPSession, Locator, Page } from "playwright-core";
 import type { Fields, Perform, StepResult } from "../browser/batch.js";
 import { KeyedQueue } from "../browser/keyed-queue.js";
 import { PageActions } from "../browser/page-actions.js";
@@ -28,7 +28,6 @@ const BEFORE_A_PAGE = new Set(["open", "start", "tab new", "state load", "set vi
 type Target = { ref: string } | { selector: string };
 type Data = Record<string, unknown>;
 type StorageState = Awaited<ReturnType<BrowserContext["storageState"]>>;
-type Seen = { method: string; url: string; type: string; status?: number; failed?: string };
 type Engine = { key: string; dir: string; chrome: Chrome; tabs: Tabs; sessions: Set<Session> };
 
 const RUN_WORDS: Words = {
@@ -58,7 +57,6 @@ interface Session {
   answer?: { accept: boolean; text?: string };
   notes: string[];
   announced: Set<string>;
-  requests: Seen[];
   messages: Array<{ type: string; text: string; at: string; page: string }>;
   errors: Array<{ message: string; at: string; page: string }>;
   siteHeaders: Map<string, Record<string, string>>;
@@ -270,7 +268,7 @@ export class Sessions {
   private begin(name: string, launch: Launch, statePath?: string): Session {
     const session: Session = {
       name, owner: `${name} ${randomUUID()}`, launch: { ...launch }, engine: this.engineFor(launch), viewport: { ...VIEWPORT },
-      state: this.savedState(name, launch, statePath), notes: [], announced: new Set(), requests: [], messages: [], errors: [], siteHeaders: new Map(), siteSessions: new Map(), calls: 0,
+      state: this.savedState(name, launch, statePath), notes: [], announced: new Set(), messages: [], errors: [], siteHeaders: new Map(), siteSessions: new Map(), calls: 0,
     };
     this.sessions.set(name, session);
     session.engine.sessions.add(session);
@@ -331,20 +329,6 @@ export class Sessions {
 
   private watch(session: Session, context: BrowserContext): void {
     session.context = context;
-    const seen = new WeakMap<Request, Seen>();
-    context.on("request", (request) => {
-      const entry: Seen = { method: request.method(), url: request.url(), type: request.resourceType() };
-      seen.set(request, entry);
-      keep(session.requests, entry);
-    });
-    context.on("response", (response: Response) => {
-      const entry = seen.get(response.request());
-      if (entry) entry.status = response.status();
-    });
-    context.on("requestfailed", (request) => {
-      const entry = seen.get(request);
-      if (entry) entry.failed = request.failure()?.errorText ?? "failed";
-    });
     context.on("console", (message) => {
       const { url, lineNumber } = message.location();
       keep(session.messages, { type: message.type(), text: message.text(), at: url ? `${url}:${lineNumber + 1}` : "", page: message.page()?.url() ?? "" });
@@ -627,9 +611,12 @@ export class Sessions {
         else await session.context!.unroute(String(command.url));
         return { unrouted: command.url ?? "all" };
       case "network requests": {
-        const requests = session.requests.filter(({ url }) => !command.filter || url.includes(String(command.filter)));
-        if (command.clear) session.requests.length = 0;
-        return { requests };
+        const { requests, dropped } = await tabs.requests({ ...at, limit: LIMIT, filter: command.filter as string | undefined, failed: command.failed === true, clear: command.clear === true });
+        return { requests: requests ? requests.split("\n") : [], ...(dropped ? { dropped } : {}) };
+      }
+      case "network get": {
+        const { request, body, file, bytes, missing } = await tabs.request({ ...at, limit: LIMIT, id: String(command.id), secrets: command.secrets === true });
+        return { request, ...(missing ? { missing } : body === undefined ? { path: file, bytes } : { body }) };
       }
       case "set viewport": {
         const viewport = { width: Number(command.width), height: Number(command.height) };

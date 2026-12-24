@@ -1,4 +1,5 @@
 import { runScript } from './script.mjs';
+import { headerLines, MAX_BODY, readBody, requestLine, Requests } from './requests.mjs';
 import { randomBytes } from 'node:crypto';
 import { inspect, stripVTControlCharacters } from 'node:util';
 import { clipText, encodedBytes, excerpt } from './output.mjs';
@@ -280,7 +281,7 @@ export class Tabs {
   adopt(owner, page, attaching) {
     const known = [...this.tabs.values()].find(tab => tab.page === page);
     if (known) return known;
-    const tab = { id: `t${randomBytes(6).toString('hex')}`, owner, page, session: null, dialog: null, dialogs: 0, console: [], dropped: 0, opened: [] };
+    const tab = { id: `t${randomBytes(6).toString('hex')}`, owner, page, session: null, dialog: null, dialogs: 0, console: [], dropped: 0, requests: new Requests(page), opened: [] };
     page.on('dialog', dialog => {
       const reply = this.scripted.has(owner) ? undefined : this.answer?.(owner, { type: dialog.type(), message: dialog.message() });
       if (reply) (reply.accept ? dialog.accept(reply.text) : dialog.dismiss()).catch(() => {});
@@ -829,6 +830,60 @@ export class Tabs {
       tab.dropped = 0;
     }
     return this.paged(tab, out, { extension: 'console.txt', field: 'console', noun: 'console output' }, body, limit);
+  }
+
+  async requests(params) {
+    const tab = this.tab(params);
+    const limit = this.limit(params);
+    const described = await this.describe(tab, limit);
+    const { entries, dropped } = tab.requests;
+    const found = entries.filter(({ url, failed, status }) => (!params.filter || url.includes(params.filter)) && (!params.failed || failed || status >= 400));
+    if (params.clear) tab.requests.clear();
+    return this.paged(tab, { ...described, entries: found.length, ...(dropped ? { dropped } : {}) }, { extension: 'requests.txt', field: 'requests', noun: 'request list' }, found.map(requestLine).join('\n'), limit);
+  }
+
+  // Works while a dialog is open, since nothing here asks the page itself.
+  async request(params) {
+    const tab = this.tab(params);
+    const limit = this.limit(params);
+    const entry = tab.requests.find(params.id);
+    if (!entry) throw failure('not_found', `no request ${clipText(String(params.id), 40)} in this tab; list its requests for the ids it still keeps`);
+    const { request, response } = entry;
+    const read = (work, what) => within(work, RESPOND_MS, `the browser did not return ${what} in time; try again`);
+    let lines;
+    let type;
+    try {
+      const sent = await read(request.headersArray(), 'the request');
+      const posted = request.postDataBuffer();
+      const received = response ? await read(response.headersArray(), 'the response') : [];
+      type = received.find(({ name }) => name.toLowerCase() === 'content-type')?.value;
+      const body = posted && readBody(posted);
+      lines = [requestLine(entry), '', 'Request headers:', ...headerLines(sent, params.secrets),
+        ...(posted ? ['', 'Request body:', body.text ?? `(${posted.length} bytes, not text)`] : []),
+        ...(response ? ['', 'Response headers:', ...headerLines(received, params.secrets)] : [])].join('\n');
+    } catch (error) {
+      throw this.explain(tab, error);
+    }
+    const kept = excerpt(lines, limit / 2);
+    const out = { ...await this.describe(tab, limit / 2), request: kept.text, ...(kept.truncated ? { requestFile: this.keep(tab, 'request.txt', lines) } : {}) };
+    const { body, missing } = await this.responseBody(tab, entry);
+    if (missing) return { ...out, missing };
+    const { text, extension } = readBody(body, type);
+    if (text === null) return { ...out, file: this.keep(tab, `body.${extension}`, body), bytes: body.length };
+    return this.paged(tab, out, { extension: `body.${extension}`, field: 'body', noun: 'response body' }, text, limit);
+  }
+
+  async responseBody(tab, entry) {
+    if (entry.failed) return { missing: `It failed (${entry.failed}), so it has no complete body.` };
+    if (entry.finishing) await within(entry.finishing, RESPOND_MS, 'still reading').catch(() => {});
+    if (entry.body) return { body: entry.body };
+    if (!entry.done) return { missing: 'It is still running. Ask again when it has finished.' };
+    if (entry.status >= 300 && entry.status < 400) return { missing: `A ${entry.status} answer has no body to read.` };
+    if (entry.bytes > MAX_BODY) return { missing: `The body is ${entry.bytes} bytes, over the ${MAX_BODY} this can read.` };
+    const body = await within(entry.response.body(), RESPOND_MS, 'the browser did not return the body in time').catch(() => null);
+    this.stillOpen(tab);
+    if (!body || (body.length === 0 && entry.bytes > 0)) return { missing: 'Chrome no longer has this body. Load the page again and ask before leaving it.' };
+    return { body };
   }
 
   async scroll(params) {

@@ -26,7 +26,7 @@ export function helpAction(): Record<string, unknown> {
       console: { ref_id: "string", errors: "bool? for errors only", clear: "bool?" },
       dialog: { ref_id: "string", accept: "bool", text: "string? for a prompt" },
       resize: { ref_id: "string", width: "int", height: "int" },
-      network: { ref_id: "string" },
+      network: { ref_id: "string", id: "string? from the list, for its headers and body", filter: "string? part of the URL", failed: "bool? for failed and error answers only", clear: "bool?", secrets: "bool? to show cookies and tokens" },
       load_all: { ref_id: "string", selector: "string", interval_ms: "int?" },
       raw: { ref_id: "string", method: "string, a CDP method such as Emulation.setGeolocationOverride", params: "object?" },
       read_result: { handle: "uuid", offset: "int?" },

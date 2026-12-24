@@ -119,6 +119,8 @@ One tool (`browser`) drives two kinds of browser. Call `help` for the full refer
 
 The same actions work in both: `open`, `find`, `text`, `links`, `html`, `screenshot`, `click`, `hover`, `type`, `press_key`, `select`, `drag`, `upload`, `scroll`, `wait`, `navigate`, `evaluate`, `console`, `network`, `dialog`, `resize`, `load_all`, `raw` and `close`. `open` shows elements as `[ref=e12]`; pass `"ref": "e12"`, a `selector`, or the element's `role` and `name`, `label` or `test_id`. Elements in frames from other sites, such as payment forms, work by `ref`.
 
+`network` lists the requests a tab has made since the agent took it, and `network` with an `id` returns one with its headers and body. Cookies and tokens in headers are hidden unless the agent passes `"secrets": true`.
+
 In your Chrome, `stop` lets go of the tabs and leaves them open. A tab is also let go after 20 minutes without use.
 
 ### Headless browsers
