@@ -12,8 +12,8 @@ import { offerWindow } from "../src/browser/tell-user.js";
 import { withChanges } from "../src/browser/user-window.js";
 import { parseWorkflow } from "../src/browser/workflow-file.js";
 
-const LOGIN = `<title>Bank</title><button onclick="document.cookie = 'who=zed'; localStorage.theme = 'dark'; sessionStorage.step = '2'; location = '/home'">Sign in</button>`;
-const HOME = `<title>Bank</title><h1></h1><script>document.querySelector('h1').textContent = [document.cookie, localStorage.theme, sessionStorage.step].join(' ')</script>`;
+const LOGIN = `<title>Bank</title><button onclick="document.cookie = 'who=zed'; localStorage.theme = 'dark'; sessionStorage.step = '2'; sessionStorage.removeItem('waiting'); location = '/home'">Sign in</button>`;
+const HOME = `<title>Bank</title><h1></h1><script>document.querySelector('h1').textContent = [document.cookie, localStorage.theme, sessionStorage.step, sessionStorage.waiting].join(' ')</script>`;
 
 describe("a window for a private browser", { timeout: 60_000 }, () => {
   const browsers = new HeadlessBrowsers({ hideWindow: true });
@@ -32,6 +32,7 @@ describe("a window for a private browser", { timeout: 60_000 }, () => {
   it("opens only from its link, and brings the login back", async () => {
     let refId = "";
     await browsers.batch({ name: "bank", fields: { url: base } }, async (ref) => { refId = ref; });
+    await browsers.run("evaluate", refId, { expression: "sessionStorage.waiting = 'code'" });
     const window = await browsers.offerWindow(refId);
     try {
       expect(await window.finished({ url: "/" })).toBe(false);
@@ -47,7 +48,9 @@ describe("a window for a private browser", { timeout: 60_000 }, () => {
     } finally {
       await window.close();
     }
-    expect(JSON.stringify(await browsers.run("text", refId, { selector: "h1" }))).toContain("who=zed dark 2");
+    const shown = JSON.stringify(await browsers.run("text", refId, { selector: "h1" }));
+    expect(shown).toContain("who=zed dark 2");
+    expect(shown).not.toContain("code");
     await expect(fetch(window.link)).rejects.toThrow();
   });
 

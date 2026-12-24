@@ -71,14 +71,17 @@ async function bringBack(before: State, from: Page, to: Page, still: () => void)
   still();
   const context = to.context();
   const kept = new Set(after.cookies.map(cookieKey));
-  for (const cookie of before.cookies.filter((item) => !kept.has(cookieKey(item)))) await context.clearCookies({ name: cookie.name, domain: cookie.domain, path: cookie.path });
+  for (const cookie of before.cookies.filter((item) => !kept.has(cookieKey(item)))) {
+    await context.clearCookies({ name: cookie.name, domain: cookie.domain, path: cookie.path });
+    still();
+  }
   const cookies = withChanges([], before.cookies, after.cookies, cookieKey);
   if (cookies.length > 0) await context.addCookies(cookies);
   still();
   const origins = [...new Set([...before.origins, ...after.origins].map(({ origin }) => origin))];
   const at = (state: State, origin: string) => state.origins.find((entry) => entry.origin === origin) as Origin | undefined;
   if (origins.some((origin) => !isDeepStrictEqual(at(before, origin)?.indexedDB ?? [], at(after, origin)?.indexedDB ?? []))) {
-    // Only this can write IndexedDB, but it also empties file storage in the whole browser.
+    // Only this can write IndexedDB, but it also empties file storage and virtual passkeys in the whole browser.
     const now = await stateOf(to);
     still();
     await context.setStorageState({ cookies: now.cookies, origins: originsWithChanges(now.origins, before.origins, after.origins) });
@@ -91,12 +94,16 @@ async function bringBack(before: State, from: Page, to: Page, still: () => void)
 
 async function goThere(from: Page, to: Page, still = () => {}): Promise<void> {
   const url = from.url();
-  const kept = await from.evaluate(() => ({ ...sessionStorage })).catch(() => ({}));
+  const kept = await from.evaluate(() => ({ ...sessionStorage })).catch(() => undefined);
   still();
   await to.goto(url, { waitUntil: "domcontentloaded", timeout: LOAD_MS });
   still();
-  if (Object.keys(kept).length === 0) return;
-  await to.evaluate((entries) => { for (const [key, value] of Object.entries(entries)) sessionStorage.setItem(key, value as string); }, kept);
+  if (kept === undefined || isDeepStrictEqual(kept, await to.evaluate(() => ({ ...sessionStorage })))) return;
+  still();
+  await to.evaluate((entries) => {
+    sessionStorage.clear();
+    for (const [key, value] of Object.entries(entries)) sessionStorage.setItem(key, value as string);
+  }, kept);
   still();
   await to.reload({ waitUntil: "domcontentloaded", timeout: LOAD_MS });
 }
@@ -164,8 +171,10 @@ export class UserWindow {
     if (!await actions.perform(opened.tab, "wait", { ...condition, timeout_ms: CHECK_LIMIT_MS }).then(() => true, () => false)) return false;
     let late = false;
     const still = () => { if (late) throw new Error("The login could not be brought back from the window in time."); };
-    await Promise.race([bringBack(opened.before, opened.page, this.page, still), pause(MOVE_MS, undefined, { ref: false }).then(() => {
+    const moving = bringBack(opened.before, opened.page, this.page, still);
+    await Promise.race([moving, pause(MOVE_MS, undefined, { ref: false }).then(async () => {
       late = true;
+      await Promise.race([moving.catch(() => {}), pause(LOAD_MS, undefined, { ref: false })]);
       still();
     })]);
     return true;
