@@ -2,7 +2,9 @@ import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as pause } from "node:timers/promises";
 import { connect, Output, Tabs, type Landed } from "@zmerchant/browser-tabs";
+import { cut } from "../kernel/cut.js";
 import type { Bridge } from "./cdp/bridge.js";
 import { KeyedQueue } from "./keyed-queue.js";
 import { brief, PageActions, type Fields, type Result } from "./page-actions.js";
@@ -12,6 +14,8 @@ const IDLE_MS = 20 * 60_000;
 const APPEAR_MS = 10_000;
 const APPEAR_POLL_MS = 20;
 const TABS_NAMED = 5;
+const TITLE_CHARS = 50;
+const LIST_MS = 2_000;
 
 type Context = Awaited<ReturnType<typeof connect>>["context"];
 type Page = ReturnType<Context["pages"]>[number];
@@ -164,10 +168,11 @@ export class UserChrome {
       return new Error(`Another agent is using tab ${tabId}. It is free once that agent lets go of it, or after 20 minutes without use. To work now, open your own tab with open and a url.`, { cause: error });
     }
     if (!/No tab with/.test(error.message)) return error;
-    const tabs = await this.list().catch(() => []);
-    const named = tabs.slice(0, TABS_NAMED).map(({ tabId: id, title, url }) => `${id} ${JSON.stringify(brief(title))} ${brief(url)}`);
+    const tabs = await Promise.race([this.list().catch(() => undefined), pause(LIST_MS, undefined, { ref: false })]);
+    if (!tabs) return new Error(`Tab ${tabId} is not open. Call tabs to see open tabs.`, { cause: error });
+    const named = tabs.slice(0, TABS_NAMED).map(({ tabId: id, title }) => `${id} ${JSON.stringify(cut(title, TITLE_CHARS))}`);
     const more = tabs.length > named.length ? `\n${tabs.length - named.length} more: call tabs, with query to search.` : "";
-    return new Error(`Tab ${tabId} is not open. ${named.length ? `Open tabs:\n${named.join("\n")}${more}` : "The user has no web page open."}`, { cause: error });
+    return new Error(`Tab ${tabId} is not open. ${named.length ? `Open tabs:\n${named.join("\n")}${more}` : "No web page is open in the user's Chrome."}`, { cause: error });
   }
 
   private keep(tabId: number, tab: string): Claimed {

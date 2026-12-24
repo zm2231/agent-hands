@@ -47,7 +47,7 @@ describe.each(["headless", "extension", "debug port"])("the same actions in a %s
 
   beforeAll(async () => {
     const pay: Server = createServer((_, response) => response.setHeader("content-type", "text/html").end(FRAME));
-    const shop: Server = createServer((request, response) => response.setHeader("content-type", "text/html").end(request.url === "/pop" ? "<title>Pop</title><h1>Popped</h1>" : page(`http://localhost:${(pay.address() as AddressInfo).port}/`)));
+    const shop: Server = createServer((request, response) => response.writeHead(request.url === "/missing" ? 404 : 200, { "content-type": "text/html" }).end(request.url === "/pop" ? "<title>Pop</title><h1>Popped</h1>" : page(`http://localhost:${(pay.address() as AddressInfo).port}/`)));
     for (const server of [pay, shop]) {
       await new Promise<void>((resolve) => server.listen(0, resolve));
       cleanups.push(() => { server.closeAllConnections(); server.close(); });
@@ -130,6 +130,12 @@ describe.each(["headless", "extension", "debug port"])("the same actions in a %s
     await act("resize", { width: 700, height: 500 });
     expect(await json("screenshot")).toMatchObject({ width: 700, height: 500, dpr: 1 });
     expect((await json("screenshot", { full_page: true })).height).toBeGreaterThan(3000);
+    await act("raw", { method: "Emulation.setDeviceMetricsOverride", params: { width: 390, height: 844, deviceScaleFactor: 2, mobile: false } });
+    expect(await json("screenshot")).toMatchObject({ width: 390, height: 844 });
+    const button = JSON.parse((await json("evaluate", { expression: "JSON.stringify(document.querySelector('#greet').getBoundingClientRect())" })).value);
+    const part = await json("screenshot", { selector: "#greet" });
+    expect(Math.abs(part.width - button.width) + Math.abs(part.height - button.height)).toBeLessThan(3);
+    await act("raw", { method: "Emulation.clearDeviceMetricsOverride" });
   });
 
   it("keeps console output and requests, and sends raw commands that last", async () => {
@@ -162,6 +168,7 @@ describe.each(["headless", "extension", "debug port"])("the same actions in a %s
   });
 
   it("returns the page it went to, and says what covers an element", async () => {
+    expect(await act("navigate", { url: `${base}/missing`, observe: true })).toMatch(/^status: 404 /m);
     const seen = await act("navigate", { url: `${base}/`, observe: true });
     expect(seen).toContain("title: Shop");
     expect(seen).toMatch(/button "Greet" \[ref=/);
@@ -174,7 +181,7 @@ describe.each(["headless", "extension", "debug port"])("the same actions in a %s
     await call({ action: "close", ref_id: other.ref });
     const failed = call({ action: "text", ref_id: other.ref });
     if (kind === "headless") await expect(failed).rejects.toThrow("list your tabs");
-    else await expect(failed).rejects.toThrow(new RegExp(`Tab ${other.ref} is not open\\. Open tabs:\\n(.*\\n)*${ref} "Shop" ${base}/`));
+    else await expect(failed).rejects.toThrow(new RegExp(`Tab ${other.ref} is not open\\. Open tabs:\\n(.*\\n)*${ref} "Shop"`));
   });
 
   it("leaves no tab behind when a page cannot be reached", async () => {
