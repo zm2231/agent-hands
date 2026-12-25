@@ -293,7 +293,7 @@ Or in your MCP config:
 | `AGENT_HANDS_SURFACES` | `desktop,browser` | Which surfaces to enable |
 | `AGENT_HANDS_NOTIFY_COMMAND` | none | A shell command run when an agent pauses for you, with what it needs as its last argument and the link to the window, if there is one, in `AGENT_HANDS_LINK` |
 | `AGENT_HANDS_KEEP_FRONT_APP` | on | macOS: when a page in your Chrome opens a tab and Chrome comes forward, put the app you were in back in front. `0` turns it off |
-| `AGENT_HANDS_TAB_GROUP` | on | Put the tabs agents open in your Chrome in a collapsed tab group named "agents". Needs the extension. `0` turns it off |
+| `AGENT_HANDS_TAB_GROUP` | on | Put the tabs agents open in your Chrome in a collapsed tab group named "agents". A tab that opens from one of your own tabs stays beside it. Needs the extension. `0` turns it off |
 | `AGENT_HANDS_BROWSER_TRANSPORT` | auto | Browser transport: auto-detect extension then TCP, `tcp` (debug port), or `extension` (required unpacked MV3 extension + native host) |
 | `CDP_HOST` | `127.0.0.1` | Chrome debug host |
 | `CDP_PORT` | `9222` | Chrome debug port |

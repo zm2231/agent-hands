@@ -277,14 +277,18 @@ describe("the extension's bridge messages", () => {
   });
 
   it("puts the tabs agents open in one folded group, unless told not to", async () => {
-    const { chrome, ask, did, posted } = page;
-    const open = (id: number, more: Message = {}) => { chrome.tabs.create = async () => ({ id, windowId: 1 }); return ask("a", { kind: "control", op: "createTarget", background: true, ...more }); };
+    const { chrome, tabs, ask, did, posted } = page;
+    const open = (id: number, more: Message = {}) => { chrome.tabs.create = async () => { tabs.set(id, { id, windowId: 10, groupId: -1 }); return { id, windowId: 10 }; }; return ask("a", { kind: "control", op: "createTarget", background: true, ...more }); };
     void open(5);
     void open(6);
     await vi.waitFor(() => expect(posted.filter(({ op }) => op === "createTarget")).toHaveLength(2));
     expect(did.filter((line) => line.startsWith("group"))).toEqual(["group new", 'group 70 {"title":"agents","color":"grey","collapsed":true}', "group 70"]);
     did.length = 0;
     await open(7, { group: false });
+    expect(did).toEqual([]);
+    chrome.tabs.create = async () => { tabs.set(9, { id: 9, windowId: 11, groupId: 33 }); return { id: 9, windowId: 10 }; };
+    void ask("a", { kind: "control", op: "createTarget", background: true });
+    await vi.waitFor(() => expect(posted.at(-1)).toMatchObject({ result: { targetId: "9" } }));
     expect(did).toEqual([]);
     chrome.tabs.group = async () => { throw new Error("Tabs cannot be edited right now"); };
     void open(8);
@@ -300,6 +304,9 @@ describe("the extension's bridge messages", () => {
     expect(await pop()).toEqual([]);
     chrome.tabGroups.onUpdated.fire({ id: 70, collapsed: false });
     expect(await pop()).toEqual(['group 70 {"collapsed":true}']);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 400);
+    expect(await pop()).toEqual([]);
+    clock.mockRestore();
     for (const tab of tabs.values()) if (tab.active) tab.groupId = 70;
     expect(await pop()).toEqual([]);
   });

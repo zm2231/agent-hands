@@ -12,15 +12,16 @@ let expectedDownloads = [];
 let newDownloads = [];
 let downloadsSeen = 0;
 const NO_WINDOW = -1;
+const NO_GROUP = -1;
 const RECENT_TABS = 20;
 const RECENT_FOCUS = 10;
 const POPUP_FOCUS_MS = 1000;
-const EXPANDED_MS = 1000;
+const EXPANDED_MS = 250;
 const DOWNLOAD_MATCH_MS = 10_000;
 const DOWNLOAD_REPORT_MS = 1000;
 const NOTICE = "agent-hands-";
 const NOTICE_ICON = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
-const GROUP = { title: "agents", color: "grey" };
+const GROUP = "agents";
 const expandedAt = new Map();
 let grouping = Promise.resolve();
 let recentFocus = [];
@@ -156,7 +157,7 @@ async function giveFocusBack(windowId) {
   else await chrome.windows.update(before, { focused: true });
 }
 
-async function giveBack(tabId, windowId) {
+async function giveBack(tabId, windowId, openedAt) {
   const tab = await chrome.tabs.get(tabId);
   if (tab.windowId !== windowId) {
     if (recentFocus.at(-1) === tab.windowId) return giveFocusBack(tab.windowId);
@@ -166,22 +167,24 @@ async function giveBack(tabId, windowId) {
   }
   const previous = (recentTabs.get(windowId) ?? []).findLast((id) => id !== tabId);
   if (tab.active && previous !== undefined) await chrome.tabs.update(previous, { active: true });
-  await foldAgain(tab.groupId, windowId);
+  await foldAgain(tab.groupId, windowId, openedAt);
 }
 
 // Chrome unfolds a group when a page in it opens a tab. One the user unfolded, or is working in, stays open.
-async function foldAgain(groupId, windowId) {
-  if (!(Date.now() - expandedAt.get(groupId) < EXPANDED_MS)) return;
+async function foldAgain(groupId, windowId, openedAt) {
+  if (!(Math.abs(openedAt - expandedAt.get(groupId)) < EXPANDED_MS)) return;
   const [shown] = await chrome.tabs.query({ active: true, windowId });
   if (shown?.groupId !== groupId) await chrome.tabGroups.update(groupId, { collapsed: true });
 }
 
 // Two tabs opened at once would otherwise each start a group.
-function putInGroup({ id, windowId }) {
+function putInGroup(tabId) {
   grouping = grouping.then(async () => {
-    const [group] = await chrome.tabGroups.query({ ...GROUP, windowId });
-    if (group) await chrome.tabs.group({ tabIds: id, groupId: group.id });
-    else await chrome.tabGroups.update(await chrome.tabs.group({ tabIds: id, createProperties: { windowId } }), { ...GROUP, collapsed: true });
+    const { windowId, groupId } = await chrome.tabs.get(tabId);
+    if (groupId !== NO_GROUP) return;
+    const [group] = await chrome.tabGroups.query({ title: GROUP, windowId });
+    if (group) await chrome.tabs.group({ tabIds: tabId, groupId: group.id });
+    else await chrome.tabGroups.update(await chrome.tabs.group({ tabIds: tabId, createProperties: { windowId } }), { title: GROUP, color: "grey", collapsed: true });
   }).catch(() => {});
   return grouping;
 }
@@ -255,7 +258,7 @@ async function handle(message) {
           return;
         }
         tabOwners.set(tab.id, claim);
-        if (message.group !== false) await putInGroup(tab);
+        if (message.group !== false) await putInGroup(tab.id);
       }
       send({ id: message.id, kind: "control", op: "createTarget", controllerId, ok: true, result: { targetId: String(tab.id) } });
       return;
@@ -379,7 +382,8 @@ chrome.webNavigation.onCreatedNavigationTarget.addListener(({ sourceTabId, tabId
     tabOwners.set(tabId, { controllerId, frames: true });
     send({ kind: "opened", controllerId, tabId, openerTabId: sourceTabId });
   }
-  void chrome.tabs.get(sourceTabId).then(({ windowId }) => giveBack(tabId, windowId)).catch(() => {});
+  const openedAt = Date.now();
+  void chrome.tabs.get(sourceTabId).then(({ windowId }) => giveBack(tabId, windowId, openedAt)).catch(() => {});
 });
 
 chrome.webNavigation.onCommitted.addListener(({ tabId, frameId }) => {
