@@ -1,11 +1,12 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { chromium } from "playwright-core";
 import { Bridge } from "../src/browser/cdp/bridge.js";
 import { UserChrome } from "../src/browser/user-chrome.js";
 import { startExtensionChrome } from "./extension-chrome.js";
 
-const PAGE = `<title>Shop</title><h1>Shop</h1><input aria-label="Name"><button onclick="out.textContent = 'hi ' + document.querySelector('input').value">Greet</button><button onclick="window.open('/pop')">Pop</button><p id="out"></p>`;
+const PAGE = `<title>Shop</title><h1>Shop</h1><input aria-label="Name"><button onclick="out.textContent = 'hi ' + document.querySelector('input').value">Greet</button><button onclick="window.open('/pop')">Pop</button><a href="/pop" target="_blank">Link</a><p id="out"></p>`;
 
 describe("the user's Chrome on the engine", { timeout: 30_000 }, () => {
   let server: Server;
@@ -88,6 +89,34 @@ describe("the user's Chrome on the engine", { timeout: 30_000 }, () => {
     const before = (await chrome.list()).length;
     await expect(chrome.open("http://127.0.0.1:1/", undefined, async () => {})).rejects.toThrow("ERR_");
     expect(await chrome.list()).toHaveLength(before);
+  });
+
+  it("keeps agents' tabs in one folded group, also when their pages open more", async () => {
+    const debug = await chromium.connectOverCDP(browser.debugUrl);
+    try {
+      const worker = await vi.waitFor(async () => {
+        const found = debug.contexts()[0].serviceWorkers().find((each) => each.url().startsWith("chrome-extension://mbikofionjpmibfbijbpgninjpepblae/"))!;
+        expect(await found.evaluate("!!chrome.tabGroups")).toBe(true);
+        return found;
+      }, 10_000);
+      const seen = () => worker.evaluate(`(async () => {
+        const [groups, tabs] = await Promise.all([chrome.tabGroups.query({}), chrome.tabs.query({})]);
+        return { groups: groups.map(({ title, collapsed }) => ({ title, collapsed })), grouped: tabs.filter(({ groupId }) => groupId !== -1).length, front: tabs.find(({ active }) => active).url };
+      })()`);
+      const open = () => chrome.open(`${base}/new`, undefined, async (tabId) => tabId);
+      const ids = await Promise.all([open(), open()]);
+      const folded = { groups: [{ title: "agents", collapsed: true }], front: `${base}/mine` };
+      expect(await seen()).toEqual({ ...folded, grouped: 2 });
+      for (const selector of ["text=Pop", "text=Link"]) {
+        const { opened } = await chrome.run(ids[0], "click", { selector }) as { opened: Array<{ ref_id: string }> };
+        ids.push(Number(opened[0].ref_id));
+        await vi.waitFor(async () => expect(await seen()).toEqual({ ...folded, grouped: ids.length }), 5000);
+      }
+      for (const id of ids) await chrome.run(id, "close", {});
+      expect(await seen()).toEqual({ groups: [], grouped: 0, front: `${base}/mine` });
+    } finally {
+      await debug.close();
+    }
   });
 
   it("says where to open a page Chrome does not let an extension reach", async () => {

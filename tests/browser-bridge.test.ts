@@ -93,10 +93,18 @@ describe("the bridge between the engine and the user's Chrome", () => {
     expect(heard.slice(before).map(({ id, method }) => method ?? (id === 99 ? "created" : "enabled"))).toEqual(["Page.loadEventFired", "Target.attachedToTarget", "created", "enabled", "Page.frameNavigated"]);
   });
 
+  it("asks for no tab group when the setting is off", async () => {
+    vi.stubEnv("AGENT_HANDS_TAB_GROUP", "0");
+    const { call, asked } = await connect(() => {});
+    await call("Target.createTarget", { url: "http://x/" }).finally(() => vi.unstubAllEnvs());
+    expect(asked[0]).toMatchObject({ op: "createTarget", group: false });
+  });
+
   it("opens tabs in the background and introduces the tabs a page opens with their opener", async () => {
     const { call, heard, asked, send } = await connect(() => {});
     expect((await call("Target.createTarget", { url: "http://x/" })).result).toEqual({ targetId: "Ts7" });
     expect(asked[0]).toMatchObject({ op: "createTarget", background: true });
+    expect(asked[0]).not.toHaveProperty("group");
     expect(asked[1]).toMatchObject({ op: "attach", frames: true });
     send({ kind: "opened", tabId: 8, openerTabId: 7 });
     await vi.waitFor(() => expect(heard.filter(({ method }) => method === "Target.attachedToTarget").map(({ params }) => params.targetInfo.openerId)).toEqual([undefined, "Ts7"]));
