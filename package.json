@@ -1,6 +1,6 @@
 {
   "name": "@zmerchant/agent-hands",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "description": "MCP server giving any coding agent hands: macOS desktop control and Chrome browser control.",
   "type": "module",
   "workspaces": [
@@ -29,7 +29,7 @@
   "license": "MIT",
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.30.0",
-    "@zmerchant/browser-tabs": "0.1.2",
+    "@zmerchant/browser-tabs": "0.2.0",
     "axe-core": "4.14.1",
     "pngjs": "^7.0.0",
     "ws": "^8.21.3"
