@@ -15,6 +15,7 @@ const settle = async () => { for (let i = 0; i < 20; i++) await new Promise((res
 async function load(shown: Message = {}) {
   const tabs = new Map<number, Message>([[1, { id: 1, windowId: 10, active: true }], [2, { id: 2, windowId: 10, active: false }]]);
   const windows: Message[] = [{ id: 10, focused: true }];
+  const groups: Message[] = [];
   const did: string[] = [];
   const files: Message[] = [];
   const expire: Array<() => void> = [];
@@ -34,13 +35,19 @@ async function load(shown: Message = {}) {
     tabs: {
       query: async ({ active }: Message) => [...tabs.values()].filter((tab) => !active || tab.active),
       get: async (id: number) => tabs.get(id),
-      create: async (options: Message) => { did.push(`create ${JSON.stringify(options)}`); return { id: 5 }; },
+      create: async (options: Message) => { did.push(`create ${JSON.stringify(options)}`); return { id: 5, windowId: 1 }; },
+      group: async ({ groupId }: Message) => { did.push(`group ${groupId ?? "new"}`); if (groupId === undefined) groups.push({ id: 70 + groups.length }); return groupId ?? groups.at(-1)!.id; },
       update: async (id: number) => { did.push(`activate ${id}`); return tabs.get(id); },
       remove: async (id: number) => { did.push(`remove ${id}`); },
       onActivated: event(), onRemoved: event(),
     },
     windows: { getAll: async () => windows, update: async (id: number, { focused }: Message) => { did.push(`focus ${id} ${focused}`); }, onRemoved: event(), onFocusChanged: event() },
     webNavigation: { onCreatedNavigationTarget: event(), onCommitted: event() },
+    tabGroups: {
+      query: async ({ title }: Message) => { await settle(); return groups.filter((group) => group.title === title); },
+      update: async (id: number, change: Message) => { did.push(`group ${id} ${JSON.stringify(change)}`); Object.assign(groups.find((group) => group.id === id)!, change); },
+      onUpdated: event(), onRemoved: event(),
+    },
     notifications: { getAll: async () => shown, create: async (id: string, { message }: Message) => { did.push(`notice ${id}: ${message}`); }, clear: async (id: string) => { did.push(`clear ${id}`); }, onClicked: event() },
     downloads: { search: async ({ id }: Message) => files.filter((file) => file.id === id), onCreated: event(), onChanged: event() },
   };
@@ -64,7 +71,7 @@ async function load(shown: Message = {}) {
     await settle();
     return posted.filter(({ kind, params }) => kind === "download" && params.id === String(file.id));
   };
-  return { chrome, tabs, did, posted, ask, expire, port, download };
+  return { chrome, tabs, groups, did, posted, ask, expire, port, download };
 }
 
 describe("the extension's bridge messages", () => {
@@ -267,6 +274,34 @@ describe("the extension's bridge messages", () => {
     port.onDisconnect.fire();
     await settle();
     expect(did.slice(-2).sort()).toEqual(["detach 1", "detach 2"]);
+  });
+
+  it("puts the tabs agents open in one folded group, unless told not to", async () => {
+    const { chrome, ask, did, posted } = page;
+    const open = (id: number, more: Message = {}) => { chrome.tabs.create = async () => ({ id, windowId: 1 }); return ask("a", { kind: "control", op: "createTarget", background: true, ...more }); };
+    void open(5);
+    void open(6);
+    await vi.waitFor(() => expect(posted.filter(({ op }) => op === "createTarget")).toHaveLength(2));
+    expect(did.filter((line) => line.startsWith("group"))).toEqual(["group new", 'group 70 {"title":"agents","color":"grey","collapsed":true}', "group 70"]);
+    did.length = 0;
+    await open(7, { group: false });
+    expect(did).toEqual([]);
+    chrome.tabs.group = async () => { throw new Error("Tabs cannot be edited right now"); };
+    void open(8);
+    await vi.waitFor(() => expect(posted.at(-1)).toMatchObject({ op: "createTarget", ok: true, result: { targetId: "8" } }));
+  });
+
+  it("folds a group a page unfolded by opening a tab, but not one the user opened or works in", async () => {
+    const { chrome, tabs, groups, ask, did } = page;
+    groups.push({ id: 70 });
+    await ask("a", { kind: "control", op: "attach", tabId: 2, frames: true });
+    tabs.set(3, { id: 3, windowId: tabs.get(2)!.windowId, groupId: 70, active: false });
+    const pop = async () => { did.length = 0; chrome.webNavigation.onCreatedNavigationTarget.fire({ sourceTabId: 2, tabId: 3 }); await settle(); return did.filter((line) => line.startsWith("group")); };
+    expect(await pop()).toEqual([]);
+    chrome.tabGroups.onUpdated.fire({ id: 70, collapsed: false });
+    expect(await pop()).toEqual(['group 70 {"collapsed":true}']);
+    for (const tab of tabs.values()) if (tab.active) tab.groupId = 70;
+    expect(await pop()).toEqual([]);
   });
 
   it("closes a tab created for a controller that has left, and leaves no claim on it", async () => {

@@ -15,10 +15,14 @@ const NO_WINDOW = -1;
 const RECENT_TABS = 20;
 const RECENT_FOCUS = 10;
 const POPUP_FOCUS_MS = 1000;
+const EXPANDED_MS = 1000;
 const DOWNLOAD_MATCH_MS = 10_000;
 const DOWNLOAD_REPORT_MS = 1000;
 const NOTICE = "agent-hands-";
 const NOTICE_ICON = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+const GROUP = { title: "agents", color: "grey" };
+const expandedAt = new Map();
+let grouping = Promise.resolve();
 let recentFocus = [];
 let nativePort;
 let nativeTimer;
@@ -162,6 +166,24 @@ async function giveBack(tabId, windowId) {
   }
   const previous = (recentTabs.get(windowId) ?? []).findLast((id) => id !== tabId);
   if (tab.active && previous !== undefined) await chrome.tabs.update(previous, { active: true });
+  await foldAgain(tab.groupId, windowId);
+}
+
+// Chrome unfolds a group when a page in it opens a tab. One the user unfolded, or is working in, stays open.
+async function foldAgain(groupId, windowId) {
+  if (!(Date.now() - expandedAt.get(groupId) < EXPANDED_MS)) return;
+  const [shown] = await chrome.tabs.query({ active: true, windowId });
+  if (shown?.groupId !== groupId) await chrome.tabGroups.update(groupId, { collapsed: true });
+}
+
+// Two tabs opened at once would otherwise each start a group.
+function putInGroup({ id, windowId }) {
+  grouping = grouping.then(async () => {
+    const [group] = await chrome.tabGroups.query({ ...GROUP, windowId });
+    if (group) await chrome.tabs.group({ tabIds: id, groupId: group.id });
+    else await chrome.tabGroups.update(await chrome.tabs.group({ tabIds: id, createProperties: { windowId } }), { ...GROUP, collapsed: true });
+  }).catch(() => {});
+  return grouping;
 }
 
 async function tellDownload(id) {
@@ -233,6 +255,7 @@ async function handle(message) {
           return;
         }
         tabOwners.set(tab.id, claim);
+        if (message.group !== false) await putInGroup(tab);
       }
       send({ id: message.id, kind: "control", op: "createTarget", controllerId, ok: true, result: { targetId: String(tab.id) } });
       return;
@@ -335,6 +358,11 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   unshownTabs.delete(tabId);
   for (const [windowId, recent] of recentTabs) recentTabs.set(windowId, recent.filter((id) => id !== tabId));
 });
+chrome.tabGroups.onUpdated.addListener(({ id, collapsed }) => {
+  if (collapsed) expandedAt.delete(id);
+  else if (!expandedAt.has(id)) expandedAt.set(id, Date.now());
+});
+chrome.tabGroups.onRemoved.addListener(({ id }) => expandedAt.delete(id));
 chrome.windows.onRemoved.addListener((windowId) => recentTabs.delete(windowId));
 
 chrome.windows.onFocusChanged.addListener((windowId) => {

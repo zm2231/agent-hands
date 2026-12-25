@@ -236,7 +236,7 @@ export class Bridge {
         return {};
       }
       case "Target.createTarget": {
-        const { targetId } = await this.ask({ kind: "control", op: "createTarget", url: String(params.url ?? "about:blank"), background: true });
+        const { targetId } = await this.ask({ kind: "control", op: "createTarget", url: String(params.url ?? "about:blank"), background: true, ...(process.env.AGENT_HANDS_TAB_GROUP === "0" ? { group: false } : {}) });
         return { targetId: (await this.attach(Number(targetId), { created: true })).info.targetId };
       }
       case "Storage.getCookies":

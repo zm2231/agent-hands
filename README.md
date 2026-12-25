@@ -114,7 +114,7 @@ Acting by `target` saves more, because no state is returned at all. Computing 7 
 
 One tool (`browser`) drives two kinds of browser. Call `help` for the full reference.
 
-- **Your Chrome**, with your logins. This is the default. Agents see your open tabs with `tabs` and work only in the ones they pick; a new tab opens in the background.
+- **Your Chrome**, with your logins. This is the default. Agents see your open tabs with `tabs` and work only in the ones they pick; a new tab opens in the background, in a collapsed "agents" tab group.
 - **Named headless browsers**, private to the agent that opens them, for pages that need no login.
 
 The same actions work in both: `open`, `find`, `text`, `links`, `html`, `screenshot`, `film`, `layout`, `accessibility`, `speed`, `emulate`, `click`, `hover`, `type`, `press_key`, `select`, `drag`, `upload`, `scroll`, `wait`, `navigate`, `evaluate`, `console`, `network`, `downloads`, `dialog`, `resize`, `load_all`, `raw` and `close`. `open` shows elements as `[ref=e12]`; pass `"ref": "e12"`, a `selector`, or the element's `role` and `name`, `label` or `test_id`. Elements in frames from other sites, such as payment forms, work by `ref`.
@@ -293,6 +293,7 @@ Or in your MCP config:
 | `AGENT_HANDS_SURFACES` | `desktop,browser` | Which surfaces to enable |
 | `AGENT_HANDS_NOTIFY_COMMAND` | none | A shell command run when an agent pauses for you, with what it needs as its last argument and the link to the window, if there is one, in `AGENT_HANDS_LINK` |
 | `AGENT_HANDS_KEEP_FRONT_APP` | on | macOS: when a page in your Chrome opens a tab and Chrome comes forward, put the app you were in back in front. `0` turns it off |
+| `AGENT_HANDS_TAB_GROUP` | on | Put the tabs agents open in your Chrome in a collapsed tab group named "agents". Needs the extension. `0` turns it off |
 | `AGENT_HANDS_BROWSER_TRANSPORT` | auto | Browser transport: auto-detect extension then TCP, `tcp` (debug port), or `extension` (required unpacked MV3 extension + native host) |
 | `CDP_HOST` | `127.0.0.1` | Chrome debug host |
 | `CDP_PORT` | `9222` | Chrome debug port |
