@@ -1,5 +1,39 @@
 # Changelog
 
+## [0.11.0](https://github.com/zm2231/agent-hands/compare/agent-hands-v0.10.0...agent-hands-v0.11.0) (2026-12-25)
+
+
+### ⚠ BREAKING CHANGES
+
+* give the user's Chrome every action private browsers have ([#75](https://github.com/zm2231/agent-hands/issues/75))
+
+### Features
+
+* check a page's accessibility and loading speed ([#87](https://github.com/zm2231/agent-hands/issues/87)) ([15df51c](https://github.com/zm2231/agent-hands/commit/15df51cd5ba32dd2cbc7b22d14b05f69839599ca))
+* compare a screenshot with an earlier one ([#83](https://github.com/zm2231/agent-hands/issues/83)) ([3ffd746](https://github.com/zm2231/agent-hands/commit/3ffd7460f8f1aa0e3a351ab67dd07890dfb6e50b))
+* film a few seconds of a page as one picture ([#86](https://github.com/zm2231/agent-hands/issues/86)) ([c6b03c1](https://github.com/zm2231/agent-hands/commit/c6b03c1926300f616b28e3180dc66f8a6feb73ef))
+* find what is cut off, covered or too wide on a page ([#84](https://github.com/zm2231/agent-hands/issues/84)) ([1655b4f](https://github.com/zm2231/agent-hands/commit/1655b4fca37bc65a13ca1dd2252fd3df961295fc))
+* give the user's Chrome every action private browsers have ([#75](https://github.com/zm2231/agent-hands/issues/75)) ([50f927e](https://github.com/zm2231/agent-hands/commit/50f927e52f2751d04b94967fbd2737b7bba40566))
+* keep the tabs agents open in your Chrome in one folded tab group ([#89](https://github.com/zm2231/agent-hands/issues/89)) ([4378fff](https://github.com/zm2231/agent-hands/commit/4378fff49ad79712dc04252ff7cdd1e8e02d4ddc))
+* pause until the user has done something, such as a login ([#82](https://github.com/zm2231/agent-hands/issues/82)) ([7d2c424](https://github.com/zm2231/agent-hands/commit/7d2c42418b3b6056034a4c5822ab8c541d263519))
+* read network responses, and get the files a page downloads ([#80](https://github.com/zm2231/agent-hands/issues/80)) ([b8279de](https://github.com/zm2231/agent-hands/commit/b8279def8dc7b6ca037903813f440b3ffbdb19bc))
+* run Playwright scripts and tests in an open tab ([#78](https://github.com/zm2231/agent-hands/issues/78)) ([f563827](https://github.com/zm2231/agent-hands/commit/f56382724fd4e6664d1d36adc27dc4474eca605d))
+* saved browser workflows ([#77](https://github.com/zm2231/agent-hands/issues/77)) ([8a875cf](https://github.com/zm2231/agent-hands/commit/8a875cf75fbf52a89c5d8edb215b190dba613c3a))
+* say what blocks a page, a tab or an element, and return the page after navigate ([#76](https://github.com/zm2231/agent-hands/issues/76)) ([57322e2](https://github.com/zm2231/agent-hands/commit/57322e2a16fb7c9aa2729fa49856e29381013c16))
+* see a page as a phone does, on a slow network or processor ([#85](https://github.com/zm2231/agent-hands/issues/85)) ([9b7a960](https://github.com/zm2231/agent-hands/commit/9b7a960e0412012f2e30452f494f523e26eac956))
+
+
+### Bug Fixes
+
+* keep the user's app in front when a page opens a tab ([#81](https://github.com/zm2231/agent-hands/issues/81)) ([e964965](https://github.com/zm2231/agent-hands/commit/e9649651b5b98c1cc1802dd8b0577cd4382e84e7))
+
+
+### Dependencies
+
+* The following workspace dependencies were updated
+  * dependencies
+    * @zmerchant/browser-tabs bumped from 0.1.2 to 0.2.0
+
 ## [0.10.0](https://github.com/zm2231/agent-hands/compare/agent-hands-v0.9.1...agent-hands-v0.10.0) (2026-12-24)
 
 
